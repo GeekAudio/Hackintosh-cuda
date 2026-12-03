@@ -149,6 +149,11 @@ typedef enum {
   CUDNN_OP_TENSOR_NOT = 5
 } cudnnOpTensorOp_t;
 
+/* cuDNN 9.28.1 legacy spatial-transformer sampler. */
+typedef enum {
+  CUDNN_SAMPLER_BILINEAR = 0
+} cudnnSamplerType_t;
+
 typedef enum {
   CUDNN_BATCHNORM_PER_ACTIVATION = 0,
   CUDNN_BATCHNORM_SPATIAL = 1,
@@ -272,6 +277,11 @@ typedef struct cudnnConvolutionStruct *cudnnConvolutionDescriptor_t;
 typedef struct cudnnLRNStruct *cudnnLRNDescriptor_t;
 typedef struct cudnnTensorTransformStruct *cudnnTensorTransformDescriptor_t;
 typedef struct cudnnSeqDataStruct *cudnnSeqDataDescriptor_t;
+struct cudnnRNNStruct;
+typedef struct cudnnRNNStruct *cudnnRNNDescriptor_t;
+struct cudnnRNNDataStruct;
+typedef struct cudnnRNNDataStruct *cudnnRNNDataDescriptor_t;
+typedef struct cudnnSpatialTransformerStruct *cudnnSpatialTransformerDescriptor_t;
 
 typedef enum {
   CUDNN_SEQDATA_TIME_DIM = 0,
@@ -281,6 +291,53 @@ typedef enum {
 } cudnnSeqDataAxis_t;
 
 #define CUDNN_SEQDATA_DIM_COUNT 4
+
+/* cuDNN 9.28.1 legacy RNN descriptor metadata. */
+typedef enum {
+  CUDNN_RNN_ALGO_STANDARD = 0,
+  CUDNN_RNN_ALGO_PERSIST_STATIC = 1,
+  CUDNN_RNN_ALGO_PERSIST_DYNAMIC = 2,
+  CUDNN_RNN_ALGO_PERSIST_STATIC_SMALL_H = 3,
+  CUDNN_RNN_ALGO_COUNT = 4
+} cudnnRNNAlgo_t;
+
+typedef enum {
+  CUDNN_RNN_RELU = 0,
+  CUDNN_RNN_TANH = 1,
+  CUDNN_LSTM = 2,
+  CUDNN_GRU = 3
+} cudnnRNNMode_t;
+
+typedef enum {
+  CUDNN_RNN_NO_BIAS = 0,
+  CUDNN_RNN_SINGLE_INP_BIAS = 1,
+  CUDNN_RNN_DOUBLE_BIAS = 2,
+  CUDNN_RNN_SINGLE_REC_BIAS = 3
+} cudnnRNNBiasMode_t;
+
+typedef enum {
+  CUDNN_UNIDIRECTIONAL = 0,
+  CUDNN_BIDIRECTIONAL = 1
+} cudnnDirectionMode_t;
+
+typedef enum {
+  CUDNN_LINEAR_INPUT = 0,
+  CUDNN_SKIP_INPUT = 1
+} cudnnRNNInputMode_t;
+
+typedef enum {
+  CUDNN_RNN_CLIP_NONE = 0,
+  CUDNN_RNN_CLIP_MINMAX = 1
+} cudnnRNNClipMode_t;
+
+typedef enum {
+  CUDNN_RNN_DATA_LAYOUT_SEQ_MAJOR_UNPACKED = 0,
+  CUDNN_RNN_DATA_LAYOUT_SEQ_MAJOR_PACKED = 1,
+  CUDNN_RNN_DATA_LAYOUT_BATCH_MAJOR_UNPACKED = 2
+} cudnnRNNDataLayout_t;
+
+#define CUDNN_RNN_PADDED_IO_DISABLED 0
+#define CUDNN_RNN_PADDED_IO_ENABLED (1U << 0)
 
 #define CUDNN_LRN_MIN_N 1
 #define CUDNN_LRN_MAX_N 16
@@ -329,6 +386,73 @@ cudnnGetSeqDataDescriptor(const cudnnSeqDataDescriptor_t seq_data_desc,
                           size_t seq_length_size_requested,
                           int seq_length_array[], void *padding_fill);
 
+/* Host-side metadata for legacy RNN descriptors and clip modes. */
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnCreateRNNDataDescriptor(cudnnRNNDataDescriptor_t *rnn_data_desc);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnDestroyRNNDataDescriptor(cudnnRNNDataDescriptor_t rnn_data_desc);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnSetRNNDataDescriptor(cudnnRNNDataDescriptor_t rnn_data_desc,
+                          cudnnDataType_t data_type,
+                          cudnnRNNDataLayout_t layout,
+                          int max_seq_length, int batch_size, int vector_size,
+                          const int sequence_lengths[], void *padding_fill);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnGetRNNDataDescriptor(cudnnRNNDataDescriptor_t rnn_data_desc,
+                          cudnnDataType_t *data_type,
+                          cudnnRNNDataLayout_t *layout,
+                          int *max_seq_length, int *batch_size, int *vector_size,
+                          int array_length_requested, int sequence_lengths[],
+                          void *padding_fill);
+
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnCreateRNNDescriptor(cudnnRNNDescriptor_t *rnn_desc);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnDestroyRNNDescriptor(cudnnRNNDescriptor_t rnn_desc);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnSetRNNDescriptor_v8(cudnnRNNDescriptor_t rnn_desc,
+                         cudnnRNNAlgo_t algo, cudnnRNNMode_t cell_mode,
+                         cudnnRNNBiasMode_t bias_mode,
+                         cudnnDirectionMode_t direction_mode,
+                         cudnnRNNInputMode_t input_mode,
+                         cudnnDataType_t data_type, cudnnDataType_t math_precision,
+                         cudnnMathType_t math_type, int32_t input_size,
+                         int32_t hidden_size, int32_t projection_size,
+                         int32_t num_layers,
+                         cudnnDropoutDescriptor_t dropout_desc,
+                         uint32_t aux_flags);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnGetRNNDescriptor_v8(cudnnRNNDescriptor_t rnn_desc,
+                         cudnnRNNAlgo_t *algo, cudnnRNNMode_t *cell_mode,
+                         cudnnRNNBiasMode_t *bias_mode,
+                         cudnnDirectionMode_t *direction_mode,
+                         cudnnRNNInputMode_t *input_mode,
+                         cudnnDataType_t *data_type,
+                         cudnnDataType_t *math_precision,
+                         cudnnMathType_t *math_type, int32_t *input_size,
+                         int32_t *hidden_size, int32_t *projection_size,
+                         int32_t *num_layers,
+                         cudnnDropoutDescriptor_t *dropout_desc,
+                         uint32_t *aux_flags);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnRNNSetClip_v8(cudnnRNNDescriptor_t rnn_desc,
+                   cudnnRNNClipMode_t clip_mode,
+                   cudnnNanPropagation_t clip_nan_option, double left_clip,
+                   double right_clip);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnRNNGetClip_v8(cudnnRNNDescriptor_t rnn_desc,
+                   cudnnRNNClipMode_t *clip_mode,
+                   cudnnNanPropagation_t *clip_nan_option, double *left_clip,
+                   double *right_clip);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnRNNSetClip_v9(cudnnRNNDescriptor_t rnn_desc,
+                   cudnnRNNClipMode_t clip_mode, double left_clip,
+                   double right_clip);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnRNNGetClip_v9(cudnnRNNDescriptor_t rnn_desc,
+                   cudnnRNNClipMode_t *clip_mode, double *left_clip,
+                   double *right_clip);
+
 CUDNNAPI cudnnStatus_t CUDNNWINAPI
 cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t *tensor_desc);
 CUDNNAPI cudnnStatus_t CUDNNWINAPI
@@ -350,6 +474,82 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSetTensorNdDescriptor(
 CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSetTensorNdDescriptorEx(
     cudnnTensorDescriptor_t tensor_desc, cudnnTensorFormat_t format,
     cudnnDataType_t data_type, int rank, const int dimensions[]);
+/* Legacy 2D spatial-transformer APIs. This implementation currently accepts
+ * FP32 tensors, a rank-4 NCHW/NHWC shape, and bilinear sampling. */
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnCreateSpatialTransformerDescriptor(
+    cudnnSpatialTransformerDescriptor_t *st_desc);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSetSpatialTransformerNdDescriptor(
+    cudnnSpatialTransformerDescriptor_t st_desc,
+    cudnnSamplerType_t sampler_type, cudnnDataType_t data_type,
+    int nb_dims, const int dim_a[]);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnDestroySpatialTransformerDescriptor(
+    cudnnSpatialTransformerDescriptor_t st_desc);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSpatialTfGridGeneratorForward(
+    cudnnHandle_t handle,
+    const cudnnSpatialTransformerDescriptor_t st_desc, const void *theta,
+    void *grid);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSpatialTfGridGeneratorBackward(
+    cudnnHandle_t handle,
+    const cudnnSpatialTransformerDescriptor_t st_desc, const void *dgrid,
+    void *dtheta);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSpatialTfSamplerForward(
+    cudnnHandle_t handle, cudnnSpatialTransformerDescriptor_t st_desc,
+    const void *alpha, const cudnnTensorDescriptor_t x_desc, const void *x,
+    const void *grid, const void *beta, cudnnTensorDescriptor_t y_desc,
+    void *y);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSpatialTfSamplerBackward(
+    cudnnHandle_t handle, cudnnSpatialTransformerDescriptor_t st_desc,
+    const void *alpha, const cudnnTensorDescriptor_t x_desc, const void *x,
+    const void *beta, const cudnnTensorDescriptor_t dx_desc, void *dx,
+    const void *alpha_dgrid, const cudnnTensorDescriptor_t dy_desc,
+    const void *dy, const void *grid, const void *beta_dgrid, void *dgrid);
+/* Legacy transform subset: rank-4 FP32/FP16/BF16 tensors with matching
+ * dimensions and data type. Source/destination strides may differ, but their
+ * device-memory ranges must not overlap. Scaling parameters are host floats. */
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnTransformTensor(
+    cudnnHandle_t handle, const void *alpha,
+    const cudnnTensorDescriptor_t xDesc, const void *x, const void *beta,
+    const cudnnTensorDescriptor_t yDesc, void *y);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnTransformFilter(
+    cudnnHandle_t handle,
+    const cudnnTensorTransformDescriptor_t transform_desc,
+    const void *alpha, const cudnnFilterDescriptor_t src_desc,
+    const void *src_data, const void *beta,
+    const cudnnFilterDescriptor_t dest_desc, void *dest_data);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnCreateTensorTransformDescriptor(
+    cudnnTensorTransformDescriptor_t *transform_desc);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSetTensorTransformDescriptor(
+    cudnnTensorTransformDescriptor_t transform_desc, const uint32_t nb_dims,
+    const cudnnTensorFormat_t dest_format, const int32_t pad_before[],
+    const int32_t pad_after[], const uint32_t fold[],
+    const cudnnFoldingDirection_t direction);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnGetTensorTransformDescriptor(
+    cudnnTensorTransformDescriptor_t transform_desc,
+    uint32_t nb_dims_requested, cudnnTensorFormat_t *dest_format,
+    int32_t pad_before[], int32_t pad_after[], uint32_t fold[],
+    cudnnFoldingDirection_t *direction);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnDestroyTensorTransformDescriptor(
+    cudnnTensorTransformDescriptor_t transform_desc);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnInitTransformDest(
+    const cudnnTensorTransformDescriptor_t transform_desc,
+    const cudnnTensorDescriptor_t src_desc,
+    cudnnTensorDescriptor_t dest_desc, size_t *dest_size_in_bytes);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnTransformTensorEx(
+    cudnnHandle_t handle,
+    const cudnnTensorTransformDescriptor_t transform_desc,
+    const void *alpha, const cudnnTensorDescriptor_t src_desc,
+    const void *src_data, const void *beta,
+    const cudnnTensorDescriptor_t dest_desc, void *dest_data);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnAddTensor(
+    cudnnHandle_t handle, const void *alpha,
+    const cudnnTensorDescriptor_t a_desc, const void *a,
+    const void *beta, const cudnnTensorDescriptor_t c_desc, void *c);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnScaleTensor(
+    cudnnHandle_t handle, const cudnnTensorDescriptor_t y_desc, void *y,
+    const void *alpha);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSetTensor(
+    cudnnHandle_t handle, const cudnnTensorDescriptor_t y_desc, void *y,
+    const void *value);
 /* Legacy transform subset: rank-4 FP32/FP16/BF16 tensors with matching
  * dimensions and data type. Source/destination strides may differ, but their
  * device-memory ranges must not overlap. Scaling parameters are host floats. */

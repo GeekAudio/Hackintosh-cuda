@@ -17,6 +17,22 @@
 extern "C" {
 #endif
 
+/* cuDNN 9.28.1 deprecated runtime error-query API. */
+typedef struct cudnnRuntimeTag_t cudnnRuntimeTag_t;
+typedef enum {
+  CUDNN_ERRQUERY_RAWCODE = 0,
+  CUDNN_ERRQUERY_NONBLOCKING = 1,
+  CUDNN_ERRQUERY_BLOCKING = 2
+} cudnnErrQueryMode_t;
+
+/* NVK compatibility boundary: RAWCODE returns RUNTIME_IN_PROGRESS without
+ * reading or clearing mapped telemetry while a reporting BatchNorm event is
+ * pending. Captured BatchNorm launches preserve capture behavior but do not
+ * collect runtime overflow telemetry. */
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnQueryRuntimeError(
+    cudnnHandle_t handle, cudnnStatus_t *rstatus,
+    cudnnErrQueryMode_t mode, cudnnRuntimeTag_t *tag);
+
 typedef void *cudnnBackendDescriptor_t;
 
 /* cuDNN 9.28.1 error callback ABI. The compatibility library currently
@@ -170,6 +186,12 @@ typedef enum {
   CUDNN_TYPE_OPERATIONGRAPH_MODE = 32,
   CUDNN_TYPE_CUDA_GRAPH_RETENTION = 33
 } cudnnBackendAttributeType_t;
+
+/* cuDNN 9.28.1 execution-plan CUDA Graph lifetime policy. */
+typedef enum {
+  CUDNN_CUDA_GRAPH_RETENTION_PER_GRAPH = 0,
+  CUDNN_CUDA_GRAPH_RETENTION_NONE = 1
+} cudnnCudaGraphRetention_t;
 
 typedef enum {
   CUDNN_RESHAPE_VIEW_ONLY = 0,
@@ -550,6 +572,13 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnBackendGetAttribute(
     cudnnBackendAttributeType_t attributeType,
     int64_t requestedElementCount, int64_t *elementCount,
     void *arrayOfElements);
+
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnBackendPopulateCudaGraph(
+    cudnnHandle_t handle, cudnnBackendDescriptor_t executionPlan,
+    cudnnBackendDescriptor_t variantPack, cudaGraph_t graph);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnBackendUpdateCudaGraph(
+    cudnnHandle_t handle, cudnnBackendDescriptor_t executionPlan,
+    cudnnBackendDescriptor_t variantPack, cudaGraph_t graph);
 CUDNNAPI cudnnStatus_t CUDNNWINAPI
 cudnnBackendFinalize(cudnnBackendDescriptor_t descriptor);
 CUDNNAPI cudnnStatus_t CUDNNWINAPI
