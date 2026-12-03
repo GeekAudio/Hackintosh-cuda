@@ -7,6 +7,7 @@
 #include <cuda_runtime_api.h>
 #include "library_types.h"
 #include <stddef.h>
+#include <stdint.h>
 
 #if defined(_WIN32)
 #define CUDNNWINAPI __stdcall
@@ -125,6 +126,11 @@ typedef enum {
 } cudnnTensorFormat_t;
 
 typedef enum {
+  CUDNN_TRANSFORM_FOLD = 0U,
+  CUDNN_TRANSFORM_UNFOLD = 1U
+} cudnnFoldingDirection_t;
+
+typedef enum {
   CUDNN_CONVOLUTION = 0,
   CUDNN_CROSS_CORRELATION = 1
 } cudnnConvolutionMode_t;
@@ -148,6 +154,12 @@ typedef enum {
   CUDNN_BATCHNORM_SPATIAL = 1,
   CUDNN_BATCHNORM_SPATIAL_PERSISTENT = 2
 } cudnnBatchNormMode_t;
+
+typedef enum {
+  CUDNN_BATCHNORM_OPS_BN = 0,
+  CUDNN_BATCHNORM_OPS_BN_ACTIVATION = 1,
+  CUDNN_BATCHNORM_OPS_BN_ADD_ACTIVATION = 2
+} cudnnBatchNormOps_t;
 
 #define CUDNN_BN_MIN_EPSILON 0.0
 
@@ -242,6 +254,17 @@ typedef struct cudnnOpTensorStruct *cudnnOpTensorDescriptor_t;
 typedef struct cudnnFilterStruct *cudnnFilterDescriptor_t;
 typedef struct cudnnConvolutionStruct *cudnnConvolutionDescriptor_t;
 typedef struct cudnnLRNStruct *cudnnLRNDescriptor_t;
+typedef struct cudnnTensorTransformStruct *cudnnTensorTransformDescriptor_t;
+typedef struct cudnnSeqDataStruct *cudnnSeqDataDescriptor_t;
+
+typedef enum {
+  CUDNN_SEQDATA_TIME_DIM = 0,
+  CUDNN_SEQDATA_BATCH_DIM = 1,
+  CUDNN_SEQDATA_BEAM_DIM = 2,
+  CUDNN_SEQDATA_VECT_DIM = 3
+} cudnnSeqDataAxis_t;
+
+#define CUDNN_SEQDATA_DIM_COUNT 4
 
 #define CUDNN_LRN_MIN_N 1
 #define CUDNN_LRN_MAX_N 16
@@ -268,6 +291,27 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnGraphVersionCheck(void);
 CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnCnnVersionCheck(void);
 CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnOpsVersionCheck(void);
 CUDNNAPI const char *CUDNNWINAPI cudnnGetErrorString(cudnnStatus_t status);
+
+/* Legacy host-only sequence descriptor metadata; RNN and attention execution
+ * APIs are not implied by these descriptor operations. */
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnCreateSeqDataDescriptor(cudnnSeqDataDescriptor_t *seq_data_desc);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnDestroySeqDataDescriptor(cudnnSeqDataDescriptor_t seq_data_desc);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnSetSeqDataDescriptor(cudnnSeqDataDescriptor_t seq_data_desc,
+                          cudnnDataType_t data_type, int nb_dims,
+                          const int dim_a[], const cudnnSeqDataAxis_t axes[],
+                          size_t seq_length_array_size,
+                          const int seq_length_array[], void *padding_fill);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnGetSeqDataDescriptor(const cudnnSeqDataDescriptor_t seq_data_desc,
+                          cudnnDataType_t *data_type, int *nb_dims,
+                          int nb_dims_requested, int dim_a[],
+                          cudnnSeqDataAxis_t axes[],
+                          size_t *seq_length_array_size,
+                          size_t seq_length_size_requested,
+                          int seq_length_array[], void *padding_fill);
 
 CUDNNAPI cudnnStatus_t CUDNNWINAPI
 cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t *tensor_desc);
@@ -297,6 +341,30 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnTransformTensor(
     cudnnHandle_t handle, const void *alpha,
     const cudnnTensorDescriptor_t xDesc, const void *x, const void *beta,
     const cudnnTensorDescriptor_t yDesc, void *y);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnCreateTensorTransformDescriptor(
+    cudnnTensorTransformDescriptor_t *transform_desc);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSetTensorTransformDescriptor(
+    cudnnTensorTransformDescriptor_t transform_desc, const uint32_t nb_dims,
+    const cudnnTensorFormat_t dest_format, const int32_t pad_before[],
+    const int32_t pad_after[], const uint32_t fold[],
+    const cudnnFoldingDirection_t direction);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnGetTensorTransformDescriptor(
+    cudnnTensorTransformDescriptor_t transform_desc,
+    uint32_t nb_dims_requested, cudnnTensorFormat_t *dest_format,
+    int32_t pad_before[], int32_t pad_after[], uint32_t fold[],
+    cudnnFoldingDirection_t *direction);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnDestroyTensorTransformDescriptor(
+    cudnnTensorTransformDescriptor_t transform_desc);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnInitTransformDest(
+    const cudnnTensorTransformDescriptor_t transform_desc,
+    const cudnnTensorDescriptor_t src_desc,
+    cudnnTensorDescriptor_t dest_desc, size_t *dest_size_in_bytes);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnTransformTensorEx(
+    cudnnHandle_t handle,
+    const cudnnTensorTransformDescriptor_t transform_desc,
+    const void *alpha, const cudnnTensorDescriptor_t src_desc,
+    const void *src_data, const void *beta,
+    const cudnnTensorDescriptor_t dest_desc, void *dest_data);
 CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnAddTensor(
     cudnnHandle_t handle, const void *alpha,
     const cudnnTensorDescriptor_t a_desc, const void *a,
@@ -354,6 +422,56 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnBatchNormalizationBackward(
     const cudnnTensorDescriptor_t dx_desc, void *dx,
     const cudnnTensorDescriptor_t parameter_desc, const void *scale, void *dscale,
     void *dbias, double epsilon, const void *saved_mean, const void *saved_inverse);
+
+/* Legacy Ex BatchNorm currently supports BN-only FP32 rank-4 tensors through
+ * the same kernels as the non-Ex training and backward APIs. The other ops
+ * modes return CUDNN_STATUS_NOT_SUPPORTED. */
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnGetBatchNormalizationForwardTrainingExWorkspaceSize(
+    cudnnHandle_t handle, cudnnBatchNormMode_t mode, cudnnBatchNormOps_t bn_ops,
+    const cudnnTensorDescriptor_t x_desc, const cudnnTensorDescriptor_t z_desc,
+    const cudnnTensorDescriptor_t y_desc,
+    const cudnnTensorDescriptor_t parameter_desc,
+    const cudnnActivationDescriptor_t activation_desc, size_t *size_in_bytes);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnGetBatchNormalizationBackwardExWorkspaceSize(
+    cudnnHandle_t handle, cudnnBatchNormMode_t mode, cudnnBatchNormOps_t bn_ops,
+    const cudnnTensorDescriptor_t x_desc, const cudnnTensorDescriptor_t y_desc,
+    const cudnnTensorDescriptor_t dy_desc, const cudnnTensorDescriptor_t dz_desc,
+    const cudnnTensorDescriptor_t dx_desc,
+    const cudnnTensorDescriptor_t parameter_desc,
+    const cudnnActivationDescriptor_t activation_desc, size_t *size_in_bytes);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI
+cudnnGetBatchNormalizationTrainingExReserveSpaceSize(
+    cudnnHandle_t handle, cudnnBatchNormMode_t mode, cudnnBatchNormOps_t bn_ops,
+    const cudnnActivationDescriptor_t activation_desc,
+    const cudnnTensorDescriptor_t x_desc, size_t *size_in_bytes);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnBatchNormalizationForwardTrainingEx(
+    cudnnHandle_t handle, cudnnBatchNormMode_t mode, cudnnBatchNormOps_t bn_ops,
+    const void *alpha, const void *beta, const cudnnTensorDescriptor_t x_desc,
+    const void *x_data, const cudnnTensorDescriptor_t z_desc, const void *z_data,
+    const cudnnTensorDescriptor_t y_desc, void *y_data,
+    const cudnnTensorDescriptor_t parameter_desc, const void *scale,
+    const void *bias, double average_factor, void *running_mean,
+    void *running_variance, double epsilon, void *saved_mean,
+    void *saved_inverse, cudnnActivationDescriptor_t activation_desc,
+    void *workspace, size_t workspace_size_in_bytes, void *reserve_space,
+    size_t reserve_space_size_in_bytes);
+CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnBatchNormalizationBackwardEx(
+    cudnnHandle_t handle, cudnnBatchNormMode_t mode, cudnnBatchNormOps_t bn_ops,
+    const void *alpha_data, const void *beta_data,
+    const void *alpha_parameter, const void *beta_parameter,
+    const cudnnTensorDescriptor_t x_desc, const void *x_data,
+    const cudnnTensorDescriptor_t y_desc, const void *y_data,
+    const cudnnTensorDescriptor_t dy_desc, const void *dy_data,
+    const cudnnTensorDescriptor_t dz_desc, void *dz_data,
+    const cudnnTensorDescriptor_t dx_desc, void *dx_data,
+    const cudnnTensorDescriptor_t parameter_desc, const void *scale,
+    const void *bias, void *dscale, void *dbias, double epsilon,
+    const void *saved_mean, const void *saved_inverse,
+    cudnnActivationDescriptor_t activation_desc, void *workspace,
+    size_t workspace_size_in_bytes, void *reserve_space,
+    size_t reserve_space_size_in_bytes);
 
 CUDNNAPI cudnnStatus_t CUDNNWINAPI
 cudnnCreateActivationDescriptor(cudnnActivationDescriptor_t *activation_desc);
