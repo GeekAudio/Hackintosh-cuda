@@ -156,6 +156,7 @@ DNN_HEADERS += cudnn_rnn_tanh_training_internal.h kernels/cudnn/rnn_tanh_trainin
 DNN_HEADERS += kernels/cudnn/rnn_lstm_training_f32_abi.h kernels/cudnn/rnn_lstm_backward_f32_abi.h
 DNN_HEADERS += cudnn_reorder_internal.h
 DNN_HEADERS += include/cudnn_subquadratic_ops.h kernels/cudnn/causal_conv1d_f32_abi.h
+DNN_HEADERS += cudnn_api_lock.h
 DNN_LEGACY_TESTS = $(addprefix $(OUT)/,cudnn_metadata cudnn_transform_tensor cudnn_transform_tensor_ex cudnn_lrn_reference cudnn_reduce cudnn_convolution_bias_activation cudnn_dropout cudnn_batchnorm_ex cudnn_seq_data cudnn_error_callback)
 DNN_LEGACY_TESTS += $(OUT)/cudnn_im2col $(OUT)/cudnn_normalization $(OUT)/cudnn_derive_filter_regression $(OUT)/cudnn_rnn_descriptor
 DNN_LEGACY_TESTS += $(OUT)/cudnn_spatial_transformer_gpu $(OUT)/cudnn_runtime_error
@@ -165,7 +166,7 @@ DNN_LEGACY_TESTS += $(OUT)/cudnn_reorder_filter_gpu
 DNN_LEGACY_TESTS += $(OUT)/cudnn_causal_conv1d_gpu_regression $(OUT)/cudnn_causal_conv1d_nwh_gpu_regression
 WARNINGS = -Wall -Wextra -Werror
 LOCAL_LINK = -L"$(OUT)" -Wl,-rpath,@loader_path
-DRIVER_SOURCES = backend.c va_guard.c context_thread_state.c cuda_subset.c context_local_storage.c cuda_user_object.c cuda_graph.c device_info.c pitched_alloc.c module_image.c fatbin_image.c ptx_loader.c driver_link.c driver_entrypoints.c driver_copy3d.c
+DRIVER_SOURCES = driver_state_lock.c backend.c va_guard.c context_thread_state.c cuda_subset.c context_local_storage.c cuda_user_object.c cuda_graph.c device_info.c pitched_alloc.c module_image.c fatbin_image.c ptx_loader.c driver_link.c driver_entrypoints.c driver_copy3d.c
 RUNTIME_SOURCES = runtime_api.c runtime_user_object.c runtime_entrypoints.c runtime_launch.c runtime_pci.c runtime_pitched_alloc.c runtime_copy2d.c runtime_capabilities.c runtime_host_register.c runtime_occupancy.c runtime_memory_pool.c fatbin_image.c
 ELF_HOST = ../dlss/elfhost.c ../dlss/lnxlibc.c
 ELF_HEADERS = ../dlss/elfhost.h ../dlss/lnxlibc.h
@@ -173,6 +174,10 @@ ALIASES = $(OUT)/libcuda.dylib $(OUT)/libcudart.dylib $(OUT)/libcublas.dylib $(O
 
 .PHONY: all test test-user-object-host test-graph-user-object-host test-user-object-abi test-user-object-runtime-abi test-device-reset test-driver-proc-address test-cudnn-pooling test-cudnn-norm test-cudnn-norm-frontend test-cudnn-norm-backward test-cudnn-norm-backward-frontend test-cudnn-sdpa test-cudnn-sdpa-frontend test-nvrtc-compile-run test-numba-nvrtc test-nvrtc-lto test-nvjitlink-public test-legacy-argument-sizes test-device-max-allocation-size test-occupancy-oracle test-cublas-batched test-cublas-strsm-batched test-cublas-geqrf-batched test-cublas-gels-batched test-cusolver-lu test-ptx test-cudnn-frontend test-link test-external-call test-nvvm test-nvvm-gpu test-numba-jit test-numba-libdevice probe
 .PHONY: test-context-thread-state-host test-cusparse-bsrsv2 test-cusparse-bsrsv2-static
+.PHONY: test-backend-fence-wait-host
+.PHONY: test-cufft-thread-safety-host
+.PHONY: test-cusolver-host-registry-threads
+.PHONY: test-cusparse-host-threads
 .PHONY: test-cusparse-bsrsm2-static
 .PHONY: test-cusolver-qr test-cusolver-gesvd test-cusolver-gesvd-static test-nvrtc-extended test-nvrtc-pch-artifact
 .PHONY: test-cusolver-eigen test-cusolver-eigen-static test-cusolver-syevj test-cusolver-gesvda test-cusolver-gesvda-static
@@ -215,6 +220,7 @@ all: $(OUT)/cusolver_gesvdj_gpu
 all: $(OUT)/cuda_profiler_control
 all: $(OUT)/cuda_device_discovery_threads
 all: $(OUT)/cuda_host_function
+all: $(OUT)/cuda_multihost_graph
 all: $(OUT)/cudnn_rnn_tanh_training_f32_cuda
 all: $(OUT)/cudnn_rnn_dynamic_f32_cuda
 all: $(OUT)/driver_link $(OUT)/nvvm_abi $(OUT)/nvvm_compile $(OUT)/nvvm_vector $(OUT)/device_va_guard
@@ -225,7 +231,7 @@ all: $(ALIASES) $(VECTOR) $(GEMM) $(OUT)/function_resources $(OUT)/runtime_matmu
 $(OUT):
 	mkdir -p "$@"
 
-$(LIB): Makefile $(DRIVER_SOURCES) backend.h va_guard.h context_thread_state.h cuda_subset.h cuda_user_object.h cuda_graph_internal.h driver_link_internal.h cubin_elf.h ptx_loader.h fatbin_image.h runtime_internal.h init_coordinator.h include/cuda_runtime_api.h | $(OUT)
+$(LIB): Makefile $(DRIVER_SOURCES) driver_state_lock.h backend.h va_guard.h context_thread_state.h cuda_subset.h cuda_user_object.h cuda_graph_internal.h driver_link_internal.h cubin_elf.h ptx_loader.h fatbin_image.h runtime_internal.h init_coordinator.h include/cuda_runtime_api.h | $(OUT)
 	$(CC) $(CPPFLAGS) -I"$(VULKAN_HEADERS)" $(CFLAGS) -std=c11 $(WARNINGS) \
 	    -dynamiclib -Wl,-install_name,@rpath/libcuda_nvk.dylib \
 	    '-Wl,-exported_symbol,_cu[A-Z]*' '-Wl,-exported_symbol,_nvkCuModuleLoadCubin' \
@@ -280,6 +286,15 @@ $(FFT): Makefile cufft_api.c kernels/cufft/fft32_abi.h kernels/cufft/fft64_abi.h
 $(OUT)/libcufft.dylib: $(FFT)
 	ln -sfn libcufft_nvk.dylib "$@"
 
+$(OUT)/cufft_thread_safety_host: tests/cufft_thread_safety_host.c cufft_api.c include/cufft.h include/cufftXt.h include/cuda_runtime_api.h cuda_subset.h $(RUNTIME) $(LIB) | $(OUT)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude -I. -pthread \
+	    -ffunction-sections -fdata-sections cufft_api.c \
+	    tests/cufft_thread_safety_host.c $(LOCAL_LINK) -lcudart_nvk -lcuda_nvk \
+	    $(LDFLAGS) -Wl,-dead_strip -o "$@"
+
+test-cufft-thread-safety-host: $(OUT)/cufft_thread_safety_host
+	"$(OUT)/cufft_thread_safety_host"
+
 $(CURAND): Makefile curand_api.c include/curand.h kernels/curand/curand_philox_abi.h $(CURAND_KERNEL) $(RUNTIME) $(LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) -dynamiclib \
 	    -Wl,-install_name,@rpath/libcurand_nvk.dylib '-Wl,-exported_symbol,_curand*' \
@@ -292,10 +307,10 @@ $(OUT)/curand_philox: tests/curand_philox.c include/curand.h $(OUT)/libcurand.dy
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" \
 	    $(LOCAL_LINK) -lcurand -lcudart $(LDFLAGS) -o "$@"
 
-$(SPARSE): Makefile cusparse_api.c cusparse_legacy.c cusparse_sddmm.c cusparse_internal.h kernels/cusparse/spmv_abi.h kernels/cusparse/spmm_abi.h kernels/cusparse/coo_abi.h kernels/cusparse/spsv_abi.h $(SPSV_KERNEL) kernels/cusparse/spgemm_abi.h $(SPGEMM_KERNEL) kernels/cusparse/legacy_abi.h $(SPARSE_LEGACY_KERNEL) kernels/cusparse/sddmm_abi.h $(SPARSE_SDDMM_KERNEL) include/cusparse.h include/library_types.h include/cuda_runtime_api.h cuda_subset.h $(RUNTIME) $(LIB) cusparse_bsrsv2.c kernels/cusparse/bsrsv2_abi.h $(SPARSE_BSRSV2_KERNEL) kernels/cusparse/bsrsv2_complex.cu kernels/cusparse/bsrsv2_complex_abi.h kernels/cusparse/rebuild-bsrsv2-complex.sh $(SPARSE_BSRSV2_COMPLEX_KERNEL) cusparse_bsrsm2.c kernels/cusparse/bsrsm2_abi.h kernels/cusparse/rebuild-bsrsm2.sh $(SPARSE_BSRSM2_KERNEL)
+$(SPARSE): Makefile cusparse_api.c cusparse_threading.c cusparse_legacy.c cusparse_sddmm.c cusparse_internal.h kernels/cusparse/spmv_abi.h kernels/cusparse/spmm_abi.h kernels/cusparse/coo_abi.h kernels/cusparse/spsv_abi.h $(SPSV_KERNEL) kernels/cusparse/spgemm_abi.h $(SPGEMM_KERNEL) kernels/cusparse/legacy_abi.h $(SPARSE_LEGACY_KERNEL) kernels/cusparse/sddmm_abi.h $(SPARSE_SDDMM_KERNEL) include/cusparse.h include/library_types.h include/cuda_runtime_api.h cuda_subset.h $(RUNTIME) $(LIB) cusparse_bsrsv2.c kernels/cusparse/bsrsv2_abi.h $(SPARSE_BSRSV2_KERNEL) kernels/cusparse/bsrsv2_complex.cu kernels/cusparse/bsrsv2_complex_abi.h kernels/cusparse/rebuild-bsrsv2-complex.sh $(SPARSE_BSRSV2_COMPLEX_KERNEL) cusparse_bsrsm2.c kernels/cusparse/bsrsm2_abi.h kernels/cusparse/rebuild-bsrsm2.sh $(SPARSE_BSRSM2_KERNEL)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) -dynamiclib \
 	    -Wl,-install_name,@rpath/libcusparse_nvk.dylib '-Wl,-exported_symbol,_cusparse*' \
-	    cusparse_api.c cusparse_legacy.c cusparse_sddmm.c cusparse_legacy_sort.c cusparse_spsm.c cusparse_bsrmm.c cusparse_bsrsv2.c cusparse_bsrsm2.c $(LOCAL_LINK) -lcudart_nvk -lcuda_nvk $(LDFLAGS) -o "$@"
+	    cusparse_api.c cusparse_threading.c cusparse_legacy.c cusparse_sddmm.c cusparse_legacy_sort.c cusparse_spsm.c cusparse_bsrmm.c cusparse_bsrsv2.c cusparse_bsrsm2.c $(LOCAL_LINK) -lcudart_nvk -lcuda_nvk $(LDFLAGS) -o "$@"
 
 $(SPARSE): cusparse_legacy_sort.c kernels/cusparse/legacy_sort_abi.h $(SPARSE_SORT_KERNEL)
 $(SPARSE): cusparse_spsm.c
@@ -364,6 +379,13 @@ $(SOLVER): Makefile cusolver_api.c cusolver_gesvdj_impl.inc kernels/cusolver/cho
 
 $(OUT)/libcusolver.dylib: $(SOLVER)
 	ln -sfn libcusolver_nvk.dylib "$@"
+
+$(OUT)/cusolver_host_registry_threads: tests/cusolver_host_registry_threads.c $(SOLVER) $(RUNTIME) $(LIB)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -pthread -Iinclude "$<" \
+	    $(LOCAL_LINK) -lcusolver_nvk -lcudart_nvk -lcuda_nvk $(LDFLAGS) -o "$@"
+
+test-cusolver-host-registry-threads: $(OUT)/cusolver_host_registry_threads
+	"$(OUT)/cusolver_host_registry_threads"
 
 $(OUT)/cusolver_sytrf_cpu_test: tests/cusolver_sytrf_cpu_test.c kernels/cusolver/sytrf_host.c kernels/cusolver/sytrf_host.h include/cuComplex.h include/library_types.h | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude \
@@ -637,10 +659,10 @@ $(OUT)/cuda_user_object_host: tests/cuda_user_object_host.c cuda_user_object.c c
 test-user-object-host: $(OUT)/cuda_user_object_host
 	"$(OUT)/cuda_user_object_host"
 
-$(OUT)/cuda_graph_user_object_host: tests/cuda_graph_user_object_host.c runtime_user_object.c cuda_graph.c cuda_graph_internal.h cuda_user_object.c cuda_user_object.h cuda_subset.h runtime_internal.h include/cuda_runtime_api.h | $(OUT)
+$(OUT)/cuda_graph_user_object_host: tests/cuda_graph_user_object_host.c runtime_user_object.c driver_state_lock.c driver_state_lock.h cuda_graph.c cuda_graph_internal.h cuda_user_object.c cuda_user_object.h cuda_subset.h runtime_internal.h include/cuda_runtime_api.h | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude -I. \
 	    -ffunction-sections -fdata-sections -pthread \
-	    tests/cuda_graph_user_object_host.c runtime_user_object.c cuda_graph.c cuda_user_object.c \
+	    tests/cuda_graph_user_object_host.c runtime_user_object.c driver_state_lock.c cuda_graph.c cuda_user_object.c \
 	    -Wl,-dead_strip $(LDFLAGS) -o "$@"
 
 test-graph-user-object-host: $(OUT)/cuda_graph_user_object_host
@@ -702,6 +724,10 @@ $(OUT)/cuda_device_discovery_threads: tests/cuda_device_discovery_threads.c $(OU
 	    $(LOCAL_LINK) -lcuda -lcudart $(LDFLAGS) -o "$@"
 
 $(OUT)/cuda_host_function: tests/cuda_host_function.c cuda_subset.h include/cuda_runtime_api.h $(OUT)/libcuda.dylib $(OUT)/libcudart.dylib
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -pthread -Iinclude "$<" \
+	    $(LOCAL_LINK) -lcuda -lcudart $(LDFLAGS) -o "$@"
+
+$(OUT)/cuda_multihost_graph: tests/cuda_multihost_graph.c cuda_subset.h include/cuda_runtime_api.h $(OUT)/libcuda.dylib $(OUT)/libcudart.dylib
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -pthread -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcuda -lcudart $(LDFLAGS) -o "$@"
 
@@ -826,6 +852,14 @@ $(OUT)/cublas_reductions_double: tests/cublas_reductions_double.c include/cublas
 $(OUT)/cublaslt_matmul: tests/cublaslt_matmul.c include/cublasLt.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h include/cuda.h cuda_subset.h $(OUT)/libcublasLt.dylib $(OUT)/libcudart.dylib $(OUT)/libcuda.dylib
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" \
 	    $(LOCAL_LINK) -lcublasLt -lcudart -lcuda $(LDFLAGS) -o "$@"
+
+$(OUT)/cublaslt_registry_host: tests/cublaslt_registry_host.c cublaslt_desc.c cublaslt_internal.h include/cublasLt.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h include/cuda.h cuda_subset.h | $(OUT)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -I. -std=c11 $(WARNINGS) \
+	    tests/cublaslt_registry_host.c cublaslt_desc.c -pthread $(LDFLAGS) -o "$@"
+
+.PHONY: test-cublaslt-registry-host
+test-cublaslt-registry-host: $(OUT)/cublaslt_registry_host
+	"$(OUT)/cublaslt_registry_host"
 
 $(OUT)/runtime_matmul $(OUT)/gemm_ex $(OUT)/blas_handle $(OUT)/cublas_dgemm_double_gpu $(OUT)/cublas_complex_gemm_gpu $(OUT)/cublas_complex_dot_gpu $(OUT)/cublas_complex_gemv_gpu $(OUT)/cublas_trsm_typed_gpu: $(OUT)/%: tests/%.c include/cublas_v2.h include/cuComplex.h include/library_types.h include/cuda_runtime_api.h $(OUT)/libcublas.dylib $(OUT)/libcudart.dylib
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
@@ -1133,6 +1167,10 @@ test-cusparse-bsrsv2: $(OUT)/cusparse_bsrsv2_gpu $(OUT)/cusparse_bsrsv2_complex_
 	NVK_CUSPARSE_BSRSV2_CUBIN="$(abspath $(SPARSE_BSRSV2_KERNEL))" "$(OUT)/cusparse_bsrsv2_gpu"
 	NVK_CUSPARSE_BSRSV2_COMPLEX_CUBIN="$(abspath $(SPARSE_BSRSV2_COMPLEX_KERNEL))" "$(OUT)/cusparse_bsrsv2_complex_gpu"
 
+test-cusparse-host-threads:
+	CC="$(CC)" sh tests/run_cusparse_api_thread_cpu.sh
+	sh tests/run_cusparse_legacy_descriptor_cpu.sh
+
 $(OUT)/cusparse_bsrsm2_gpu: tests/cusparse_bsrsm2_gpu.c tests/cusparse_test_util.h include/cusparse.h $(OUT)/libcusparse.dylib $(OUT)/libcudart.dylib $(SPARSE_BSRSM2_KERNEL)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" \
 	    $(LOCAL_LINK) -lcusparse -lcudart $(LDFLAGS) -o "$@"
@@ -1205,12 +1243,17 @@ test-init-coordinator-host:
 test-context-thread-state-host:
 	CC="$(CC)" sh tests/run_context_thread_state_host.sh
 
-test: all $(OUT)/cubin_elf_test $(OUT)/cublaslt_overlap test-init-coordinator-host test-context-thread-state-host
+test-backend-fence-wait-host:
+	CC="$(CC)" VULKAN_HEADERS="$(VULKAN_HEADERS)" sh tests/run_backend_fence_wait_host.sh
+
+test: all $(OUT)/cubin_elf_test $(OUT)/cublaslt_overlap test-init-coordinator-host test-context-thread-state-host test-backend-fence-wait-host test-cufft-thread-safety-host
+test: test-cusolver-host-registry-threads test-cusparse-host-threads test-cublaslt-registry-host
 	"$(OUT)/device_reset" "$(KERNEL)"
 	"$(OUT)/driver_proc_address" "$(KERNEL)"
 	"$(OUT)/cuda_profiler_control"
 	"$(OUT)/cuda_device_discovery_threads"
 	"$(OUT)/cuda_host_function" "$(KERNEL)"
+	"$(OUT)/cuda_multihost_graph"
 	"$(OUT)/driver_copy3d"
 	"$(OUT)/driver_copy3d_ptds"
 	"$(OUT)/driver_copy2d"

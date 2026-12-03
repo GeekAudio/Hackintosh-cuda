@@ -1,5 +1,7 @@
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import pathlib
+from threading import Barrier
 
 import torch
 
@@ -120,6 +122,32 @@ def check_cudnn():
     print("PASS Python cuDNN convolution forward and two gradients")
 
 
+def check_cudnn_workers():
+    x, w = cudnn_inputs()
+    inputs = (x, x.flip(2) * 0.75)
+    expected = tuple(torch.nn.functional.conv2d(item, w, padding=1) for item in inputs)
+    workers = Barrier(len(inputs), timeout=10.0)
+
+    def run(item):
+        stream = torch.cuda.Stream()
+        workers.wait()
+        with torch.cuda.stream(stream):
+            output = torch.ops.aten.cudnn_convolution.default(
+                item.cuda(), w.cuda(), [1, 1], [1, 1], [1, 1], 1,
+                False, False, False,
+            )
+        if not output.is_cuda:
+            raise RuntimeError("Expected CUDA convolution output on the worker")
+        stream.synchronize()
+        return output.cpu()
+
+    with ThreadPoolExecutor(max_workers=len(inputs)) as pool:
+        actual = tuple(pool.map(run, inputs))
+    for got, want in zip(actual, expected):
+        torch.testing.assert_close(got, want, atol=3e-5, rtol=3e-5)
+    print("PASS two Python cuDNN workers, 1008 CUDA convolution values")
+
+
 def check_svd():
     a = torch.tensor([[2., 0., 1.], [-1., 3., 0.], [0., 1., 1.],
                       [2., 0., -1.], [0., 2., 3.], [1., -2., 0.]])
@@ -141,6 +169,29 @@ def check_svd():
             print(f"PASS Python CUDA SVD {driver}, {dtype}")
 
 
+def check_svd_workers():
+    matrix = torch.tensor([[2., 0., 1.], [-1., 3., 0.], [0., 1., 1.], [2., 0., -1.]])
+    inputs = (matrix, matrix.flip(0).to(torch.complex64) + 0.25j * matrix)
+    expected = tuple(torch.linalg.svdvals(item) for item in inputs)
+    workers = Barrier(len(inputs), timeout=10.0)
+
+    def run(item):
+        stream = torch.cuda.Stream()
+        workers.wait()
+        with torch.cuda.stream(stream):
+            values = torch.linalg.svdvals(item.cuda(), driver="gesvdj")
+        if not values.is_cuda:
+            raise RuntimeError("Expected CUDA singular values on the worker")
+        stream.synchronize()
+        return values.cpu()
+
+    with ThreadPoolExecutor(max_workers=len(inputs)) as pool:
+        actual = tuple(pool.map(run, inputs))
+    for got, want in zip(actual, expected):
+        torch.testing.assert_close(got, want, atol=3e-4, rtol=3e-4)
+    print("PASS two Python cuSOLVER workers, 6 CUDA singular values")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("torch_prefix", type=pathlib.Path)
@@ -150,14 +201,18 @@ def main():
         "autograd": check_autograd,
         "streams": check_streams_and_graph,
         "svd": check_svd,
+        "svd-workers": check_svd_workers,
         "cudnn-forward": check_cudnn_forward,
         "cudnn-convolution": check_cudnn,
+        "cudnn-workers": check_cudnn_workers,
     }
     parser.add_argument("--case", choices=checks, action="append",
                         help="Select a case. Repeat to run several cases.")
     args = parser.parse_args()
     check_runtime(args.torch_prefix, args.cudnn_version)
-    for name in args.case or ("vectors", "streams", "svd", "cudnn-forward"):
+    default_cases = ("vectors", "streams", "svd", "svd-workers", "cudnn-forward",
+                     "autograd", "cudnn-convolution", "cudnn-workers")
+    for name in args.case or default_cases:
         checks[name]()
 
 
