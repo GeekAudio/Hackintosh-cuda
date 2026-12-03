@@ -1,188 +1,30 @@
-# NullMoth NVIDIA Driver for macOS — NVK fork
+# Hackintosh-cude
 
-Metal driver with native Zink OpenGL and Vulkan runtimes for **Intel macOS Sequoia 15.5+
-and Tahoe 26**, with **NVIDIA Turing or newer** GPUs (GTX 16, RTX 20–50,
-Quadro RTX). Based on [NullMoth's driver](https://github.com/nullmoth/nvidia-macos-driver).
+面向 Intel macOS 的实验性 CUDA 和 cuDNN 兼容 SDK。应用通过 Mach-O 动态库调用已实现的 CUDA API，`sm_86` 内核通过 NVK 在 NVIDIA GPU 上执行。当前硬件验收使用 RTX 3080（GA102）。
 
-**[Driver downloads](https://github.com/HighDelay/nvidia-macos-driver-nvk/releases)** ·
-[Card support](docs/CARD-SUPPORT.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
+Experimental CUDA and cuDNN compatibility SDK for Intel macOS with NVIDIA `sm_86` GPUs. GPU kernels run through the NVK renderer.
 
-## Install — by hand
+## 当前支持
 
-1. Configure [OpenCore](docs/OPENCORE-SETUP.md): required boot arguments, SIP,
-   SecureBootModel, Lilu/AMFIPass and BIOS settings are listed there.
-2. Download this fork's driver archive and extract its `pkgroot/` folder.
-3. Run:
+- CUDA Driver、Runtime、显存、流、事件、CUDA Graph 与 `sm_86` 内核加载和执行。
+- cuBLAS、cuBLASLt、cuDNN、cuFFT、cuRAND、cuSPARSE、cuSOLVER、NVRTC、NVVM 和 nvJitLink 的部分接口。可用数据类型、算法和 ABI 范围见 [兼容性矩阵](cuda/COMPATIBILITY.md)。
+- llama.cpp CUDA 后端已在 RTX 3080 上运行 Qwen3-8B。37 层全部卸载到 GPU，中文和英文测试均通过 CUDA Graph 回放对照。
+- PyTorch 2.8 已验证 CMake 配置、两个真实 CUDA 编译单元及前向和反向测试。完整 Python 包仍在验证。
 
-```sh
-cd ~/Downloads/pkgroot
-shasum -a 256 --strict -c SHA256SUMS --quiet
-sudo ./install.sh
-sudo shutdown -r now
-```
+## 构建与验证
 
-Double-clicking `Install.command` is an alternative to running `install.sh`.
-Follow any extension-approval instructions in **Privacy & Security** and reboot
-when requested. The installer backs up the previous driver and rebuilds the
-kernel collection. Do not also inject these kexts through `EFI/OC/Kexts`.
-
-`Verify.command` checks the complete package and runs GPU/CGL diagnostics.
-See the [package guide](docs/COMBINED-INSTALL.md).
-
-The installer offers experimental **Intel laptop panel support** (`NMIntelFB`),
-default **No**, for internal screens wired to an unsupported Intel GPU. Existing
-opt-ins survive updates. See [when to enable it](docs/INTEL-PANEL.md).
-
-The installer also offers **experimental AMD muxless panel support**
-(`NMGopFB`), default **No**, for laptops whose AMD GPU supplies the boot framebuffer.
-Choose one panel option. [AMD panel setup](docs/AMD-PANEL.md)
-
-Experimental [notebook TGP support](docs/NOTEBOOK-TGP.md) is available with
-`nvrmtgp=1`; it stays off by default and uses the laptop firmware's power budget.
-
-Optional [NMXAudio HD Audio](docs/OPTIONAL-AUDIO.md) is offered separately on
-Tahoe, also defaulting to **No**. Existing independent audio drivers are preserved.
-
-## 1401 Mac app
-
-Download the upstream [1401 Mac app](https://github.com/nullmoth/1401/releases),
-open its disk image and run **1401**, then follow its installer. It automates OpenCore
-configuration, driver installation and boot-menu recovery. Keep the OpenCore
-boot disk connected while using it. This fork's Zink and native gaming runtimes
-require **this fork's package**, installed using the method above.
-
-For ARM-only apps without 1401, use the [separate ARM scripts](tools/arm-apps/README.md).
-They install the independent translator and leave the GPU driver/OpenCore alone.
-
-## Uninstall / recovery
+需要 Intel x86-64 macOS、Xcode 命令行工具、支持 `VK_NVX_binary_import` 的 NVK 驱动，以及 Khronos Vulkan-Headers。默认从 `~/Vulkan-Headers/include` 读取头文件，也可以通过 `VULKAN_HEADERS` 指定。仓库附带 `sm_86` 测试内核。
 
 ```sh
-cd ~/Downloads/pkgroot
-sudo ./uninstall.sh
-sudo shutdown -r now
+git clone https://github.com/GeekAudio/Hackintosh-cude.git
+cd Hackintosh-cude
+make -C cuda
+make -C cuda probe
+make -C cuda test
 ```
 
-If macOS cannot start, follow the [Recovery removal steps](docs/COMBINED-INSTALL.md#recovery-removal)
-using `nullmoth-remove=1`, then reinstall your previous working package.
+构建选项、本地 SDK 打包、框架接入方式和测试命令见 [CUDA SDK 指南](cuda/README.md)。NVK 驱动的安装和源代码见 [GeekAudio/nvidia-macos-driver](https://github.com/GeekAudio/nvidia-macos-driver)。
 
-## Minecraft native Vulkan
+## 源码与许可
 
-[Aetherium — optional Vulkan shader mod](https://github.com/HighDelay/aetherium)
-
-| Renderer | Application shader path |
-| --- | --- |
-| Apple OpenGL | OpenGL → Apple GL-on-Metal → NVMTL → NVK → GPU |
-| Zink OpenGL | OpenGL → Mesa/Zink → native NVK → GPU |
-| Vulkan / MoltenVK | Vulkan → MoltenVK → Metal → NVMTL → NVK → GPU |
-| Vulkan / NVK Bridge | Vulkan → native NVK → GPU |
-
-The native paths bypass Metal shader translation. Presentation still uses GPU
-copies into Metal drawables and macOS composition; no controlled FPS gain is claimed.
-
-<a id="native-opengl-with-zink"></a>
-<a id="opengl-through-zink-tahoe-only"></a>
-
-### OpenGL through Zink
-
-Install the Zink-enabled package for **Sequoia 15.5+ or Tahoe**, then launch
-Minecraft with **OpenGL**. No companion mod, mod loader or JVM argument is
-needed. F3/logs should show **zink** and **NVK**; Minecraft's VSync toggle works.
-
-Minecraft gameplay is verified on Tahoe and Sequoia 15.8.1 / RTX 2070 SUPER
-with 256 MiB BAR1, including the small-BAR crash and black-window repair.
-[Compatibility, builds and test results](docs/ZINK-OPENGL.md).
-
-### Official Vulkan renderer with NVK Bridge
-
-Requires **Minecraft 26.3** and **Intel Java 25**. Vanilla Minecraft can select
-the native provider with one saved JVM argument; no companion mod is required.
-
-1. Install this fork's driver with its Minecraft runtime and reboot.
-2. Append this to the launcher's **JVM arguments**:
-
-   ```text
-   -Dorg.lwjgl.vulkan.libname=/Library/GPUBundles/nvmtl/minecraft/lib/libnvk_minecraft.dylib
-   ```
-
-3. Select **Vulkan**, restart Minecraft, and check F3 for **NVK Mesa**.
-
-[Prism/Minecraft Launcher instructions, migration and rollback](nvk/native-macos/INSTALL.md).
-Fabric/NeoForge are optional for other mods. Minecraft's default macOS library
-selection still prefers MoltenVK when the argument is absent.
-
-## Other Vulkan applications
-
-MPV and applications with custom Vulkan-provider selection can use the same bridge.
-See the [MPV and custom-library guide](nvk/native-macos/APPLICATIONS.md), including
-the required loader-compatible runtime update after `v2.7.1-nvk`.
-
-## Wine / CrossOver native Vulkan
-
-The driver bundles native NVK, **DXVK for D3D11**, **vkd3d-proton for D3D12**,
-DLSS Super Resolution support and an FPS HUD. This bypasses MoltenVK and NVMTL's
-shader translation; Wine and DXVK/vkd3d remain.
-
-**[Start with the complete Wine / CrossOver setup guide](nvk/wine-macos/INSTALL.md)**
-for a compatible Wine build, prefix/bottle creation, DXVK installation and launch
-commands. D3D12/DLSS are optional steps **after** that setup. The provider lives at
-`/Library/GPUBundles/nvmtl/wine`; Wine itself is installed separately.
-
-For standalone use, download **Wine Crossover 11.0-1 osx64** (the unsigned
-archive) directly from [YAAGL's Wine releases](https://github.com/yaagl/anime-game-wine/releases).
-The setup guide covers extraction and prefix setup; getting the Wine binary
-does not require the YAAGL-NVK launcher.
-
-For **ZZZ, Genshin Impact or Honkai: Star Rail**, use
-[YAAGL NVK](https://github.com/HighDelay/yaagl-nvk/releases) and its
-[setup guide](https://github.com/HighDelay/yaagl-nvk/blob/main/docs/NVK.md).
-It downloads Wine and uses this driver's installed graphics runtime.
-ZZZ/HSR Global gameplay, GI in-game rendering and ZZZ D3D12/DLSS SR are verified.
-For GI, enable **Steam Patch** and **Timeout fix**. Commercial CrossOver, DLSSG
-and ray tracing remain unqualified.
-
-## OBS display capture
-
-OBS compatibility is **enabled automatically for OBS only**: Apple's OpenGL
-renderer plus **8-bit BGRA SDR capture**. Other apps continue using Zink.
-Select your display in **macOS Screen Capture**.
-[Details and opt-out](docs/ZINK-OPENGL.md#obs-display-capture-compatibility).
-
-## Activity Monitor GPU usage
-
-Per-process **GPU %** and **GPU Time** for Metal applications are optional and
-**off by default**. [Enable or disable accounting](docs/GPU-UTILIZATION.md#per-process-metal-accounting-experimental).
-
-## Additional video codecs
-
-The codec addon adds **VP8/VP9 hardware decoding on RTX 20**, retaining the
-existing H.264/HEVC encoders. VP9 supports 8-bit and 10-bit VideoToolbox output.
-VP8/VP9 encoding uses software; Turing has no AV1 hardware support.
-Existing Ada/Ampere codec paths are retained.
-[Setup, application limits and builds](video/INSTALL.md).
-
-## Build from source
-
-Requires Xcode command line tools, Rust (stable), Meson/Ninja, and NVIDIA's
-`open-gpu-kernel-modules` at **620.70.06** for the kernel components. NVK uses
-**610.57.04** headers with the recorded NVOS compatibility patch.
-
-```sh
-build/build_xlate.sh
-RELEASE=1 build/build_plugin.sh
-build/build_nvk.sh /path/to/mesa-git /path/to/ogkm-610.57.04 /path/to/nvk-output
-build/accel_build.sh <src> <out>
-build/accel_build_all.sh kexts/NVRM <out>
-```
-
-These build the translator, Metal plugin, NVK, kexts and both OS accelerators.
-The NVK builder exports official Mesa **26.3.1** from `nvk/MESA_BASE` and applies
-the complete 620-compatible patch chain, including matched native compiler tools.
-[Mesa build inputs and validation](docs/NVK-BASE-AND-HEADERS.md).
-Rebuild **both accelerators** whenever `nvrm_vram_abi.h` or `nvrm_gpuva_abi.h`
-changes. [Zink build and packaging instructions](docs/ZINK-OPENGL.md#building-locally).
-
-[Architecture](docs/HOW-IT-WORKS.md) · [Display rotation](docs/DISPLAY-ROTATION.md) ·
-[Contributing](CONTRIBUTING.md) · [Upstream support](https://buymeacoffee.com/nullmoth)
-
-Driver code: [PolyForm Noncommercial](LICENSE); translator: [LGPL-3.0](translator/LICENSE);
-Mesa/NVK/Zink: MIT; firmware carries NVIDIA's license. See [NOTICE](NOTICE).
+`cuda/` 包含兼容库、头文件、设备内核及回归测试。`dlss/` 下保留编译器适配器使用的 ELF 加载代码。公开 `main` 按本机验收进度更新，提交中的 `CUDA-Source-Commit` 记录 SDK 的源码版本。许可与第三方声明见 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
