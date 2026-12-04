@@ -101,6 +101,19 @@ if(NVK_CUDA_GPU_ARCH STREQUAL "sm_120")
 ]=] @ONLY)
     list(APPEND compile_flags -ivfsoverlay "${arch_overlay}")
     list(APPEND arch_inputs "${arch_overlay}" "${blackwell_compatible_header}")
+
+    set(quantize_source "${cuda_src}/quantize.cu")
+    set(source_manifest "${CMAKE_CURRENT_LIST_DIR}/source.sha256")
+    file(STRINGS "${source_manifest}" quantize_source_pin REGEX "  quantize[.]cu$")
+    file(SHA256 "${quantize_source}" quantize_source_sha)
+    if(NOT quantize_source_pin STREQUAL "${quantize_source_sha}  quantize.cu")
+        message(FATAL_ERROR "The Blackwell kernel list requires the pinned b12921 quantize.cu")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${quantize_source}" "${source_manifest}")
+    set(quantize_sm120_kernels "${CMAKE_CURRENT_LIST_DIR}/quantize-sm120-kernels.txt")
+    if(NOT EXISTS "${quantize_sm120_kernels}")
+        message(FATAL_ERROR "Missing Blackwell quantize kernel list ${quantize_sm120_kernels}")
+    endif()
 endif()
 file(GLOB public_headers CONFIGURE_DEPENDS "${GGML_SOURCE_DIR}/include/*.h" "${GGML_SOURCE_DIR}/src/*.h")
 file(GLOB_RECURSE cuda_headers CONFIGURE_DEPENDS "${cuda_src}/*.cuh" "${cuda_src}/*.h" "${cuda_src}/*.hpp")
@@ -137,8 +150,6 @@ foreach(unit IN LISTS units)
                 "${quantize_make_nvfatbin}" ${cuda_headers} ${public_headers} ${arch_inputs}
             VERBATIM)
         list(APPEND objects "${object}")
-    # The Blackwell image has no legacy no_device_code/vprintf helper. Keep
-    # its complete upstream image and registrations in the regular rule.
     elseif("${relative_unit}" STREQUAL "quantize.cu" AND NOT NVK_CUDA_GPU_ARCH STREQUAL "sm_120")
         foreach(input IN ITEMS "${quantize_split_recipe}" "${quantize_split_assembler}"
                 "${CMAKE_CURRENT_LIST_DIR}/quantize-registration-abi.txt"
@@ -173,13 +184,22 @@ foreach(unit IN LISTS units)
             VERBATIM)
         list(APPEND objects "${object}" "${glue_object}")
     else()
+        set(kernel_selection_args)
+        set(kernel_selection_inputs)
+        if("${relative_unit}" STREQUAL "quantize.cu" AND NVK_CUDA_GPU_ARCH STREQUAL "sm_120")
+            # Keep the single Blackwell image and omit the eight inactive
+            # native NVFP4 entries that make affected NVK importers reject it.
+            set(kernel_selection_args "--nvk-kernels-used=${quantize_sm120_kernels}")
+            set(kernel_selection_inputs "${quantize_sm120_kernels}" "${quantize_ptxjit}" "${quantize_make_nvfatbin}")
+        endif()
         set(object "${cuda_object_root}/${relative_unit}.o")
         get_filename_component(object_dir "${object}" DIRECTORY)
         add_custom_command(OUTPUT "${object}"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${object_dir}"
             COMMAND "${COMPILE_CU_OBJECT}" "--cuda-gpu-arch=${NVK_CUDA_GPU_ARCH}"
-                ${compile_flags} -c "${unit}" -o "${object}"
-            DEPENDS "${unit}" "${COMPILE_CU_OBJECT}" "${entry_checker}" ${cuda_headers} ${public_headers} ${arch_inputs}
+                ${kernel_selection_args} ${compile_flags} -c "${unit}" -o "${object}"
+            DEPENDS "${unit}" "${COMPILE_CU_OBJECT}" "${entry_checker}"
+                ${kernel_selection_inputs} ${cuda_headers} ${public_headers} ${arch_inputs}
             VERBATIM)
         list(APPEND objects "${object}")
     endif()
