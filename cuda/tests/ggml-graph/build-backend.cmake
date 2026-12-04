@@ -137,6 +137,22 @@ foreach(unit IN LISTS units)
                 "${quantize_make_nvfatbin}" ${cuda_headers} ${public_headers} ${arch_inputs}
             VERBATIM)
         list(APPEND objects "${object}")
+    # NVK's sm_120 SASS importer rejects the NVFP4 quantize kernels that
+    # nvJitLink emits, which makes the whole quantize image fail to import.
+    # Link the regular single image without those entries instead.
+    elseif("${relative_unit}" STREQUAL "quantize.cu" AND NVK_CUDA_GPU_ARCH STREQUAL "sm_120")
+        set(object "${cuda_object_root}/${relative_unit}.o")
+        get_filename_component(object_dir "${object}" DIRECTORY)
+        add_custom_command(OUTPUT "${object}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${object_dir}"
+            COMMAND "${CMAKE_COMMAND}" -E env
+                "NVK_CUDA_KERNELS_EXCLUDE=quantize_mmq_nvfp4"
+                "${COMPILE_CU_OBJECT}" "--cuda-gpu-arch=${NVK_CUDA_GPU_ARCH}"
+                ${compile_flags} -c "${unit}" -o "${object}"
+            DEPENDS "${unit}" "${COMPILE_CU_OBJECT}" "${entry_checker}"
+                ${cuda_headers} ${public_headers} ${arch_inputs}
+            VERBATIM)
+        list(APPEND objects "${object}")
     # The Blackwell image has no legacy no_device_code/vprintf helper. Keep
     # its complete upstream image and registrations in the regular rule.
     elseif("${relative_unit}" STREQUAL "quantize.cu" AND NOT NVK_CUDA_GPU_ARCH STREQUAL "sm_120")

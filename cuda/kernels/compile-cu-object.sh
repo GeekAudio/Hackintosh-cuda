@@ -78,6 +78,7 @@ case "$HOST_TARGET" in
     *) fail "host target must be x86_64 macOS, got: $HOST_TARGET" ;;
 esac
 HOST_ABI_COMPAT_VERSION="${NVK_CUDA_HOST_ABI_COMPAT_VERSION:-}"
+KERNELS_EXCLUDE="${NVK_CUDA_KERNELS_EXCLUDE:-}"
 
 MACOS_SYSROOT="${MACOS_SYSROOT:-}"
 if [[ -z "$MACOS_SYSROOT" ]] && command -v xcrun >/dev/null 2>&1; then
@@ -409,6 +410,21 @@ if ((!HAS_DEVICE_ENTRY)) && grep -Eq '^[[:space:]]*(\.extern[[:space:]]+|\.visib
     fail "device PTX contains symbols but no kernel entry; relocatable device units are not supported, refusing to emit a host-only object"
 fi
 
+KERNELS_USED_FILE=""
+if [[ -n "$KERNELS_EXCLUDE" ]]; then
+    KERNELS_USED_FILE="$WORK_DIR/kernels-used.txt"
+    total_entries="$(grep -cE '^[[:space:]]*(\.visible[[:space:]]+)?\.entry[[:space:]]' "$WORK_DIR/device.ptx" || true)"
+    sed -nE 's/^[[:space:]]*(\.visible[[:space:]]+)?\.entry[[:space:]]+([^()]*)\(.*/\2/p' "$WORK_DIR/device.ptx" \
+        | sed -E 's/[[:space:]]+$//' \
+        | grep -Ev "$KERNELS_EXCLUDE" > "$KERNELS_USED_FILE" || true
+    selected_entries="$(wc -l < "$KERNELS_USED_FILE" | tr -d '[:space:]')"
+    if [[ -z "$selected_entries" || "$selected_entries" -eq 0 ]]; then
+        fail "NVK_CUDA_KERNELS_EXCLUDE removed every kernel entry: $KERNELS_EXCLUDE"
+    fi
+    printf 'Excluded kernel entries matching %s; linking %s of %s entries\n' \
+        "$KERNELS_EXCLUDE" "$selected_entries" "$total_entries"
+fi
+
 HOST_FLAGS=(
     "--target=$HOST_TARGET"
     --cuda-host-only
@@ -440,8 +456,13 @@ if ((HAS_DEVICE_ENTRY)); then
     [[ -x "$PTXJIT" ]] || fail "device entries require executable PTXJIT: $PTXJIT"
     [[ -x "$MAKE_NVFATBIN" ]] || fail "device entries require executable MAKE_NVFATBIN: $MAKE_NVFATBIN"
 
-    "$PTXJIT" "${PTXJIT_ARCH_FLAGS[@]}" \
-        "$NVJITLINK" "$WORK_DIR/device.ptx" "$WORK_DIR/$DEVICE_CUBIN_NAME"
+    if [[ -n "$KERNELS_USED_FILE" ]]; then
+        "$PTXJIT" "${PTXJIT_ARCH_FLAGS[@]}" --kernels-used \
+            "$NVJITLINK" "$WORK_DIR/device.ptx" "$WORK_DIR/$DEVICE_CUBIN_NAME" "$KERNELS_USED_FILE"
+    else
+        "$PTXJIT" "${PTXJIT_ARCH_FLAGS[@]}" \
+            "$NVJITLINK" "$WORK_DIR/device.ptx" "$WORK_DIR/$DEVICE_CUBIN_NAME"
+    fi
     MODULE_NAME="$(basename -- "${SOURCE_PATH%.cu}")"
     MODULE_NAME="$(printf '%s' "$MODULE_NAME" | LC_ALL=C tr -c '[:alnum:]_' '_')"
     [[ -n "$MODULE_NAME" ]] || MODULE_NAME="translation_unit"
@@ -456,9 +477,12 @@ fi
 "$CLANG" "${HOST_FLAGS[@]}" "${HOST_DEP_FLAGS[@]}" -S -emit-llvm "$SOURCE_PATH" -o "$WORK_DIR/host.ll"
 
 if ((HAS_DEVICE_ENTRY)); then
-    python3 "$ENTRY_CHECKER" --host-ir "$WORK_DIR/host.ll" \
-        --ptx "$WORK_DIR/device.ptx" \
-        --cubin "$WORK_DIR/$DEVICE_CUBIN_NAME"
+    entry_check_args=(--host-ir "$WORK_DIR/host.ll" --ptx "$WORK_DIR/device.ptx"
+        --cubin "$WORK_DIR/$DEVICE_CUBIN_NAME")
+    if [[ -n "$KERNELS_USED_FILE" ]]; then
+        entry_check_args+=(--allow-missing-text)
+    fi
+    python3 "$ENTRY_CHECKER" "${entry_check_args[@]}"
 else
     python3 "$ENTRY_CHECKER" --host-ir "$WORK_DIR/host.ll"
 fi

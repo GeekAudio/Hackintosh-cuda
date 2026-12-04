@@ -220,7 +220,8 @@ def cubin_text_names(cubin: bytes) -> set[str]:
 def verify_entries(host_ir: str,
                    ptx: str | None = None,
                    cubin: bytes | None = None,
-                   require_exact: bool = False) -> tuple[int, int, int]:
+                   require_exact: bool = False,
+                   allow_missing_text: bool = False) -> tuple[int, int, int]:
     host_entries = registered_kernel_names(host_ir)
     host_counts = Counter(host_entries)
     duplicate_host = sorted(name for name, count in host_counts.items() if count > 1)
@@ -253,7 +254,7 @@ def verify_entries(host_ir: str,
 
     text_names = cubin_text_names(cubin)
     missing_text = sorted(device_set - text_names)
-    if missing_text:
+    if missing_text and not allow_missing_text:
         raise VerificationError(
             "PTX entries missing cubin .text sections: " + ", ".join(missing_text)
         )
@@ -267,6 +268,8 @@ def main() -> int:
     parser.add_argument("--cubin", help="linked CUDA ELF cubin generated from that PTX")
     parser.add_argument("--require-exact", action="store_true",
                         help="also reject PTX entries without host registration (strict smoke mode)")
+    parser.add_argument("--allow-missing-text", action="store_true",
+                        help="accepted for partial device images linked with ptxjit --kernels-used")
     args = parser.parse_args()
 
     try:
@@ -274,7 +277,8 @@ def main() -> int:
         ptx = Path(args.ptx).read_text(encoding="utf-8") if args.ptx else None
         cubin = Path(args.cubin).read_bytes() if args.cubin else None
         host_count, device_count, device_only = verify_entries(
-            host_ir, ptx, cubin, require_exact=args.require_exact
+            host_ir, ptx, cubin, require_exact=args.require_exact,
+            allow_missing_text=args.allow_missing_text,
         )
     except (OSError, UnicodeError, VerificationError) as error:
         parser.exit(1, f"verify_host_entries: {error}\n")

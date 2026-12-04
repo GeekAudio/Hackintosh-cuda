@@ -559,6 +559,21 @@ native ABI 8 images for this target. Verify the matrix paths on the board.
 Build the b12921 backend with `-DNVK_CUDA_GPU_ARCH=sm_120`. In the combined
 ZIP the launcher selects this backend only after the system NVK reports 12.0.
 
+Two driver-specific traps show up before the first token. Without
+`NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000` the host address of the
+4.4 GiB model buffer can fall inside the device VA window, so the first
+`cudaMemcpyAsync` is rejected as an out-of-range argument; the launcher now
+exports the guard for every profile. Separately, some NVK revisions reject
+the nvJitLink `sm_120` image of `quantize.cu`: importing the 38-entry module
+fails with `VK_ERROR_INITIALIZATION_FAILED` and the first decode reports
+`the kernel has no compatible image for this GPU`. The eight
+`quantize_mmq_nvfp4` entries are sufficient to trigger it. The `sm_120`
+build rule keeps the regular single image but links it with
+`NVK_CUDA_KERNELS_EXCLUDE=quantize_mmq_nvfp4`, which becomes a
+`ptxjit --kernels-used` list; the host-entry check accepts the missing
+`.text` sections. NVFP4 weight quantization stays unavailable on such a
+renderer until its SASS importer accepts those instructions.
+
 ## 简体中文
 
 本指南适用于 x86-64 macOS 上的本地大模型推理。移植涉及四部分：能初始化显卡的
