@@ -36,6 +36,8 @@ Environment:
 Flags such as -I, -D, -U, -include, -isystem, -std= and -O are forwarded to
 both Clang passes. The -MD/-MMD, -MF, -MT and -MQ options emit a single
 dependency file that includes headers from both passes.
+--nvk-kernels-used=FILE links and verifies exactly the PTX entries listed
+in FILE, one kernel name per line.
 Clang's CUDA runtime wrapper unconditionally includes
 curand_mtgp32_kernel.h, so CURAND_INCLUDE is required. cuBLAS headers are not
 a global dependency; pass their include directory with -I when needed.
@@ -166,6 +168,7 @@ DEP_TARGETS=()
 END_OPTIONS=0
 CUDA_GPU_ARCH="sm_86"
 CUDA_ARCH_EXPLICIT=0
+KERNELS_USED_FILE=""
 
 while (($#)); do
     arg="$1"
@@ -235,6 +238,12 @@ while (($#)); do
             ;;
         --cuda-gpu-arch=*)
             fail "this SDK compiler supports sm_86, sm_89 and sm_120: $arg"
+            ;;
+        --nvk-kernels-used=*)
+            [[ -z "$KERNELS_USED_FILE" ]] || fail "--nvk-kernels-used specified more than once"
+            KERNELS_USED_FILE="${arg#*=}"
+            [[ -f "$KERNELS_USED_FILE" && -r "$KERNELS_USED_FILE" ]] ||
+                fail "--nvk-kernels-used requires a readable kernel list: $KERNELS_USED_FILE"
             ;;
         -x)
             (($#)) || fail "$arg requires an argument"
@@ -409,6 +418,10 @@ if ((!HAS_DEVICE_ENTRY)) && grep -Eq '^[[:space:]]*(\.extern[[:space:]]+|\.visib
     fail "device PTX contains symbols but no kernel entry; relocatable device units are not supported, refusing to emit a host-only object"
 fi
 
+if ((!HAS_DEVICE_ENTRY)) && [[ -n "$KERNELS_USED_FILE" ]]; then
+    fail "--nvk-kernels-used requires a translation unit with PTX entries"
+fi
+
 HOST_FLAGS=(
     "--target=$HOST_TARGET"
     --cuda-host-only
@@ -440,8 +453,13 @@ if ((HAS_DEVICE_ENTRY)); then
     [[ -x "$PTXJIT" ]] || fail "device entries require executable PTXJIT: $PTXJIT"
     [[ -x "$MAKE_NVFATBIN" ]] || fail "device entries require executable MAKE_NVFATBIN: $MAKE_NVFATBIN"
 
-    "$PTXJIT" "${PTXJIT_ARCH_FLAGS[@]}" \
-        "$NVJITLINK" "$WORK_DIR/device.ptx" "$WORK_DIR/$DEVICE_CUBIN_NAME"
+    if [[ -n "$KERNELS_USED_FILE" ]]; then
+        "$PTXJIT" "${PTXJIT_ARCH_FLAGS[@]}" --kernels-used \
+            "$NVJITLINK" "$WORK_DIR/device.ptx" "$WORK_DIR/$DEVICE_CUBIN_NAME" "$KERNELS_USED_FILE"
+    else
+        "$PTXJIT" "${PTXJIT_ARCH_FLAGS[@]}" \
+            "$NVJITLINK" "$WORK_DIR/device.ptx" "$WORK_DIR/$DEVICE_CUBIN_NAME"
+    fi
     MODULE_NAME="$(basename -- "${SOURCE_PATH%.cu}")"
     MODULE_NAME="$(printf '%s' "$MODULE_NAME" | LC_ALL=C tr -c '[:alnum:]_' '_')"
     [[ -n "$MODULE_NAME" ]] || MODULE_NAME="translation_unit"
@@ -456,9 +474,12 @@ fi
 "$CLANG" "${HOST_FLAGS[@]}" "${HOST_DEP_FLAGS[@]}" -S -emit-llvm "$SOURCE_PATH" -o "$WORK_DIR/host.ll"
 
 if ((HAS_DEVICE_ENTRY)); then
-    python3 "$ENTRY_CHECKER" --host-ir "$WORK_DIR/host.ll" \
-        --ptx "$WORK_DIR/device.ptx" \
-        --cubin "$WORK_DIR/$DEVICE_CUBIN_NAME"
+    entry_check_args=(--host-ir "$WORK_DIR/host.ll" --ptx "$WORK_DIR/device.ptx"
+        --cubin "$WORK_DIR/$DEVICE_CUBIN_NAME")
+    if [[ -n "$KERNELS_USED_FILE" ]]; then
+        entry_check_args+=(--kernels-used "$KERNELS_USED_FILE")
+    fi
+    python3 "$ENTRY_CHECKER" "${entry_check_args[@]}"
 else
     python3 "$ENTRY_CHECKER" --host-ir "$WORK_DIR/host.ll"
 fi
