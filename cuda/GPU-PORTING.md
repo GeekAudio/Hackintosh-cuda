@@ -559,20 +559,19 @@ native ABI 8 images for this target. Verify the matrix paths on the board.
 Build the b12921 backend with `-DNVK_CUDA_GPU_ARCH=sm_120`. In the combined
 ZIP the launcher selects this backend only after the system NVK reports 12.0.
 
-Two driver-specific traps show up before the first token. Without
-`NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000` the host address of the
-4.4 GiB model buffer can fall inside the device VA window, so the first
-`cudaMemcpyAsync` is rejected as an out-of-range argument; the launcher now
-exports the guard for every profile. Separately, some NVK revisions reject
-the nvJitLink `sm_120` image of `quantize.cu`: importing the 38-entry module
-fails with `VK_ERROR_INITIALIZATION_FAILED` and the first decode reports
-`the kernel has no compatible image for this GPU`. The eight
-`quantize_mmq_nvfp4` entries are sufficient to trigger it. The `sm_120`
-build rule keeps the regular single image but links it with
-`NVK_CUDA_KERNELS_EXCLUDE=quantize_mmq_nvfp4`, which becomes a
-`ptxjit --kernels-used` list; the host-entry check accepts the missing
-`.text` sections. NVFP4 weight quantization stays unavailable on such a
-renderer until its SASS importer accepts those instructions.
+The launcher defaults to `NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000`
+for every profile. The guard prevents a model buffer in the device VA window
+from causing an out-of-range `cudaMemcpyAsync`.
+
+Some NVK revisions return `VK_ERROR_INITIALIZATION_FAILED` when importing
+the full `sm_120` `quantize.cu` cubin. The pinned b12921 build links its
+single image with the 30 entries in
+[`quantize-sm120-kernels.txt`](tests/ggml-graph/quantize-sm120-kernels.txt).
+The verifier requires every listed PTX entry to have a corresponding
+`.text` section and rejects any unlisted PTX entry with one. The eight
+omitted `quantize_mmq_nvfp4` entries are inactive with the plain `sm_120`
+dispatch overlay, which uses the generic FP4 path. Check first-token decode
+on the target renderer with the rebuilt backend.
 
 ## 简体中文
 
@@ -770,3 +769,14 @@ Qwen3-8B Q4_K_M 为例，`--verbose` 会打印模型加载和卸载记录。完�
 `10de:2c02` 应报告 12.0。使用 RTX 5080 已验证可工作的驱动及其 NVK，先做
 原生 ELF ABI 8、向量和矩阵检查。b12921 通过 `-DNVK_CUDA_GPU_ARCH=sm_120`
 构建原生后端。整合 ZIP 在系统 NVK 报告计算能力 12.0 后自动选择这套后端。
+
+所有配置的启动器默认设置 `NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000`，
+防止模型缓冲区的主机地址落入设备虚拟地址窗口，导致 `cudaMemcpyAsync` 越界。
+
+部分 NVK 版本导入完整的 `sm_120` `quantize.cu` cubin 时会返回
+`VK_ERROR_INITIALIZATION_FAILED`。固定的 b12921 构建按
+[`quantize-sm120-kernels.txt`](tests/ggml-graph/quantize-sm120-kernels.txt)
+链接 30 个入口。校验器要求每个名单内的 PTX 入口都存在对应 `.text` 节，并拒绝
+存在 `.text` 节的名单外 PTX 入口。普通 `sm_120` 的调度覆盖使用通用 FP4 路径，
+不会调用被省略的八个 `quantize_mmq_nvfp4` 入口。用重建后的后端在目标渲染器上
+验证首次解码。

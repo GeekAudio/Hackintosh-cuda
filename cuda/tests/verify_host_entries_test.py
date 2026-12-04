@@ -162,6 +162,21 @@ class VerifyHostEntriesTests(unittest.TestCase):
         with self.assertRaisesRegex(VERIFY.VerificationError, "missing cubin .text.*scale"):
             VERIFY.verify_entries(ir, ptx(["norm", "scale"]), fake_cubin(["norm"]))
 
+    def test_partial_image_requires_the_selected_ptx_entries(self):
+        ir = host_ir([("norm", "norm"), ("scale", "scale")])
+        device_ptx = ptx(["norm", "scale"])
+        self.assertEqual(
+            VERIFY.verify_entries(ir, device_ptx, fake_cubin(["norm", "device_helper"]),
+                                  kernels_used=["norm"]),
+            (2, 2, 0)
+        )
+        for names, error in (
+            (["unrelated_kernel"], "missing cubin .text.*norm"),
+            (["norm", "scale"], "unselected PTX entries.*scale"),
+        ):
+            with self.subTest(names=names), self.assertRaisesRegex(VERIFY.VerificationError, error):
+                VERIFY.verify_entries(ir, device_ptx, fake_cubin(names), kernels_used=["norm"])
+
 
 if __name__ == "__main__":
     unittest.main()

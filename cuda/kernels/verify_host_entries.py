@@ -221,7 +221,7 @@ def verify_entries(host_ir: str,
                    ptx: str | None = None,
                    cubin: bytes | None = None,
                    require_exact: bool = False,
-                   allow_missing_text: bool = False) -> tuple[int, int, int]:
+                   kernels_used: list[str] | None = None) -> tuple[int, int, int]:
     host_entries = registered_kernel_names(host_ir)
     host_counts = Counter(host_entries)
     duplicate_host = sorted(name for name, count in host_counts.items() if count > 1)
@@ -231,6 +231,8 @@ def verify_entries(host_ir: str,
         )
 
     if ptx is None and cubin is None:
+        if kernels_used is not None:
+            raise VerificationError("--kernels-used requires device PTX and cubin")
         if host_entries:
             raise VerificationError(
                 f"host IR has {len(host_entries)} kernel registration(s), but no device PTX/cubin was supplied"
@@ -252,11 +254,29 @@ def verify_entries(host_ir: str,
             "PTX entries without host registration (--require-exact): " + ", ".join(device_only)
         )
 
-    text_names = cubin_text_names(cubin)
-    missing_text = sorted(device_set - text_names)
-    if missing_text and not allow_missing_text:
+    selected_entries = device_set
+    if kernels_used is not None:
+        selected_entries = set(kernels_used)
+        if not selected_entries or "" in selected_entries:
+            raise VerificationError("--kernels-used requires a nonempty kernel name on every line")
+        if len(selected_entries) != len(kernels_used):
+            raise VerificationError("--kernels-used contains duplicate kernel names")
+        unknown = sorted(selected_entries - device_set)
+        if unknown:
+            raise VerificationError(
+                "selected kernels absent from PTX entries: " + ", ".join(unknown)
+            )
+
+    present_entries = cubin_text_names(cubin) & device_set
+    missing_text = sorted(selected_entries - present_entries)
+    if missing_text:
         raise VerificationError(
             "PTX entries missing cubin .text sections: " + ", ".join(missing_text)
+        )
+    unexpected_text = sorted(present_entries - selected_entries)
+    if unexpected_text:
+        raise VerificationError(
+            "unselected PTX entries present in cubin .text sections: " + ", ".join(unexpected_text)
         )
     return len(host_entries), len(device_entries), len(device_only)
 
@@ -268,23 +288,32 @@ def main() -> int:
     parser.add_argument("--cubin", help="linked CUDA ELF cubin generated from that PTX")
     parser.add_argument("--require-exact", action="store_true",
                         help="also reject PTX entries without host registration (strict smoke mode)")
-    parser.add_argument("--allow-missing-text", action="store_true",
-                        help="accepted for partial device images linked with ptxjit --kernels-used")
+    parser.add_argument("--kernels-used",
+                        help="file listing the exact PTX entries expected in a partial cubin")
     args = parser.parse_args()
 
     try:
         host_ir = Path(args.host_ir).read_text(encoding="utf-8")
         ptx = Path(args.ptx).read_text(encoding="utf-8") if args.ptx else None
         cubin = Path(args.cubin).read_bytes() if args.cubin else None
+        kernels_used = (Path(args.kernels_used).read_text(encoding="utf-8").splitlines()
+                        if args.kernels_used is not None else None)
         host_count, device_count, device_only = verify_entries(
             host_ir, ptx, cubin, require_exact=args.require_exact,
-            allow_missing_text=args.allow_missing_text,
+            kernels_used=kernels_used,
         )
     except (OSError, UnicodeError, VerificationError) as error:
         parser.exit(1, f"verify_host_entries: {error}\n")
 
     if args.ptx is None:
         print("PASS: host-only translation unit has no CUDA kernel registrations")
+    elif kernels_used is not None:
+        selected_count = len(kernels_used)
+        print(
+            f"PASS: {host_count} host registrations match PTX entries; "
+            f"{selected_count} selected PTX entries have cubin .text sections; "
+            f"{device_count - selected_count} unselected PTX entries omitted"
+        )
     else:
         print(
             f"PASS: {host_count} host registrations match PTX entries; "

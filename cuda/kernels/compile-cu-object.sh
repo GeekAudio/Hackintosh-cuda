@@ -36,6 +36,8 @@ Environment:
 Flags such as -I, -D, -U, -include, -isystem, -std= and -O are forwarded to
 both Clang passes. The -MD/-MMD, -MF, -MT and -MQ options emit a single
 dependency file that includes headers from both passes.
+--nvk-kernels-used=FILE links and verifies exactly the PTX entries listed
+in FILE, one kernel name per line.
 Clang's CUDA runtime wrapper unconditionally includes
 curand_mtgp32_kernel.h, so CURAND_INCLUDE is required. cuBLAS headers are not
 a global dependency; pass their include directory with -I when needed.
@@ -78,7 +80,6 @@ case "$HOST_TARGET" in
     *) fail "host target must be x86_64 macOS, got: $HOST_TARGET" ;;
 esac
 HOST_ABI_COMPAT_VERSION="${NVK_CUDA_HOST_ABI_COMPAT_VERSION:-}"
-KERNELS_EXCLUDE="${NVK_CUDA_KERNELS_EXCLUDE:-}"
 
 MACOS_SYSROOT="${MACOS_SYSROOT:-}"
 if [[ -z "$MACOS_SYSROOT" ]] && command -v xcrun >/dev/null 2>&1; then
@@ -167,6 +168,7 @@ DEP_TARGETS=()
 END_OPTIONS=0
 CUDA_GPU_ARCH="sm_86"
 CUDA_ARCH_EXPLICIT=0
+KERNELS_USED_FILE=""
 
 while (($#)); do
     arg="$1"
@@ -236,6 +238,12 @@ while (($#)); do
             ;;
         --cuda-gpu-arch=*)
             fail "this SDK compiler supports sm_86, sm_89 and sm_120: $arg"
+            ;;
+        --nvk-kernels-used=*)
+            [[ -z "$KERNELS_USED_FILE" ]] || fail "--nvk-kernels-used specified more than once"
+            KERNELS_USED_FILE="${arg#*=}"
+            [[ -f "$KERNELS_USED_FILE" && -r "$KERNELS_USED_FILE" ]] ||
+                fail "--nvk-kernels-used requires a readable kernel list: $KERNELS_USED_FILE"
             ;;
         -x)
             (($#)) || fail "$arg requires an argument"
@@ -410,19 +418,8 @@ if ((!HAS_DEVICE_ENTRY)) && grep -Eq '^[[:space:]]*(\.extern[[:space:]]+|\.visib
     fail "device PTX contains symbols but no kernel entry; relocatable device units are not supported, refusing to emit a host-only object"
 fi
 
-KERNELS_USED_FILE=""
-if [[ -n "$KERNELS_EXCLUDE" ]]; then
-    KERNELS_USED_FILE="$WORK_DIR/kernels-used.txt"
-    total_entries="$(grep -cE '^[[:space:]]*(\.visible[[:space:]]+)?\.entry[[:space:]]' "$WORK_DIR/device.ptx" || true)"
-    sed -nE 's/^[[:space:]]*(\.visible[[:space:]]+)?\.entry[[:space:]]+([^()]*)\(.*/\2/p' "$WORK_DIR/device.ptx" \
-        | sed -E 's/[[:space:]]+$//' \
-        | grep -Ev "$KERNELS_EXCLUDE" > "$KERNELS_USED_FILE" || true
-    selected_entries="$(wc -l < "$KERNELS_USED_FILE" | tr -d '[:space:]')"
-    if [[ -z "$selected_entries" || "$selected_entries" -eq 0 ]]; then
-        fail "NVK_CUDA_KERNELS_EXCLUDE removed every kernel entry: $KERNELS_EXCLUDE"
-    fi
-    printf 'Excluded kernel entries matching %s; linking %s of %s entries\n' \
-        "$KERNELS_EXCLUDE" "$selected_entries" "$total_entries"
+if ((!HAS_DEVICE_ENTRY)) && [[ -n "$KERNELS_USED_FILE" ]]; then
+    fail "--nvk-kernels-used requires a translation unit with PTX entries"
 fi
 
 HOST_FLAGS=(
@@ -480,7 +477,7 @@ if ((HAS_DEVICE_ENTRY)); then
     entry_check_args=(--host-ir "$WORK_DIR/host.ll" --ptx "$WORK_DIR/device.ptx"
         --cubin "$WORK_DIR/$DEVICE_CUBIN_NAME")
     if [[ -n "$KERNELS_USED_FILE" ]]; then
-        entry_check_args+=(--allow-missing-text)
+        entry_check_args+=(--kernels-used "$KERNELS_USED_FILE")
     fi
     python3 "$ENTRY_CHECKER" "${entry_check_args[@]}"
 else
