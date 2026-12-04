@@ -15,7 +15,7 @@ documented in the [archive](cuda/experiments/README.md).
 | --- | --- | --- | --- |
 | GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | Supported in the release. On x86-64 macOS 26.7.4, llama.cpp b12921 ran Qwen3-8B Q4_K_M with all 37 layers on the GPU. |
 | GeForce RTX 4060 Ti | `10de:2803`, `10de:2805` | `sm_89` | The 8 GB `10de:2803` board passed native `vector_add` numerical and guard checks with system 3.0.5 and bundled NVK. A community set of 95 PTX-retargeted images imported 95/95 with bundled NVK and 26/95 with system 3.0.5. Those counts are import-only. Library kernel numerics and model inference remain pending. [Kernel release](https://github.com/manmuouo/hackintosh-cuda-sm89-kernels/releases/tag/v1) · [Hardware results](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7410227230) |
-| GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | Community-reported native vector and matrix multiplication results. Hardware retest with this SDK and model inference are pending. |
+| GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | Preview profile using the installed NVK renderer. The community reported native vector, matrix and model inference passes on RTX 5080. See the [compatibility details](cuda/INFERENCE-COMPATIBILITY.md). |
 
 The verified application is llama.cpp. Other GGUF models, quantizations, and
 context sizes require testing on the intended configuration. Ollama requires
@@ -23,8 +23,9 @@ separate CUDA backend validation. See the [compatibility details](cuda/INFERENCE
 
 ## Install and run
 
-Use the [inference release](https://github.com/GeekAudio/Hackintosh-cuda/releases/latest)
-on a [validated GPU](#gpu-support) with the
+Use the [stable inference release](https://github.com/GeekAudio/Hackintosh-cuda/releases/latest)
+for RTX 3080, or the [combined RTX 3080 and RTX 5080 preview](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.0)
+with the
 [NVIDIA macOS driver](https://github.com/GeekAudio/nvidia-macos-driver) already
 working. Download the release ZIP, check the SHA-256 in the release notes,
 extract it and run `bash ./install.sh`. Bring your own GGUF model. The
@@ -48,7 +49,7 @@ GGUF 模型推理、显卡兼容和推理性能。项目不做模型训练和微
 | --- | --- | --- | --- |
 | GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | 正式支持。x86-64 macOS 26.7.4 上，llama.cpp b12921 运行 Qwen3-8B Q4_K_M，37 层全部卸载到 GPU。 |
 | GeForce RTX 4060 Ti | `10de:2803`、`10de:2805` | `sm_89` | 8 GB（`10de:2803`）使用系统 3.0.5 和包内 NVK 均通过原生 `vector_add` 数值及边界检查。社区提供的 95 个 PTX 重定向镜像在包内 NVK 导入 95/95，在系统 3.0.5 导入 26/95。计数仅代表模块导入，尚无全部库内核数值测试或整模型推理验证。[内核发布](https://github.com/manmuouo/hackintosh-cuda-sm89-kernels/releases/tag/v1) · [真机结果](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7410227230) |
-| GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | 社区验证了原生向量和矩阵乘法。当前 SDK 和整模型推理待在该卡上复测。 |
+| GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | 预览支持，使用已安装驱动的 NVK 渲染器。社区报告通过原生向量、矩阵和模型推理测试。见[兼容详情](cuda/INFERENCE-COMPATIBILITY.md#简体中文)。 |
 
 已验证的应用为 llama.cpp。其他 GGUF 模型、量化格式和上下文长度需按配置验证，
 Ollama 需要单独验证 CUDA 后端。详见[兼容性说明](cuda/INFERENCE-COMPATIBILITY.md)。
@@ -56,9 +57,11 @@ Ollama 需要单独验证 CUDA 后端。详见[兼容性说明](cuda/INFERENCE-C
 ### 安装与运行
 
 确认已有工作的 [NVIDIA macOS 驱动](https://github.com/GeekAudio/nvidia-macos-driver)，
-并按[显卡支持表](#显卡支持)核对显卡。从
-[推理发布页](https://github.com/GeekAudio/Hackintosh-cuda/releases/latest)
-下载 ZIP，按发布说明核对 SHA-256，再解压并运行包内的 `bash ./install.sh`。准备自己的
+并按[显卡支持表](#显卡支持)核对显卡。RTX 3080 可选
+[稳定版](https://github.com/GeekAudio/Hackintosh-cuda/releases/latest)或
+[RTX 3080 与 RTX 5080 整合预览版](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.0)，
+RTX 5080 请选择整合预览版。下载 ZIP，核对发布说明中的 SHA-256，再解压并运行
+包内的 `bash ./install.sh`。准备自己的
 GGUF 模型。[安装指南](cuda/inference/README.md)提供完整命令、显卡检查和回滚方法。
 
 - [显卡移植指南](cuda/GPU-PORTING.md)与[适配资料提取](cuda/GPU-EVIDENCE.md)
