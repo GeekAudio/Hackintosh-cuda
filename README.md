@@ -4,9 +4,10 @@
 
 Hackintosh-cuda runs local large language models on NVIDIA GPUs under Intel
 x86-64 macOS. The inference release includes llama.cpp, the CUDA compatibility
-libraries it uses, and the NVK renderer. It is intended for local GGUF inference.
-Model training and fine-tuning are outside the release support scope. Training
-code and tests in the source tree are experimental.
+libraries it uses, and the NVK renderer. Development is focused on local GGUF
+inference, GPU compatibility, and performance. Training and fine-tuning are
+outside the project scope. Earlier framework and training experiments are
+documented in the [archive](cuda/experiments/README.md).
 
 ## GPU support
 
@@ -24,8 +25,8 @@ separate CUDA backend validation. See the [compatibility details](cuda/INFERENCE
 Use the [inference release](https://github.com/GeekAudio/Hackintosh-cuda/releases/latest)
 on a [validated GPU](#gpu-support) with the
 [NVIDIA macOS driver](https://github.com/GeekAudio/nvidia-macos-driver) already
-working. Download the archive and `SHA256SUMS`, verify the archive, extract it
-and run `bash ./install.sh`. Bring your own GGUF model. The
+working. Download the release ZIP, check the SHA-256 in the release notes,
+extract it and run `bash ./install.sh`. Bring your own GGUF model. The
 [installation guide](cuda/inference/README.md) includes the full commands,
 device check and rollback.
 
@@ -36,8 +37,9 @@ device check and rollback.
 ## 简体中文
 
 Hackintosh-cuda 用于在 Intel x86-64 macOS 上通过 NVIDIA 显卡部署本地大模型。
-推理发布包包含 llama.cpp、它调用的 CUDA 兼容库和 NVK 渲染器，仅支持本地
-GGUF 模型推理。模型训练和微调不在发布支持范围内，源码里的训练代码与测试仅供实验。
+推理发布包包含 llama.cpp、它调用的 CUDA 兼容库和 NVK 渲染器。开发仅推进本地
+GGUF 模型推理、显卡兼容和推理性能。项目不做模型训练和微调适配，
+历史框架及训练实验见[实验归档](cuda/experiments/README.md)。
 
 ### 显卡支持
 
@@ -54,7 +56,7 @@ Ollama 需要单独验证 CUDA 后端。详见[兼容性说明](cuda/INFERENCE-C
 确认已有工作的 [NVIDIA macOS 驱动](https://github.com/GeekAudio/nvidia-macos-driver)，
 并按[显卡支持表](#显卡支持)核对显卡。从
 [推理发布页](https://github.com/GeekAudio/Hackintosh-cuda/releases/latest)
-下载压缩包和 `SHA256SUMS`，核对后解压，运行 `bash ./install.sh`，并准备自己的
+下载 ZIP，按发布说明核对 SHA-256，再解压并运行包内的 `bash ./install.sh`。准备自己的
 GGUF 模型。[安装指南](cuda/inference/README.md)提供完整命令、显卡检查和回滚方法。
 
 - [显卡移植指南](cuda/GPU-PORTING.md)与[适配资料提取](cuda/GPU-EVIDENCE.md)
