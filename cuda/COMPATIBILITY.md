@@ -401,12 +401,14 @@ other node types remain open.
 
 ### cuDNN Backend reduction storage
 
-ADD, MIN, and MAX reductions accept independent input strides for FP16, BF16, and
-FP32 tensors. They accumulate and store in FP32. FP32 results can be bound
-directly or stored in workspace for a downstream operation. The RTX 3080
-Frontend v1.33.0 fixture checks direct ADD outputs, virtual MAX outputs,
-and both direct and virtual MIN outputs. It verifies padding and CUDA Graph
-replay with changed inputs for both 16-bit formats.
+ADD, MUL, MIN, and MAX reductions accept independent input strides for FP16,
+BF16, and FP32 tensors. They accumulate and store in FP32. FP32 results can
+be bound directly or stored in workspace for a downstream operation. The
+RTX 3080 Frontend v1.33.0 fixture checks direct ADD results, virtual MAX
+results, and both output forms for MIN and MUL. It verifies padding and
+CUDA Graph replay with changed inputs for both 16-bit formats. The Backend
+descriptor rejects unsupported operators at finalization and can be corrected
+and finalized after a rejected operator.
 [Frontend reduction regression](tests/cudnn_frontend.cpp) ·
 [cuDNN graph support surfaces](https://docs.nvidia.com/deeplearning/cudnn/latest/developer/graph-api.html)
 
@@ -1817,13 +1819,16 @@ against an Apple Clang C++ object. The patched PyTorch discovery probe loads
 the CUDA Runtime and cuDNN and verifies a 513-element GPU vector result.
 
 PyTorch 2.8's `BatchNorm2d` training selects cuDNN for contiguous and
-channels-last FP32 and FP16 tensors with FP32 parameters and statistics.
+channels-last FP32 and FP16 tensors with FP32 parameters and statistics. The
+optional PyTorch patch adds the same cuDNN route for rank-4 BF16 training
+with FP32 affine tensors. The fixture checks dispatch for neighboring ranks,
+inference, and omitted affine parameters.
 Each RTX 3080 test compares 420 outputs, 420 input gradients, the scale and
 bias gradients, and updated running statistics with an FP64 CPU reference.
-Forward and backward retain the tested layout and data type. This PyTorch
-build selects its native CUDA implementation for BF16 BatchNorm2d. Native
-cuDNN clients can use the SDK's BF16 training entry points directly.
-[Framework test](tests/pytorch-toolchain/pytorch_batchnorm_training.py)
+Forward and backward retain the tested layout and data type. Without the
+optional patch, PyTorch retains its native CUDA route for BF16 BatchNorm2d.
+[Framework test](tests/pytorch-toolchain/pytorch_batchnorm_training.py) ·
+[Patch instructions](tests/pytorch-toolchain/README.md#bf16-batchnorm-training-through-cudnn)
 The PyTorch 2.8 CUDA objects link into an x86-64 Mach-O `libtorch_cuda`
 dylib with Xcode's classic linker (`-Wl,-ld_classic`) and classic Mach-O
 rebases (`-Wl,-no_fixup_chains`). A native Python 3.12 extension
