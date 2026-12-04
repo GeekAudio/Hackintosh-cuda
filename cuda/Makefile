@@ -205,7 +205,8 @@ all: $(OUT)/cusolver_cholesky_batched_gpu $(OUT)/cusolver_complex_cholesky_gpu $
 all: $(OUT)/cudnn_gnn_mha_gat_v2_cuda $(OUT)/cudnn_gnn_mha_gat_v2_backward_cuda $(OUT)/cudnn_attn_f32_gpu_regression $(OUT)/cudnn_mha_training_f32_gpu_regression $(OUT)/cublas_complex_dot_gpu
 all: $(OUT)/cusparse_spsm_gpu $(OUT)/cusparse_legacy_csr_sort_gpu $(OUT)/cusolver_xgeqrf_generic_gpu
 all: $(OUT)/cudnn_b2b_causal_conv1d_gpu $(OUT)/cudnn_rnn_tanh_f32_cuda $(OUT)/cuda_graph_node_set_params
-all: $(OUT)/cublas_complex_gemv_gpu $(OUT)/cudnn_gnn_mha_gat_backward_cuda
+all: $(OUT)/cublas_complex_gemv_gpu $(OUT)/cublas_gemv_strided_batched_gpu $(OUT)/cudnn_gnn_mha_gat_backward_cuda
+all: $(OUT)/nvrtc_flow_callback $(OUT)/nvrtc_type_name
 all: $(OUT)/cusolver_complex_geqrf_gpu
 all: $(OUT)/cuda_graph_exec_kernel_params $(OUT)/cuda_graph_exec_event_setters $(OUT)/cublas_trsm_typed_gpu $(OUT)/cusolver_complex_ungqr_gpu
 all: $(OUT)/cudnn_fft_causal_conv1d_gpu $(OUT)/cusparse_bsrmm_gpu $(OUT)/cusparse_csrgeam2_gpu $(OUT)/cusparse_bsrsv2_gpu $(OUT)/cusparse_bsrsv2_complex_gpu $(OUT)/cusparse_bsrsv2_oracle_test
@@ -592,6 +593,18 @@ $(OUT)/nvrtc_pch_artifact: tests/nvrtc_pch_artifact.c include/nvrtc.h $(OUT)/lib
 	$(CC) $(CPPFLAGS) $(CFLAGS) -pthread -Iinclude -std=c11 $(WARNINGS) "$<" \
 	    $(LOCAL_LINK) -lnvrtc $(LDFLAGS) -o "$@"
 
+$(OUT)/nvrtc_flow_callback: tests/nvrtc_flow_callback.c include/nvrtc.h $(OUT)/libnvrtc.dylib
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" \
+	    $(LOCAL_LINK) -lnvrtc $(LDFLAGS) -o "$@"
+
+$(OUT)/nvrtc_type_name: tests/nvrtc_type_name.cpp include/nvrtc.h | $(OUT)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Iinclude -std=c++17 $(WARNINGS) "$<" $(LDFLAGS) -o "$@"
+
+.PHONY: test-nvrtc-flow-callback
+test-nvrtc-flow-callback: $(OUT)/nvrtc_flow_callback $(OUT)/nvrtc_type_name
+	"$(OUT)/nvrtc_flow_callback"
+	"$(OUT)/nvrtc_type_name"
+
 test-nvrtc-pch-artifact: $(OUT)/nvrtc_pch_artifact
 	"$(OUT)/nvrtc_pch_artifact"
 
@@ -888,7 +901,7 @@ $(OUT)/cublas_threading_host: tests/cublas_threading_host.c cublas_api.c include
 test-cublas-threading-host: $(OUT)/cublas_threading_host
 	"$(OUT)/cublas_threading_host"
 
-$(OUT)/runtime_matmul $(OUT)/gemm_ex $(OUT)/blas_handle $(OUT)/cublas_dgemm_double_gpu $(OUT)/cublas_complex_gemm_gpu $(OUT)/cublas_complex_dot_gpu $(OUT)/cublas_complex_gemv_gpu $(OUT)/cublas_trsm_typed_gpu: $(OUT)/%: tests/%.c include/cublas_v2.h include/cuComplex.h include/library_types.h include/cuda_runtime_api.h $(OUT)/libcublas.dylib $(OUT)/libcudart.dylib
+$(OUT)/runtime_matmul $(OUT)/gemm_ex $(OUT)/blas_handle $(OUT)/cublas_dgemm_double_gpu $(OUT)/cublas_complex_gemm_gpu $(OUT)/cublas_complex_dot_gpu $(OUT)/cublas_complex_gemv_gpu $(OUT)/cublas_gemv_strided_batched_gpu $(OUT)/cublas_trsm_typed_gpu: $(OUT)/%: tests/%.c include/cublas_v2.h include/cuComplex.h include/library_types.h include/cuda_runtime_api.h $(OUT)/libcublas.dylib $(OUT)/libcudart.dylib
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcudart -lcublas $(LDFLAGS) -o "$@"
 
@@ -900,6 +913,7 @@ $(OUT)/cublas_dgemm_double_gpu: $(BLAS_GEMM_DOUBLE_KERNEL)
 $(OUT)/cublas_complex_gemm_gpu: $(BLAS_GEMM_COMPLEX_KERNEL)
 $(OUT)/cublas_complex_dot_gpu: $(BLAS_REDUCTIONS_COMPLEX_KERNEL)
 $(OUT)/cublas_complex_gemv_gpu: $(BLAS_GEMV_COMPLEX_KERNEL)
+$(OUT)/cublas_gemv_strided_batched_gpu: $(BLAS_KERNEL) $(BLAS_VECTORS_KERNEL) $(BLAS_VECTORS_DOUBLE_KERNEL) $(BLAS_GEMV_COMPLEX_KERNEL)
 $(BLAS): kernels/cublas/trsm_typed_abi.h kernels/cublas/trsm_typed.sm_86.cubin
 $(OUT)/cublas_trsm_typed_gpu: tests/cublas_trsm_typed_oracle.h kernels/cublas/trsm_typed.sm_86.cubin
 
@@ -1342,6 +1356,7 @@ test: test-cusolver-host-registry-threads test-cusparse-host-threads test-cublas
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_REDUCTIONS_DOUBLE_CUBIN="$(abspath $(BLAS_REDUCTIONS_DOUBLE_KERNEL))" "$(OUT)/cublas_reductions_double"
 	"$(OUT)/cublas_complex_dot_gpu"
 	"$(OUT)/cublas_complex_gemv_gpu"
+	"$(OUT)/cublas_gemv_strided_batched_gpu"
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEQRF_BATCHED_CUBIN="$(abspath $(BLAS_GEQRF_BATCHED_KERNEL))" "$(OUT)/cublas_geqrf_batched_gpu"
 	NVK_CUBLAS_GELS_BATCHED_CUBIN="$(abspath $(BLAS_GELS_BATCHED_KERNEL))" "$(OUT)/cublas_gels_batched_gpu"
 	NVK_CUBLAS_TRSM_TYPED_CUBIN="$(abspath kernels/cublas/trsm_typed.sm_86.cubin)" "$(OUT)/cublas_trsm_typed_gpu"
@@ -1458,6 +1473,8 @@ test: test-cusolver-host-registry-threads test-cusparse-host-threads test-cublas
 	NVK_CUSOLVER_GEQRF_CUBIN="$(abspath $(SOLVER_QR_KERNEL))" NVK_CUSOLVER_ORGQR_CUBIN="$(abspath $(SOLVER_ORGQR_KERNEL))" "$(OUT)/cusolver_orgqr"
 	NVK_CUSOLVER_GEQRF_CUBIN="$(abspath $(SOLVER_QR_KERNEL))" NVK_CUSOLVER_ORMQR_CUBIN="$(abspath $(SOLVER_ORMQR_KERNEL))" "$(OUT)/cusolver_ormqr"
 	"$(OUT)/nvrtc_extended_abi"
+	"$(OUT)/nvrtc_flow_callback"
+	"$(OUT)/nvrtc_type_name"
 	NVK_CURAND_CUBIN="$(abspath $(CURAND_KERNEL))" "$(OUT)/curand_philox"
 	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/fft"
 	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/fft_double"

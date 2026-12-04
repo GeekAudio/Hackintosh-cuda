@@ -531,6 +531,12 @@ host or device scalars and signed vector increments. RTX 3080 tests check
 both precisions against a CPU reference and include zero-scalar cases.
 [Complex GEMV test](tests/cublas_complex_gemv_gpu.c)
 
+Strided batched GEMV supports FP32, FP64, C32 and C64. RTX 3080 tests cover
+column-major `N`, `T` and `C` operations, signed batch and vector strides,
+host and device scalars, and ordering on a nonblocking stream. Each batch
+queues its GEMV on the handle's stream. Output vectors must be independent.
+[Strided batched GEMV test](tests/cublas_gemv_strided_batched_gpu.c)
+
 ### cuSPARSE COO
 
 COO descriptors carry zero- or one-based row and column indices with 32- or
@@ -1557,8 +1563,18 @@ The vendor compiler explicitly reported creating and then using a 6,930,432
 byte PCH with unchanged contents. The CPU test also covers concurrent
 requests and session isolation across fork. PCH-using binaries can require
 a compatible heap address, so this result covers reuse within one retained
-compiler instance. Flow callbacks remain open.
+compiler instance.
 [OptiX test](tests/nvrtc_extended_abi.c) · [PCH test](tests/nvrtc_pch_artifact.c)
+
+`nvrtcSetFlowCallback` receives the NVIDIA compiler's progress callbacks
+during `nvrtcCompileProgram`. Returning `1` cancels the active compile with
+`NVRTC_ERROR_CANCELLED`. Callback payloads stay in the client process and
+the reserved argument is null. The callback must follow NVIDIA's restrictions
+on reentering compiler APIs. Clients can also enable the optional C++
+`nvrtcGetTypeName` helper with `NVRTC_GET_TYPE_NAME` on Clang and GCC.
+The CPU test checks continue and cancellation. The RTX 3080 test runs a
+cubin compiled with a callback installed and verifies all 259 output values.
+[Callback test](tests/nvrtc_flow_callback.c) · [RTX test](tests/nvrtc_compile_run.c)
 
 ### CUDA event timing
 
