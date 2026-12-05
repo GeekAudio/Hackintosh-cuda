@@ -36,6 +36,9 @@ verify_files() (
     if [[ -d targets ]]; then
         binaries+=(targets/*/bin/vector_add targets/*/bin/*.dylib targets/*/bin/*.so
             targets/*/renderer/libvulkan_nouveau.dylib)
+        if [[ -d renderer ]]; then
+            binaries+=(renderer/libvulkan_nouveau.dylib)
+        fi
     else
         binaries+=(bin/vector_add renderer/libvulkan_nouveau.dylib)
     fi
@@ -54,8 +57,13 @@ verify_gpu() (
         source "$1/select-target.sh"
         select_inference_target "$1"
         printf 'Selected CUDA target %s\n' "$INFERENCE_SM"
-        CUDA_VK_ICD_LIBRARY="$INFERENCE_RENDERER" "$INFERENCE_PROFILE/bin/vector_add" \
-            "$INFERENCE_PROFILE/cuda/kernels/vector_add.$INFERENCE_SM.cubin"
+        export CUDA_VK_ICD_LIBRARY="$INFERENCE_RENDERER"
+        kernels="$INFERENCE_PROFILE/cuda/kernels"
+        "$INFERENCE_PROFILE/bin/vector_add" "$kernels/vector_add.$INFERENCE_SM.cubin"
+        if [[ $INFERENCE_SM == sm_89 ]]; then
+            "$INFERENCE_PROFILE/bin/vector_add" --import-only "$kernels/mmq-few.sm_89.cubin" \
+                _ZL13mul_mat_q_fewIL9ggml_type12ELi1ELi1ELb0EEvPKcPK4int4PfiiixiixiixibPKi
+        fi
     else
         printf '%s\n' "$devices" | grep -E '^[[:space:]]*CUDA0: NVIDIA GeForce RTX 3080 \(.*\) \(10240 MiB,' ||
             fail 'CUDA0 must be an RTX 3080 10 GB with a working NVK driver for this release.'

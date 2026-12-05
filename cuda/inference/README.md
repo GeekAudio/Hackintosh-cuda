@@ -4,8 +4,8 @@
 
 This package runs local GGUF models through the llama.cpp CUDA backend and
 NVK on Intel x86-64 macOS. The installer and launcher select a backend and
-kernel set for the detected GPU. The RTX 3080 10 GB uses bundled NVK. The
-Blackwell `sm_120` profile uses the NVK renderer provided by the installed
+kernel set for the detected GPU. The RTX 3080 10 GB and
+RTX 4060 Ti 8 GB use bundled NVK. The Blackwell `sm_120` profile uses the NVK renderer provided by the installed
 driver. See the [NVIDIA macOS driver](https://github.com/GeekAudio/nvidia-macos-driver)
 and the [GPU and workload compatibility list](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md)
 for hardware and validation details.
@@ -28,7 +28,7 @@ bash ./install.sh
 ```
 
 The installer checks package integrity, detects the CUDA target, and runs
-a vector test on that GPU.
+a native vector test on that GPU. On Ada it also checks the Q4_K module import.
 It installs a version under your Library directory and activates it after
 validation. The NVIDIA driver and OpenCore require separate installation.
 
@@ -66,7 +66,7 @@ See the RTX 3080 comparison using the official NullMoth v3.2 renderer.
 ## 简体中文
 
 本包在 Intel x86-64 macOS 上通过 llama.cpp CUDA 后端和 NVK 运行本地 GGUF
-模型。安装器和启动器会根据检测到的 GPU 选择后端与内核。RTX 3080 10 GB 使用包内
+模型。安装器和启动器会根据检测到的 GPU 选择后端与内核。RTX 3080 10 GB 和 RTX 4060 Ti 8 GB 使用包内
 NVK，Blackwell `sm_120` 配置使用当前显卡驱动提供的系统 NVK。板卡与验收详情见
 [NVIDIA macOS 驱动](https://github.com/GeekAudio/nvidia-macos-driver)和
 [显卡与工作负载兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md#简体中文)。
@@ -85,7 +85,7 @@ cd "$release"
 bash ./install.sh
 ```
 
-安装器会校验包内文件、检测 CUDA 目标并在选中的显卡上运行向量测试。它将对应版本安装到用户的
+安装器会校验包内文件、检测 CUDA 目标并在选中的显卡上运行向量测试。Ada 另检查 Q4_K 模块导入。安装器将对应版本安装到用户的
 Library 目录，验证通过后再激活。NVIDIA 驱动和 OpenCore 需单独安装。
 
 ```sh
