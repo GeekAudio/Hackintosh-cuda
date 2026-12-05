@@ -32,10 +32,26 @@ verify_files() (
     while IFS=$'\t' read -r path target; do
         [[ $(readlink "$path") == "$target" && -f $path ]]
     done < SYMLINKS
+    # New speculative tools are an atomic package feature. Older installed
+    # releases remain valid rollback targets when these paths are absent.
+    if [[ -x llama-infer-fast ]]; then
+        [[ -x get-models.sh && -x bin/speculative/llama-speculative-simple &&
+           -x bin/speculative/llama-quantize &&
+           -f bin/speculative/libllama-quantize-impl.dylib && -d targets ]] ||
+            fail 'The fast inference tools are incomplete.'
+        for sm in sm_86 sm_89 sm_120; do
+            [[ -f targets/$sm/bin/libggml-cuda-dspark.so ]] ||
+                fail "The DSpark backend is missing for $sm."
+        done
+    fi
     shopt -s nullglob
     binaries=(bin/llama-completion bin/*.dylib bin/*.so)
     if [[ -d bin/speculative ]]; then
         binaries+=(bin/speculative/llama-cli bin/speculative/*.dylib)
+        [[ -x bin/speculative/llama-speculative-simple ]] &&
+            binaries+=(bin/speculative/llama-speculative-simple)
+        [[ -x bin/speculative/llama-quantize ]] &&
+            binaries+=(bin/speculative/llama-quantize)
     fi
     if [[ -d targets ]]; then
         binaries+=(targets/*/bin/vector_add targets/*/bin/*.dylib targets/*/bin/*.so

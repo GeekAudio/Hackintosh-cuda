@@ -93,6 +93,12 @@ trap and removes the device diagnostic call that imports `vprintf`. The default
 remains unchanged for existing RTX 5080 builds. Validate the candidate on both
 Blackwell models before using the overlay in a shared release.
 
+For the inference package's DSpark plugin, configure with
+`-DGGML_CUDA_FA=ON -DNVK_CUDA_FA_COMPAT_TILE=ON` and select the target SM with
+`NVK_CUDA_GPU_ARCH`. The option applies the source-pinned
+[`fattn.cu` patch](fa-compat-tile-fallback.patch) for the supported 128-wide
+FP16 attention shape. Package this plugin alongside the ordinary backend.
+
 The RTX 5060 v3 test build also uses `-DNVK_CUDA_SM120_SOFTMAX_SHARED_LIMIT=ON`.
 The pinned Softmax source then checks the selected kernel's static shared
 memory, requests just the dynamic memory needed, and falls back to the

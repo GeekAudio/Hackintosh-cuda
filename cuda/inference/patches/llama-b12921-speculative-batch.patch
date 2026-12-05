@@ -1,0 +1,80 @@
+--- a/examples/speculative-simple/speculative-simple.cpp
++++ b/examples/speculative-simple/speculative-simple.cpp
+@@ -49,6 +49,11 @@
+     model_tgt = llama_init_tgt->model();
+     ctx_tgt   = llama_init_tgt->context();
+ 
++    if (!model_tgt || !ctx_tgt) {
++        LOG_ERR("%s: failed to initialize the target model and context\n", __func__);
++        return 1;
++    }
++
+     const llama_vocab * vocab = llama_model_get_vocab(model_tgt);
+ 
+     // load the draft model (if any) - this also creates the MTP draft context when MTP speculation is enabled
+@@ -58,6 +63,12 @@
+         common_params params_dft = common_base_params_to_speculative(params);
+ 
+         spec_init = common_speculative_init_from_params(params_dft, model_tgt, ctx_tgt);
++        const auto & types = params.speculative.types;
++        const bool needs_dspark_draft = std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK) != types.end();
++        if (!spec_init || (needs_dspark_draft && !spec_init->context())) {
++            LOG_ERR("%s: failed to initialize the speculative draft context\n", __func__);
++            return 1;
++        }
+ 
+         params.speculative.draft.ctx_tgt = ctx_tgt;
+         params.speculative.draft.ctx_dft = spec_init->context();
+@@ -164,7 +175,11 @@
+ 
+     const auto t_dec_start = ggml_time_us();
+ 
+-    while (true) {
++    while (params.n_predict < 0 || n_predict < params.n_predict) {
++        if (n_past >= (int) llama_n_ctx(ctx_tgt)) {
++            break;
++        }
++
+         // generate or reuse draft tokens
+         //
+         // this is the most important part of the speculation. the more probable tokens that are provided here
+@@ -182,8 +197,9 @@
+                 ckpt.update_dft(ctx_dft, seq_id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+             }
+ 
+-            // determine the max draft that fits the remaining context and generation budget
+-            int n_draft_max = (int) llama_n_ctx(ctx_tgt) - n_past - 2;
++            // Reserve one batch entry for id_last and stay within the context and token limits.
++            int n_draft_max = std::min((int) llama_n_batch(ctx_tgt) - 1,
++                                       (int) llama_n_ctx(ctx_tgt) - n_past - 2);
+             if (params.n_predict >= 0) {
+                 n_draft_max = std::min(n_draft_max, params.n_predict - n_predict - 1);
+             }
+@@ -191,14 +207,16 @@
+ 
+             // generate a new draft
+             common_speculative_get_draft_params(spec, seq_id) = {
+-                /* .drafting   = */ true,
++                /* .drafting   = */ n_draft_max > 0,
+                 /* .n_max      = */ n_draft_max,
+                 /* .pos0       = */ n_past,
+                 /* .id_last    = */ id_last,
+                 /* .prompt     = */ &prompt_tgt,
+                 /* .result     = */ &draft, // output
+             };
+-            common_speculative_draft(spec);
++            if (n_draft_max > 0) {
++                common_speculative_draft(spec);
++            }
+ 
+             // save a checkpoint of the target context before evaluating the draft
+             // this allows us to restore the state if partial draft acceptance occurs
+@@ -340,7 +358,7 @@
+             }
+         }
+ 
+-        if ((params.n_predict >= 0 && n_predict > params.n_predict) || has_eos) {
++        if (has_eos) {
+             break;
+         }
+     }

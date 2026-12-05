@@ -33,7 +33,9 @@ working, download the [combined inference package](https://github.com/GeekAudio/
 Verify the ZIP's SHA-256, extract it, and run `bash ./install.sh`. The installer
 selects the CUDA profile for the detected GPU. Bring your own GGUF model. The
 [installation guide](cuda/inference/README.md) includes the full commands,
-device check and rollback.
+device check and rollback. The package also provides a shared DSpark and
+n-gram launcher for the packaged GPU profiles, plus a checksummed model downloader.
+[Fast inference and model downloads](cuda/inference/README.md#fast-inference-and-model-downloads)
 
 ## Training and fine-tuning
 
@@ -73,6 +75,8 @@ Ollama 需要单独验证 CUDA 后端。详见[兼容性说明](cuda/INFERENCE-C
 并按[显卡支持表](#显卡支持)核对显卡。下载[统一推理安装包](https://github.com/GeekAudio/Hackintosh-cuda/releases)，
 核对发布说明中的 SHA-256，解压后运行 `bash ./install.sh`。安装器会自动选择显卡对应的 CUDA 配置。准备自己的
 GGUF 模型。[安装指南](cuda/inference/README.md)提供完整命令、显卡检查和回滚方法。
+各配置使用同一套 DSpark 和 n-gram 快速推理入口，随包提供带校验的模型下载工具。
+[快速推理与模型下载](cuda/inference/README.md#快速推理与模型下载)
 
 ### 训练与微调
 

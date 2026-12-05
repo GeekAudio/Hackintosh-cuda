@@ -86,9 +86,26 @@ option(GGML_CUDA_FA "Let ggml select the compiled flash-attention kernels" OFF)
 if(NOT GGML_CUDA_FA)
     list(APPEND compile_flags -DGGML_CUDA_NO_FA)
 endif()
+option(NVK_CUDA_FA_COMPAT_TILE
+    "Use the bounded generic TILE fallback for compatible F16 128-wide FA companion builds" OFF)
+if(NVK_CUDA_FA_COMPAT_TILE)
+    if(NOT GGML_CUDA_FA)
+        message(FATAL_ERROR "NVK_CUDA_FA_COMPAT_TILE requires GGML_CUDA_FA=ON")
+    endif()
+    if(NOT NVK_CUDA_GPU_ARCH MATCHES "^sm_(86|89|120)$")
+        message(FATAL_ERROR "NVK_CUDA_FA_COMPAT_TILE requires a supported NVK CUDA architecture")
+    endif()
+endif()
 option(GGML_CUDA_GRAPHS "Enable the upstream CUDA Graph execution path" OFF)
 if(GGML_CUDA_GRAPHS)
     list(APPEND compile_flags -DGGML_CUDA_USE_GRAPHS)
+endif()
+# b12921 Flash Attention emits PTX instructions newer than PTX 7.0 on Ampere.
+# Keep ordinary sm_86 builds on PTX 7.0; request the newer ISA only for an FA
+# plugin, where nvJitLink 12.9 understands the emitted instructions.
+set(nvk_cuda_ptx_feature "")
+if(GGML_CUDA_FA AND NVK_CUDA_GPU_ARCH STREQUAL "sm_86")
+    set(nvk_cuda_ptx_feature "+ptx87")
 endif()
 set(arch_inputs)
 if(NVK_CUDA_GPU_ARCH STREQUAL "sm_89" OR NVK_CUDA_GPU_ARCH STREQUAL "sm_120")
@@ -158,6 +175,7 @@ foreach(unit IN LISTS units)
                 "CUBLAS_INCLUDE=${CUBLAS_INCLUDE}"
                 "COMPILE_CU_OBJECT=${COMPILE_CU_OBJECT}"
                 "ENTRY_CHECKER=${entry_checker}"
+                "NVK_CUDA_PTX_FEATURE=${nvk_cuda_ptx_feature}"
                 "PTXJIT=${quantize_ptxjit}"
                 "MAKE_NVFATBIN=${quantize_make_nvfatbin}"
                 "MAX_ALLOC_ADAPTER_OUT=${adapter_root}"
@@ -191,6 +209,7 @@ foreach(unit IN LISTS units)
                 "CUBLAS_INCLUDE=${CUBLAS_INCLUDE}"
                 "COMPILE_CU_OBJECT=${COMPILE_CU_OBJECT}"
                 "ENTRY_CHECKER=${entry_checker}"
+                "NVK_CUDA_PTX_FEATURE=${nvk_cuda_ptx_feature}"
                 "PTXJIT=${quantize_ptxjit}"
                 "MAKE_NVFATBIN=${quantize_make_nvfatbin}"
                 "QUANTIZE_SPLIT_OUT=${split_root}"
@@ -207,7 +226,26 @@ foreach(unit IN LISTS units)
         set(object "${cuda_object_root}/${relative_unit}.o")
         get_filename_component(object_dir "${object}" DIRECTORY)
         set(compile_unit "${unit}")
-        if(NVK_CUDA_SM120_SOFTMAX_SHARED_LIMIT AND relative_unit STREQUAL "softmax.cu")
+        if(NVK_CUDA_FA_COMPAT_TILE AND GGML_CUDA_FA AND relative_unit STREQUAL "fattn.cu")
+            file(SHA256 "${unit}" fattn_source_sha)
+            if(NOT fattn_source_sha STREQUAL "71ff37f3458cca4e36287f945d9969078a331f1465cd10dd95d17345e8024ef6")
+                message(FATAL_ERROR "The NVK FA TILE fallback requires pinned b12921 fattn.cu")
+            endif()
+            set(fa_tile_patch "${CMAKE_CURRENT_LIST_DIR}/fa-compat-tile-fallback.patch")
+            file(SHA256 "${fa_tile_patch}" fa_tile_patch_sha)
+            if(NOT fa_tile_patch_sha STREQUAL "56206e8c7dc031b0afa3cdf17f7f19829f7b981eff4ba27ee2e75ee020260cad")
+                message(FATAL_ERROR "The Ampere/Ada FA TILE fallback patch hash changed without review")
+            endif()
+            message(STATUS "NVK ${NVK_CUDA_GPU_ARCH} FA TILE fallback: fattn.cu=${fattn_source_sha}, patch=${fa_tile_patch_sha}")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${unit}" "${fa_tile_patch}")
+            set(fa_tile_dir "${CMAKE_CURRENT_BINARY_DIR}/fa-source/${NVK_CUDA_GPU_ARCH}")
+            set(compile_unit "${fa_tile_dir}/fattn.cu")
+            add_custom_command(OUTPUT "${compile_unit}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${fa_tile_dir}"
+                COMMAND patch -s -F 0 -i "${fa_tile_patch}" -o "${compile_unit}" "${unit}"
+                DEPENDS "${unit}" "${fa_tile_patch}"
+                VERBATIM)
+        elseif(NVK_CUDA_SM120_SOFTMAX_SHARED_LIMIT AND relative_unit STREQUAL "softmax.cu")
             file(SHA256 "${unit}" softmax_sha)
             if(NOT softmax_sha STREQUAL "0270c840801b594dc3920f7a45331f3d9b917cf2e14301a709e7eafb4df22a8b")
                 message(FATAL_ERROR "The Softmax shared-memory patch requires b12921 softmax.cu")
@@ -224,7 +262,9 @@ foreach(unit IN LISTS units)
         endif()
         add_custom_command(OUTPUT "${object}"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${object_dir}"
-            COMMAND "${COMPILE_CU_OBJECT}" "--cuda-gpu-arch=${NVK_CUDA_GPU_ARCH}"
+            COMMAND "${CMAKE_COMMAND}" -E env
+                "NVK_CUDA_PTX_FEATURE=${nvk_cuda_ptx_feature}"
+                "${COMPILE_CU_OBJECT}" "--cuda-gpu-arch=${NVK_CUDA_GPU_ARCH}"
                 ${compile_flags} -c "${compile_unit}" -o "${object}"
             DEPENDS "${compile_unit}" "${COMPILE_CU_OBJECT}" "${entry_checker}" ${cuda_headers} ${public_headers} ${arch_inputs}
             VERBATIM)

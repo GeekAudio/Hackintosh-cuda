@@ -12,25 +12,100 @@ export DYLD_LIBRARY_PATH="$root/bin"
 export GGML_CUDA_PDL=0
 export NVK_CUDA_VA_GUARD_RANGE="${NVK_CUDA_VA_GUARD_RANGE:-0x200000000:0x1000000000}"
 llama="$root/bin/llama-completion"
-speculative=${LLAMA_ARG_SPEC_TYPE:-}
+spec_type=${LLAMA_ARG_SPEC_TYPE:-}
+has_spec_type=0
+flash_attention=${LLAMA_ARG_FLASH_ATTN:-}
+draft_device_set=0
+draft_layers_set=0
+draft_n_max_set=0
+previous=
 for argument in "$@"; do
+    if [[ $previous == --spec-type ]]; then
+        spec_type=$argument
+        has_spec_type=1
+        previous=
+        continue
+    fi
+    if [[ $previous == --flash-attn ]]; then
+        flash_attention=$argument
+        previous=
+        continue
+    fi
     case "$argument" in
-        --spec-type) speculative=1; break ;;
+        --spec-type)
+            has_spec_type=1
+            previous=--spec-type
+            ;;
+        --spec-type=*)
+            spec_type=${argument#*=}
+            has_spec_type=1
+            ;;
+        -fa|--flash-attn)
+            previous=--flash-attn
+            ;;
+        -devd|--device-draft) draft_device_set=1 ;;
+        -ngld) draft_layers_set=1 ;;
+        --spec-draft-n-max) draft_n_max_set=1 ;;
     esac
 done
+case ",$spec_type," in
+    *,draft-dspark,*) dspark_requested=1 ;;
+    *) dspark_requested=0 ;;
+esac
+if [[ $has_spec_type == 1 || -n ${LLAMA_ARG_SPEC_TYPE:-} ]]; then
+    llama="$root/bin/speculative/llama-cli"
+fi
 if [[ -d $root/targets ]]; then
     source "$root/select-target.sh"
     select_inference_target "$root" "$renderer_override"
     export CUDA_VK_ICD_LIBRARY="$INFERENCE_RENDERER"
     export DYLD_LIBRARY_PATH="$INFERENCE_PROFILE/bin:$root/bin"
     export GGML_BACKEND_PATH="$INFERENCE_PROFILE/bin/libggml-cuda.so"
-    if [[ -n $speculative ]]; then
-        llama="$root/bin/speculative/llama-cli"
-        if [[ ! -x $llama ]]; then
-            printf '%s\n' 'This package does not include the speculative llama.cpp CLI.' >&2
+    if [[ $dspark_requested == 1 ]]; then
+        set -- -c 1024 -b 128 -ub 32 "$@"
+        dspark_backend="$INFERENCE_PROFILE/bin/libggml-cuda-dspark.so"
+        if [[ ! -f $dspark_backend ]]; then
+            printf 'DSpark needs the Flash Attention backend for %s, which is missing from this package.\n' "$INFERENCE_SM" >&2
             exit 1
         fi
-        export DYLD_LIBRARY_PATH="$INFERENCE_PROFILE/bin:$root/bin/speculative"
+        export GGML_BACKEND_PATH="$dspark_backend"
+        if [[ $flash_attention == off || $flash_attention == auto ]]; then
+            printf '%s\n' 'DSpark requires Flash Attention. Pass -fa on or remove the explicit Flash Attention setting.' >&2
+            exit 1
+        elif [[ -z $flash_attention ]]; then
+            set -- -fa on "$@"
+        fi
+        [[ $draft_device_set == 1 ]] || set -- -devd CUDA0 "$@"
+        [[ $draft_layers_set == 1 ]] || set -- -ngld 99 "$@"
+        [[ $draft_n_max_set == 1 ]] || set -- --spec-draft-n-max 7 "$@"
     fi
+elif [[ $dspark_requested == 1 ]]; then
+    printf '%s\n' 'DSpark requires a multi-GPU-profile package with its CUDA Flash Attention backend.' >&2
+    exit 1
+fi
+
+if [[ $llama == "$root/bin/speculative/llama-cli" ]]; then
+    if [[ ! -x $llama ]]; then
+        printf '%s\n' 'This package does not include the llama.cpp speculative CLI.' >&2
+        exit 1
+    fi
+    if [[ ! -d $root/targets ]]; then
+        export DYLD_LIBRARY_PATH="$root/bin/speculative:$root/bin"
+    else
+        export DYLD_LIBRARY_PATH="$INFERENCE_PROFILE/bin:$root/bin/speculative:$root/bin"
+    fi
+fi
+
+# llama.cpp expects the option and value as separate arguments; normalize the
+# convenience form before invoking either the standard or speculative CLI.
+if (($#)); then
+    normalized_args=()
+    for argument in "$@"; do
+        case "$argument" in
+            --spec-type=*) normalized_args+=(--spec-type "${argument#*=}") ;;
+            *) normalized_args+=("$argument") ;;
+        esac
+    done
+    set -- "${normalized_args[@]}"
 fi
 exec "$llama" --device CUDA0 "$@"

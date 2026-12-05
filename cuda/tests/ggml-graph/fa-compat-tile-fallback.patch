@@ -1,0 +1,22 @@
+--- a/src/ggml-cuda/fattn.cu
++++ b/src/ggml-cuda/fattn.cu
+@@ -815,6 +815,19 @@
+                 return BEST_FATTN_KERNEL_VEC;
+             }
+         }
++
++        // The NVK sm_86/sm_89 FA profile keeps the generic TILE path for the
++        // common F16 128-wide attention case; it avoids the MMA async path's
++        // dynamic shared-memory requirement while keeping ordinary VEC choices.
++        float logit_softcap = 0.0f;
++        memcpy(&logit_softcap, (const float *) KQV->op_params + 2, sizeof(float));
++        if (Q->ne[0] == 128 && K->ne[0] == 128 && V->ne[0] == 128 &&
++                K->type == GGML_TYPE_F16 && V->type == GGML_TYPE_F16 && kv_rows == nullptr &&
++                !ggml_flash_attn_ext_has_bias(dst) && max_bias == 0.0f && logit_softcap == 0.0f &&
++                (!mask || mask->ne[2] == 1)) {
++            return BEST_FATTN_KERNEL_TILE;
++        }
++
+         return BEST_FATTN_KERNEL_MMA_F16;
+     }
+ 

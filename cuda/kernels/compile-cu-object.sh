@@ -19,6 +19,8 @@ Environment:
   NVK_CUDA_HOST_ABI_COMPAT_VERSION
                            Clang C++ ABI version used by the host compiler
                            (default: use the compiler's ABI)
+  NVK_CUDA_PTX_FEATURE     Optional PTX ISA feature override for sm_86
+                           (default: +ptx70; FA builds may use +ptx87)
   MACOS_SYSROOT            Apple SDK used by the host and device frontend
   CUDA_RUNTIME_INCLUDE     Official CUDA Runtime include directory
   CUDA_CRT_INCLUDE         Official NVCC include directory containing crt/
@@ -263,7 +265,11 @@ done
 
 case "$CUDA_GPU_ARCH" in
     sm_86)
-        CUDA_PTX_FEATURE="+ptx70"
+        CUDA_PTX_FEATURE="${NVK_CUDA_PTX_FEATURE:-+ptx70}"
+        case "$CUDA_PTX_FEATURE" in
+            +ptx70|+ptx87) ;;
+            *) fail "sm_86 supports the default +ptx70 or the FA-compatible +ptx87 PTX feature" ;;
+        esac
         DEVICE_CUBIN_NAME="device.sm_86.cubin"
         DEVICE_FATBIN_NAME="device.fatbin"
         FATBIN_MODULE_SUFFIX="sm86"

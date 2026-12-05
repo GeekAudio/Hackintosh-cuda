@@ -1,0 +1,130 @@
+#!/bin/bash
+# Fast local inference with llama.cpp speculative decoding.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")" && pwd -P)
+renderer_override=${CUDA_VK_ICD_LIBRARY:-}
+if [[ -n $renderer_override && ( $renderer_override != /* || ! -f $renderer_override ) ]]; then
+    printf 'CUDA_VK_ICD_LIBRARY must name an existing NVK dylib by absolute path.\n' >&2
+    exit 1
+fi
+
+unset DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES GGML_BACKEND_PATH
+export GGML_CUDA_PDL=0
+export NVK_CUDA_VA_GUARD_RANGE="${NVK_CUDA_VA_GUARD_RANGE:-0x200000000:0x1000000000}"
+
+spec_type=${LLAMA_ARG_SPEC_TYPE:-}
+has_spec_type=0
+flash_attention=${LLAMA_ARG_FLASH_ATTN:-}
+has_draft_model=0
+if [[ -n ${LLAMA_ARG_MODEL_DRAFT:-}${LLAMA_ARG_SPEC_DRAFT_MODEL:-} ]]; then
+    has_draft_model=1
+fi
+previous=
+for argument in "$@"; do
+    if [[ $previous == --spec-type ]]; then
+        spec_type=$argument
+        has_spec_type=1
+        previous=
+        continue
+    fi
+    if [[ $previous == --flash-attn ]]; then
+        flash_attention=$argument
+        previous=
+        continue
+    fi
+    case "$argument" in
+        --spec-type)
+            has_spec_type=1
+            previous=--spec-type
+            ;;
+        --spec-type=*)
+            spec_type=${argument#*=}
+            has_spec_type=1
+            ;;
+        -fa|--flash-attn)
+            previous=--flash-attn
+            ;;
+        -md|--model-draft|--spec-draft-model)
+            has_draft_model=1
+            ;;
+    esac
+done
+
+if [[ $has_spec_type == 0 && -z ${LLAMA_ARG_SPEC_TYPE:-} ]]; then
+    if [[ $has_draft_model == 1 ]]; then
+        spec_type=draft-dspark,ngram-mod
+    else
+        spec_type=ngram-mod
+    fi
+fi
+case ",$spec_type," in
+    *,draft-dspark,*) dspark_requested=1 ;;
+    *) dspark_requested=0 ;;
+esac
+if [[ $dspark_requested == 1 && $has_draft_model == 0 ]]; then
+    printf '%s\n' 'DSpark needs a compatible draft model. Pass -md /path/to/drafter.gguf or use get-models.sh.' >&2
+    exit 1
+fi
+
+if [[ ! -x $root/bin/speculative/llama-speculative-simple ]]; then
+    printf '%s\n' 'The packaged llama.cpp speculative runner is missing.' >&2
+    exit 1
+fi
+
+export DYLD_LIBRARY_PATH="$root/bin/speculative:$root/bin"
+if [[ -d $root/targets ]]; then
+    source "$root/select-target.sh"
+    select_inference_target "$root" "$renderer_override"
+    export CUDA_VK_ICD_LIBRARY="$INFERENCE_RENDERER"
+    export DYLD_LIBRARY_PATH="$INFERENCE_PROFILE/bin:$root/bin/speculative:$root/bin"
+    export GGML_BACKEND_PATH="$INFERENCE_PROFILE/bin/libggml-cuda.so"
+    if [[ $dspark_requested == 1 ]]; then
+        dspark_backend="$INFERENCE_PROFILE/bin/libggml-cuda-dspark.so"
+        if [[ ! -f $dspark_backend ]]; then
+            printf 'DSpark needs the Flash Attention backend for %s, which is missing from this package.\n' "$INFERENCE_SM" >&2
+            exit 1
+        fi
+        if [[ $flash_attention == off || $flash_attention == auto ]]; then
+            printf '%s\n' 'DSpark requires Flash Attention. Pass -fa on or remove the explicit Flash Attention setting.' >&2
+            exit 1
+        elif [[ -z $flash_attention ]]; then
+            flash_attention=on
+        fi
+        export GGML_BACKEND_PATH="$dspark_backend"
+    elif [[ -z $flash_attention ]]; then
+        flash_attention=off
+    fi
+else
+    if [[ $dspark_requested == 1 ]]; then
+        printf '%s\n' 'DSpark requires a multi-GPU-profile package with its CUDA Flash Attention backend.' >&2
+        exit 1
+    fi
+    flash_attention=${flash_attention:-off}
+fi
+
+# llama.cpp expects the option and value as separate arguments; normalize the
+# convenience form before appending user arguments after defaults.
+if (($#)); then
+    normalized_args=()
+    for argument in "$@"; do
+        case "$argument" in
+            --spec-type=*) normalized_args+=(--spec-type "${argument#*=}") ;;
+            *) normalized_args+=("$argument") ;;
+        esac
+    done
+    set -- "${normalized_args[@]}"
+fi
+
+# Keep defaults before user arguments so explicit command-line values win.
+defaults=(-dev CUDA0 -ngl 99 -fa "$flash_attention" --temp 0)
+if [[ $has_spec_type == 0 && -z ${LLAMA_ARG_SPEC_TYPE:-} ]]; then
+    defaults+=(--spec-type "$spec_type")
+fi
+if [[ $dspark_requested == 1 ]]; then
+    defaults+=(-c 1024 -b 128 -ub 32 -devd CUDA0 -ngld 99 --spec-draft-n-max 7)
+else
+    defaults+=(-c 4096 -b 2048 -ub 512)
+fi
+
+exec "$root/bin/speculative/llama-speculative-simple" "${defaults[@]}" "$@"

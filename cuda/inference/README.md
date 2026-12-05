@@ -10,8 +10,8 @@ use the author’s CUDA patch for NullMoth v3.2 NVK. RTX 5080 and RTX 5060
 [NullMoth driver](https://github.com/nullmoth/nvidia-macos-driver) ·
 [GPU and workload compatibility](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md)
 
-Use this release for inference. Model training, fine-tuning and training
-frameworks are outside its support scope. Bring your own GGUF model.
+Use this release for local GGUF inference. Model training, fine-tuning and
+training frameworks are outside its support scope.
 
 ## Install and run
 
@@ -45,6 +45,35 @@ run `bash ./install.sh --rollback vX.Y.Z` with its actual version. The ZIP
 contains the installer, the payload's checksum manifest, and
 `tools/extract-cubin.py` for GPU compatibility diagnostics.
 
+## Fast inference and model downloads
+
+All packaged GPUs use the same launch command and default settings. The
+launcher selects the CUDA backend for the detected GPU. When you pass a
+matching draft GGUF with `-md`, it uses DSpark with Flash Attention and
+n-gram lookup. Run without `-md` to use n-gram lookup with the main model.
+The DSpark defaults are `-c 1024 -b 128 -ub 32` on every GPU. You can
+override them to fit the model and available VRAM.
+
+```sh
+models="$HOME/Models/Qwen3-8B"
+bash ./get-models.sh "$models"
+./llama-infer-fast -m "$models/Qwen3-8B-Q4_K_M.gguf" \
+    -md "$models/Qwen3-8B-DSpark-Q4_0.gguf" \
+    -p 'Explain how a CPU cache works.' -n 128
+```
+
+Run these commands from the extracted ZIP or the installed version directory.
+The default download checks the pinned Qwen3-8B and DSpark GGUF SHA-256 values,
+then uses the bundled `llama-quantize` to prepare the Q4_0 draft file. To
+fetch a different public GGUF using its Hugging Face LFS checksum, use
+`bash ./get-models.sh --hf OWNER/REPO FILE.gguf [directory]`.
+
+Each profile includes a Flash Attention-enabled DSpark backend with the
+same kernel fallback for the supported 128-wide FP16 attention path.
+See the compatibility list for GPU test results and use a matching draft for
+the target model.
+[GPU and workload compatibility](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md)
+
 ## Ampere and Blackwell options
 
 The Ampere and Blackwell profiles batch CUDA submits, stage downloads in cached host
@@ -72,11 +101,9 @@ Leave
 `NVK_CUDA_DEBUG_NO_KERNEL_BARRIER` unset for inference because it disables
 ordering between dependent kernels.
 
-The launcher also accepts speculative decoding flags through the bundled
-llama.cpp CLI. A compatible draft GGUF is required for DFlash or DSpark.
-Pass `--spec-type draft-dspark -md /path/to/drafter.gguf -fa on` with the main
-model. The Blackwell build enables flash attention. Draft generation on
-Blackwell requires hardware verification with the chosen model pair.
+The regular launcher also accepts speculative decoding flags through the
+bundled llama.cpp CLI. Pass `--spec-type draft-dspark -md /path/to/drafter.gguf`
+with the main model to select the same DSpark backend.
 
 ## Use the original NullMoth NVK
 
@@ -104,7 +131,7 @@ See the RTX 3080 comparison using the official NullMoth v3.2 renderer.
 （`10de:2d05` 和 `10de:2f06`）共用 Blackwell `sm_120` 预览配置。
 [NullMoth 驱动](https://github.com/nullmoth/nvidia-macos-driver) ·
 [显卡与工作负载兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md#简体中文)
-请自行准备 GGUF 模型。模型训练、微调和训练框架不在支持范围内。
+模型训练、微调和训练框架不在支持范围内。
 
 ### 安装与运行
 
@@ -133,6 +160,30 @@ runner="$HOME/Library/Application Support/GeekAudio/Hackintosh-cuda-Inference/cu
 用 `bash ./install.sh --rollback vX.Y.Z` 可以激活已安装的旧版本，需填写实际版本号。
 ZIP 包内包含安装脚本、文件校验清单和用于显卡兼容检查的 `tools/extract-cubin.py`。
 
+### 快速推理与模型下载
+
+所有随包支持的显卡使用同一套命令和默认参数。启动器会按显卡选择 CUDA 后端。
+通过 `-md` 传入匹配的草稿 GGUF，启用 DSpark、Flash Attention 和 n-gram 查找。
+省略 `-md` 时，仅使用主模型的 n-gram 查找。
+DSpark 在所有显卡上默认使用 `-c 1024 -b 128 -ub 32`。可按模型和可用显存调整参数。
+
+```sh
+models="$HOME/Models/Qwen3-8B"
+bash ./get-models.sh "$models"
+./llama-infer-fast -m "$models/Qwen3-8B-Q4_K_M.gguf" \
+    -md "$models/Qwen3-8B-DSpark-Q4_0.gguf" \
+    -p '解释 CPU 缓存的作用。' -n 128
+```
+
+请在 ZIP 解压目录或已安装版本的目录下运行。下载脚本会核对固定版本的 Qwen3-8B
+和 DSpark GGUF 的 SHA-256，再调用随包的 `llama-quantize` 生成 Q4_0 草稿文件。
+下载其他公开 GGUF 时，使用 `bash ./get-models.sh --hf OWNER/REPO FILE.gguf [目录]`，
+脚本按 Hugging Face 提供的 LFS 哈希校验。
+
+各配置随包提供启用 Flash Attention 的 DSpark 后端，对支持的 128 宽 FP16 注意力
+使用同一套内核回退逻辑。请为主模型选用匹配的草稿文件，并参考各卡的验证记录。
+[显卡与工作负载兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md#简体中文)
+
 ### Ampere 和 Blackwell 运行选项
 
 Ampere 和 Blackwell 配置会合批提交 CUDA 操作，使用可缓存主机内存暂存 GPU 下载，
@@ -156,10 +207,8 @@ Ampere 和 Blackwell 配置会合批提交 CUDA 操作，使用可缓存主机�
 运行推理时请保持
 `NVK_CUDA_DEBUG_NO_KERNEL_BARRIER` 未设置，它会关闭依赖内核之间的顺序保证。
 
-启动器通过随包的 llama.cpp CLI 接收投机解码选项。使用 DFlash 或 DSpark 时，
-需提供匹配的草稿 GGUF。以 DSpark 为例，在主模型参数后加入
-`--spec-type draft-dspark -md /path/to/drafter.gguf -fa on`。
-Blackwell 后端已启用 flash attention，实际生成需用对应模型组合在显卡上验证。
+常规启动器也通过随包的 llama.cpp CLI 接收投机解码选项。在主模型参数后加入
+`--spec-type draft-dspark -md /path/to/drafter.gguf`，会选择相同的 DSpark 后端。
 
 ### 使用 NullMoth 原版 NVK
 

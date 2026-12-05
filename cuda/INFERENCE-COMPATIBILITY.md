@@ -26,6 +26,7 @@ Other boards require individual evidence. NVIDIA publishes [PCI IDs](https://git
 | Application or workload | Support |
 | --- | --- |
 | llama.cpp b12921, Qwen3-8B Q4_K_M (GGUF) | Verified through the CUDA backend on the RTX 3080 10 GB and RTX 4060 Ti 8 GB. |
+| llama.cpp b12921, DSpark and n-gram decoding | v0.2.6 provides the same launcher and settings for `sm_86`, `sm_89`, and `sm_120`. Pass a compatible draft GGUF to use DSpark. [Fast inference](inference/README.md#fast-inference-and-model-downloads) |
 | Other GGUF models, quantizations and context sizes | Validate the exact configuration and available VRAM. |
 | Ollama and other inference applications | Require a separately verified CUDA-enabled build and runtime integration. |
 
@@ -87,6 +88,7 @@ RTX 4060 Ti 8 GB 的 Ada 地址窗口修复已通过独立的 `generic_local` �
 | 应用或工作负载 | 支持范围 |
 | --- | --- |
 | llama.cpp b12921、Qwen3-8B Q4_K_M（GGUF） | 已在 RTX 3080 10 GB 和 RTX 4060 Ti 8 GB 上通过 CUDA 后端验证。 |
+| llama.cpp b12921、DSpark 和 n-gram 投机解码 | v0.2.6 为 `sm_86`、`sm_89`、`sm_120` 提供同一套启动命令和参数。使用 DSpark 时需传入匹配的草稿 GGUF。[快速推理](inference/README.md#快速推理与模型下载) |
 | 其他 GGUF 模型、量化及上下文长度 | 需按具体配置和可用显存验证。 |
 | Ollama 及其他推理应用 | CUDA 构建和运行库集成需要单独验证。 |
 

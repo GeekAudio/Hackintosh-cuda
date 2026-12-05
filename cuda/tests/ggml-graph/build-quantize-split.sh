@@ -90,10 +90,7 @@ temps="$stage/compiler-temps"
 mkdir -p -- "$temps"
 
 echo "Compiling pinned quantize.cu with $compile"
-compile_arch_flags=()
-if [[ "$cuda_gpu_arch" == sm_89 ]]; then
-    compile_arch_flags=(--cuda-gpu-arch=sm_89)
-fi
+compile_arch_flags=("--cuda-gpu-arch=$cuda_gpu_arch")
 NVK_SAVE_COMPILE_TEMPS="$temps" "$compile" "${flags[@]}" \
     "${compile_arch_flags[@]}" -c \
     "$cuda_src/quantize.cu" -o "$stage/original-quantize.cu.o"
