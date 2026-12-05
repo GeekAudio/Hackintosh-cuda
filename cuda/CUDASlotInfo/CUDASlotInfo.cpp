@@ -6,12 +6,12 @@
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
-#include <libkern/c++/OSString.h>
 #include "PCIDevice.h"
 
 namespace {
 
-constexpr char kSlotName[] = "AAPL,slot-name";
+constexpr char kReportKey[] = "CUDASlotInfoReport";
+constexpr char kProtocolKey[] = "CUDASlotInfoProtocol";
 constexpr char kVersionKey[] = "Version";
 constexpr char kRegistryIDKey[] = "RegistryID";
 
@@ -40,43 +40,6 @@ bool IsTargetGPU(IOService *device) {
     return matches;
 }
 
-bool CopySlotText(OSObject *value, char *buffer, size_t capacity) {
-    if (!value || !buffer || capacity < 2) {
-        return false;
-    }
-
-    const char *source = nullptr;
-    size_t sourceLength = 0;
-    if (OSString *string = OSDynamicCast(OSString, value)) {
-        source = string->getCStringNoCopy();
-        sourceLength = string->getLength();
-    } else if (OSData *data = OSDynamicCast(OSData, value)) {
-        source = static_cast<const char *>(data->getBytesNoCopy());
-        sourceLength = data->getLength();
-    } else {
-        return false;
-    }
-
-    if (!source || sourceLength == 0 || sourceLength >= capacity) {
-        return false;
-    }
-
-    size_t outputLength = 0;
-    for (size_t index = 0; index < sourceLength && source[index] != '\0'; ++index) {
-        const unsigned char byte = static_cast<unsigned char>(source[index]);
-        if (byte == '\n' || byte == '\r') {
-            return false;
-        }
-        buffer[outputLength++] = static_cast<char>(byte);
-    }
-
-    if (outputLength == 0 || outputLength >= capacity) {
-        return false;
-    }
-    buffer[outputLength] = '\0';
-    return true;
-}
-
 } // namespace
 
 class CUDASlotInfo : public IOService {
@@ -91,15 +54,11 @@ public:
 
 private:
     IOService *findTargetGPU(UInt64 registryID);
-    IOReturn updateSlot(UInt64 registryID, UInt32 version);
-    IOReturn restoreSlotName();
-    void clearSavedState();
+    IOReturn updateReport(UInt64 registryID, UInt32 version);
 
     IOLock *mLock;
     bool mRunning;
-    IOService *mDevice;
-    OSObject *mOriginalSlotName;
-    OSString *mPublishedSlotName;
+    UInt64 mPublishedRegistryID;
 };
 
 OSDefineMetaClassAndStructors(CUDASlotInfo, IOService)
@@ -110,9 +69,7 @@ bool CUDASlotInfo::init(OSDictionary *dictionary) {
     }
 
     mLock = IOLockAlloc();
-    mDevice = nullptr;
-    mOriginalSlotName = nullptr;
-    mPublishedSlotName = nullptr;
+    mPublishedRegistryID = 0;
     return mLock != nullptr;
 }
 
@@ -121,6 +78,9 @@ bool CUDASlotInfo::start(IOService *provider) {
         return false;
     }
 
+    if (!setProperty(kProtocolKey, 2, 32)) {
+        return false;
+    }
     mRunning = true;
     registerService();
     return true;
@@ -130,7 +90,8 @@ void CUDASlotInfo::stop(IOService *provider) {
     if (mLock) {
         IOLockLock(mLock);
         mRunning = false;
-        restoreSlotName();
+        removeProperty(kReportKey);
+        mPublishedRegistryID = 0;
         IOLockUnlock(mLock);
     }
 
@@ -138,7 +99,6 @@ void CUDASlotInfo::stop(IOService *provider) {
 }
 
 void CUDASlotInfo::free() {
-    clearSavedState();
     if (mLock) {
         IOLockFree(mLock);
         mLock = nullptr;
@@ -174,27 +134,6 @@ IOService *CUDASlotInfo::findTargetGPU(UInt64 registryID) {
     return result;
 }
 
-IOReturn CUDASlotInfo::restoreSlotName() {
-    if (!mDevice) {
-        return kIOReturnSuccess;
-    }
-    if (mDevice->getProperty(kSlotName) != mPublishedSlotName) {
-        clearSavedState();
-        return kIOReturnExclusiveAccess;
-    }
-    if (!mDevice->setProperty(kSlotName, mOriginalSlotName)) {
-        return kIOReturnNoMemory;
-    }
-    clearSavedState();
-    return kIOReturnSuccess;
-}
-
-void CUDASlotInfo::clearSavedState() {
-    OSSafeReleaseNULL(mPublishedSlotName);
-    OSSafeReleaseNULL(mOriginalSlotName);
-    OSSafeReleaseNULL(mDevice);
-}
-
 IOReturn CUDASlotInfo::setProperties(OSObject *properties) {
     if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeLocalUser)
         != kIOReturnSuccess) {
@@ -221,59 +160,39 @@ IOReturn CUDASlotInfo::setProperties(OSObject *properties) {
     IOLockLock(mLock);
     IOReturn status = kIOReturnNotReady;
     if (mRunning && !isInactive()) {
-        status = updateSlot(registryID, static_cast<UInt32>(rawVersion));
-        if (!mPublishedSlotName) {
-            clearSavedState();
-        }
+        status = updateReport(registryID, static_cast<UInt32>(rawVersion));
     }
     IOLockUnlock(mLock);
     return status;
 }
 
-IOReturn CUDASlotInfo::updateSlot(UInt64 registryID, UInt32 version) {
-    if (mDevice && mDevice->getRegistryEntryID() != registryID) {
-        return kIOReturnBadArgument;
-    }
-    if (version == 0) {
-        return restoreSlotName();
-    }
-    if (!mDevice) {
-        mDevice = findTargetGPU(registryID);
-        if (!mDevice) {
-            return kIOReturnNotFound;
+IOReturn CUDASlotInfo::updateReport(UInt64 registryID, UInt32 version) {
+    if (!version) {
+        if (mPublishedRegistryID && mPublishedRegistryID != registryID) {
+            return kIOReturnBadArgument;
         }
-        mOriginalSlotName = mDevice->copyProperty(kSlotName);
-    }
-
-    char originalText[128];
-    if (!CopySlotText(mOriginalSlotName, originalText, sizeof(originalText))) {
-        return kIOReturnUnsupported;
-    }
-    char combinedText[256];
-    int length = snprintf(combinedText, sizeof(combinedText),
-                          "%s\n  CUDA 支持：\t%u.%u（兼容接口）",
-                          originalText, version / 1000, (version % 1000) / 10);
-    if (length <= 0 || static_cast<size_t>(length) >= sizeof(combinedText)) {
-        return kIOReturnBadArgument;
-    }
-
-    OSObject *expected = mPublishedSlotName ? mPublishedSlotName : mOriginalSlotName;
-    if (mDevice->getProperty(kSlotName) != expected) {
-        return kIOReturnExclusiveAccess;
-    }
-    if (mPublishedSlotName && mPublishedSlotName->isEqualTo(combinedText)) {
+        removeProperty(kReportKey);
+        mPublishedRegistryID = 0;
         return kIOReturnSuccess;
     }
 
-    OSString *published = OSString::withCString(combinedText);
-    if (!published) {
-        return kIOReturnNoMemory;
+    IOService *device = findTargetGPU(registryID);
+    if (!device) {
+        return kIOReturnNotFound;
     }
-    if (!mDevice->setProperty(kSlotName, published)) {
-        published->release();
-        return kIOReturnNoMemory;
+
+    OSDictionary *report = OSDictionary::withCapacity(2);
+    OSNumber *card = OSNumber::withNumber(registryID, 64);
+    OSNumber *abi = OSNumber::withNumber(version, 32);
+    IOReturn status = kIOReturnNoMemory;
+    if (report && card && abi && report->setObject(kRegistryIDKey, card) &&
+        report->setObject(kVersionKey, abi) && setProperty(kReportKey, report)) {
+        mPublishedRegistryID = registryID;
+        status = kIOReturnSuccess;
     }
-    OSSafeReleaseNULL(mPublishedSlotName);
-    mPublishedSlotName = published;
-    return kIOReturnSuccess;
+    OSSafeReleaseNULL(abi);
+    OSSafeReleaseNULL(card);
+    OSSafeReleaseNULL(report);
+    device->release();
+    return status;
 }

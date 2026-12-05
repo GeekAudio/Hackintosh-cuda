@@ -1,22 +1,19 @@
 # CUDASlotInfo
 
-CUDASlotInfo shows the installed NVK CUDA compatibility version in the GPU's
-slot value. The login helper calls `cuDriverGetVersion` and matches the CUDA
-devices to NVIDIA PCI display devices by bus, device and function. Any NVIDIA
-GPU that the installed NVK CUDA SDK can address this way is eligible.
-CUDASlotInfo publishes for one unambiguous CUDA-matched device on PCI segment 0.
-The kext adds a continuation line to `AAPL,slot-name`. The LaunchAgent syncs at
-login, on SDK path changes, and every five minutes.
+CUDASlotInfo 1.2 publishes the installed NVK CUDA compatibility version on
+its own IORegistry service. The login helper calls `cuDriverGetVersion` and
+matches a CUDA device to its NVIDIA PCI display device by bus, device and
+function. The helper publishes one unambiguous match on PCI segment 0.
+The LaunchAgent syncs at login, on SDK path changes, and every five minutes.
 
-The display was verified on an RTX 3080 on Intel macOS 26.7.4 with OpenCore
-1.0.8. The driver returned `12090`, displayed as `12.9（兼容接口）` in Chinese
-System Information. The optional NVIDIA Metal plugin for placing the line
-below Metal is maintained with the [NVIDIA macOS driver](https://github.com/GeekAudio/nvidia-macos-driver).
+Use the matching [GeekAudio NVIDIA Metal plugin](https://github.com/GeekAudio/nvidia-macos-driver)
+to show the version under Metal Support in System Information → Graphics/Displays.
+The PCI report keeps the original slot name.
 
 ## Build and install
 
 The ZIP includes `OpenCore/CUDASlotInfo.kext` and `User/cuda-slot-sync`.
-Use those files for installation, or build them from source as described below.
+Update both files together. Install the matching Metal plugin for the graphics report.
 
 Use the macOS 26.5 or later SDK with Kernel.framework headers, a working
 NVIDIA macOS driver, and the installed NVK CUDA SDK. From this directory, run
@@ -45,9 +42,9 @@ Run the installed helper with `--probe` to read the selected PCI address,
 device ID and CUDA version, and to check whether the kext service is loaded.
 The helper saves its last sync result
 in `~/Library/Application Support/GeekAudio/CUDASlotInfo/status.plist`.
-`Report=matched` records that the graphics report contained the slot value.
+`Report=matched` confirms the version and PCI registry entry in the service property.
 
-To roll back, stop the LaunchAgent and restore the saved slot value while the
+To roll back, stop the LaunchAgent and clear the published version while the
 kext is still loaded:
 
 ```sh
@@ -61,20 +58,16 @@ and reboot.
 
 ## 简体中文
 
-CUDASlotInfo 在显卡插槽值中显示已安装的 NVK CUDA 兼容接口版本。登录程序调用
-`cuDriverGetVersion`，按 PCI 总线、设备号和功能号匹配 NVIDIA 显卡。已安装的
-NVK CUDA SDK 能正确识别并提供 PCI 地址的 NVIDIA 显卡均可匹配。CUDASlotInfo 为
-PCI 域 0 上唯一匹配的 CUDA 设备显示版本。kext 将版本写到 `AAPL,slot-name` 的
-续行。LaunchAgent 在登录、SDK 路径变化时同步，并每五分钟检查一次。
+CUDASlotInfo 1.2 在自己的 IORegistry 服务上发布 NVK CUDA 兼容接口版本。登录程序调用
+`cuDriverGetVersion`，按 PCI 总线、设备号和功能号匹配 PCI 域 0 上唯一的 NVIDIA CUDA 显卡。
+LaunchAgent 在登录、SDK 路径变化时同步，并每五分钟检查一次。
 
-实测环境为 RTX 3080、Intel macOS 26.7.4、OpenCore 1.0.8。驱动返回 `12090`，
-中文「系统信息」显示为 `12.9（兼容接口）`。如需将 CUDA 行排到 Metal 下方，
-该排版由 [NVIDIA macOS 驱动](https://github.com/GeekAudio/nvidia-macos-driver)的 Metal 插件处理。
+配套的 [GeekAudio NVIDIA Metal 插件](https://github.com/GeekAudio/nvidia-macos-driver)
+在「系统信息 → 图形卡/显示器」的 Metal 支持下方显示版本。PCI 报告保留原始插槽名。
 
 ### 构建与安装
 
-ZIP 包含 `OpenCore/CUDASlotInfo.kext` 和 `User/cuda-slot-sync`，可直接用来
-安装，也可按下方说明从源码构建。
+ZIP 包含 `OpenCore/CUDASlotInfo.kext` 和 `User/cuda-slot-sync`，请同时更新两项，并安装配套的 GeekAudio Metal 插件。也可按下方说明从源码构建。
 
 准备带 Kernel.framework 头文件的 macOS 26.5 或更新 SDK，并确认 NVIDIA 驱动和
 NVK CUDA SDK 可用。在当前目录运行 `bash ./build.sh`，生成
@@ -99,8 +92,8 @@ NVK CUDA SDK 可用。在当前目录运行 `bash ./build.sh`，生成
 给已安装的同步程序传入 `--probe`，可查看匹配显卡的 PCI 地址、设备 ID、
 CUDA 版本和 kext 服务状态。
 最近一次同步保存在 `~/Library/Application Support/GeekAudio/CUDASlotInfo/status.plist`，
-其中 `Report=matched` 表示图形卡报告已读到写入的插槽值。
+其中 `Report=matched` 表示服务属性中的版本和 PCI 设备匹配。
 
-回退时，在 kext 仍加载的情况下执行上方的两个命令，停止 LaunchAgent 并恢复原插槽值。
+回退时，在 kext 仍加载的情况下执行上方的两个命令，停止 LaunchAgent 并清除已发布的 CUDA 版本。
 移除本次安装的 CUDASlotInfo 文件和对应的 `Kernel → Add` 条目。恢复被替换的备份，
 校验完整配置后重启。
