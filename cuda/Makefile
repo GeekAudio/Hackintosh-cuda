@@ -273,7 +273,7 @@ all: $(ALIASES) $(VECTOR) $(GEMM) $(OUT)/function_resources $(OUT)/runtime_matmu
 $(OUT):
 	mkdir -p "$@"
 
-$(LIB): Makefile $(DRIVER_SOURCES) $(ZSTD_SOURCES) $(ZSTD_HEADERS) driver_state_lock.h backend.h kernel_trace_record.h calibrated_clock.h kernel_trace_queue.h trace_correlation.h cupti_activity_bridge.h cupti_activity_scope_abi.h va_guard.h context_thread_state.h stream_metadata_ids.h cuda_subset.h device_target.h cuda_launch_params_internal.h cuda_user_object.h cuda_graph_internal.h stream_capture_dependencies_internal.h driver_link_internal.h driver_library_internal.h cubin_elf.h cubin_entries.h ptx_loader.h fatbin_image.h module_image_internal.h runtime_internal.h init_coordinator.h include/cuda_runtime_api.h | $(OUT)
+$(LIB): Makefile $(DRIVER_SOURCES) $(ZSTD_SOURCES) $(ZSTD_HEADERS) driver_state_lock.h backend.h CUDASlotInfo/NvkDeviceInventory.h kernel_trace_record.h calibrated_clock.h kernel_trace_queue.h trace_correlation.h cupti_activity_bridge.h cupti_activity_scope_abi.h va_guard.h context_thread_state.h stream_metadata_ids.h cuda_subset.h device_target.h cuda_launch_params_internal.h cuda_user_object.h cuda_graph_internal.h stream_capture_dependencies_internal.h driver_link_internal.h driver_library_internal.h cubin_elf.h cubin_entries.h ptx_loader.h fatbin_image.h module_image_internal.h runtime_internal.h init_coordinator.h include/cuda_runtime_api.h | $(OUT)
 	$(CC) $(CPPFLAGS) -I"$(VULKAN_HEADERS)" $(CFLAGS) -std=c11 $(WARNINGS) -DZSTD_DISABLE_ASM \
 	    -dynamiclib -Wl,-install_name,@rpath/libcuda_nvk.dylib \
 	    '-Wl,-exported_symbol,_cu[A-Z]*' '-Wl,-exported_symbol,_nvkCuModuleLoadCubin' \
@@ -286,6 +286,7 @@ $(LIB): Makefile $(DRIVER_SOURCES) $(ZSTD_SOURCES) $(ZSTD_HEADERS) driver_state_
 	    '-Wl,-exported_symbol,_nvkCuFunctionGetParameter*' \
 	    '-Wl,-exported_symbol,_nvkCuDeviceGetRuntimeProperties' \
 	    '-Wl,-exported_symbol,_nvkCudaDeviceGetMaxAllocationSize' \
+	    '-Wl,-exported_symbol,_nvkCudaEnumeratePciDevices_v1' \
 	    '-Wl,-exported_symbol,_nvkCuRuntimeSetDeviceFlags' \
 	    '-Wl,-exported_symbol,_nvkCuRuntimeEnsureMapHost' \
 	    '-Wl,-exported_symbol,_nvkCuRequireContextThread' \

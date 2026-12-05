@@ -1,14 +1,22 @@
 # CUDASlotInfo
 
 CUDASlotInfo shows the installed NVK CUDA compatibility version in the GPU's
-slot value. The login helper calls `cuDriverGetVersion` and matches the CUDA
-devices to NVIDIA PCI display devices by bus, device and function. Any NVIDIA
-GPU that the installed NVK CUDA SDK can address this way is eligible.
-CUDASlotInfo publishes for one unambiguous CUDA-matched device on PCI segment 0.
-The kext adds a continuation line to `AAPL,slot-name`. The LaunchAgent syncs at
+slot value. The login helper reads `cuDriverGetVersion` and uses the SDK's
+`nvkCudaEnumeratePciDevices_v1` inventory to match each NVK adapter to a unique
+NVIDIA display controller by PCI bus, device and function on segment 0. The
+kext adds a continuation line to each matched device's `AAPL,slot-name` and
+saves its original value for independent recovery. The LaunchAgent syncs at
 login, on SDK path changes, and every five minutes.
 
-The display was verified on an RTX 3080 on Intel macOS 26.7.4 with OpenCore
+Two NVIDIA cards can each show the compatibility version when the NVK
+renderer enumerates both with usable compute capabilities and PCI addresses.
+With NVIDIA plus Intel integrated graphics or AMD graphics, only the matching
+NVIDIA cards receive CUDA version lines. Intel and AMD continue using their
+respective graphics drivers. With an older SDK, the helper uses the devices
+returned by its standard CUDA enumeration. The new inventory is for device
+reporting. Standard CUDA execution still targets one device per process.
+
+The 1.1.0 display was verified on an RTX 3080 on Intel macOS 26.7.4 with OpenCore
 1.0.8. The driver returned `12090`, displayed as `12.9（兼容接口）` in Chinese
 System Information. The optional NVIDIA Metal plugin for placing the line
 below Metal is maintained with the [NVIDIA macOS driver](https://github.com/GeekAudio/nvidia-macos-driver).
@@ -41,13 +49,14 @@ Run the build as the login user to also generate
 
 ## Verify and roll back
 
-Run the installed helper with `--probe` to read the selected PCI address,
-device ID and CUDA version, and to check whether the kext service is loaded.
-The helper saves its last sync result
-in `~/Library/Application Support/GeekAudio/CUDASlotInfo/status.plist`.
-`Report=matched` records that the graphics report contained the slot value.
+Run the installed helper with `--probe` to read the PCI address, device ID and
+CUDA version of each match, and to check whether the kext service is loaded.
+The helper saves per-device results under `Cards` in
+`~/Library/Application Support/GeekAudio/CUDASlotInfo/status.plist`.
+A card with `Report=matched` appears in the graphics report with its CUDA slot
+value.
 
-To roll back, stop the LaunchAgent and restore the saved slot value while the
+To roll back, stop the LaunchAgent and restore the saved slot values while the
 kext is still loaded:
 
 ```sh
@@ -62,12 +71,18 @@ and reboot.
 ## 简体中文
 
 CUDASlotInfo 在显卡插槽值中显示已安装的 NVK CUDA 兼容接口版本。登录程序调用
-`cuDriverGetVersion`，按 PCI 总线、设备号和功能号匹配 NVIDIA 显卡。已安装的
-NVK CUDA SDK 能正确识别并提供 PCI 地址的 NVIDIA 显卡均可匹配。CUDASlotInfo 为
-PCI 域 0 上唯一匹配的 CUDA 设备显示版本。kext 将版本写到 `AAPL,slot-name` 的
-续行。LaunchAgent 在登录、SDK 路径变化时同步，并每五分钟检查一次。
+`cuDriverGetVersion` 读取版本，通过 SDK 的 `nvkCudaEnumeratePciDevices_v1`
+枚举 NVK 设备，再按 PCI 域 0 的总线、设备号和功能号逐卡匹配 NVIDIA 显卡。
+kext 给每张唯一匹配的卡在 `AAPL,slot-name` 添加续行，并分别保存原插槽值供恢复。
+LaunchAgent 在登录和 SDK 路径变化时同步，并每五分钟检查一次。
 
-实测环境为 RTX 3080、Intel macOS 26.7.4、OpenCore 1.0.8。驱动返回 `12090`，
+如果 NVK 能识别两张 NVIDIA 卡且两张卡都具备所需计算能力和有效 PCI 地址，两张卡
+各自显示 CUDA 兼容接口版本。NVIDIA 搭配 Intel 核显或 AMD 显卡时，只有匹配到的
+NVIDIA 卡会显示 CUDA 版本。Intel 和 AMD 仍由各自的图形驱动处理。旧 SDK 沿用
+其标准 CUDA 枚举结果。新增的枚举接口用于设备信息显示，标准 CUDA 计算仍按每个
+进程一张卡运行。
+
+1.1.0 的实测环境为 RTX 3080、Intel macOS 26.7.4、OpenCore 1.0.8。驱动返回 `12090`，
 中文「系统信息」显示为 `12.9（兼容接口）`。如需将 CUDA 行排到 Metal 下方，
 该排版由 [NVIDIA macOS 驱动](https://github.com/GeekAudio/nvidia-macos-driver)的 Metal 插件处理。
 
@@ -96,10 +111,11 @@ NVK CUDA SDK 可用。在当前目录运行 `bash ./build.sh`，生成
 
 ### 验证与回退
 
-给已安装的同步程序传入 `--probe`，可查看匹配显卡的 PCI 地址、设备 ID、
+给已安装的同步程序传入 `--probe`，可逐卡查看所匹配的 PCI 地址、设备 ID、
 CUDA 版本和 kext 服务状态。
-最近一次同步保存在 `~/Library/Application Support/GeekAudio/CUDASlotInfo/status.plist`，
-其中 `Report=matched` 表示图形卡报告已读到写入的插槽值。
+每张卡的同步结果保存在
+`~/Library/Application Support/GeekAudio/CUDASlotInfo/status.plist` 的 `Cards` 中，
+其中 `Report=matched` 表示系统信息已读到该卡写入的插槽值。
 
 回退时，在 kext 仍加载的情况下执行上方的两个命令，停止 LaunchAgent 并恢复原插槽值。
 移除本次安装的 CUDASlotInfo 文件和对应的 `Kernel → Add` 条目。恢复被替换的备份，

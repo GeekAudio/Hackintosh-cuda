@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE 1
 #include "backend.h"
+#include "CUDASlotInfo/NvkDeviceInventory.h"
 #include "calibrated_clock.h"
 #include "kernel_trace_queue.h"
 #include "trace_correlation.h"
@@ -477,14 +478,68 @@ device_has_extension(const CudaVkContext *context,
 }
 
 static int
-select_physical_device(CudaVkContext *context, char *error, size_t capacity)
+find_compute_queue(const CudaVkContext *context, VkPhysicalDevice device,
+                   uint32_t *index, VkQueueFamilyProperties *selected,
+                   char *error, size_t capacity)
+{
+    uint32_t count = 0;
+    context->vk.GetPhysicalDeviceQueueFamilyProperties(device, &count, NULL);
+    if (!count)
+        return 0;
+
+    VkQueueFamilyProperties *families = calloc(count, sizeof(*families));
+    if (!families)
+        return set_error(error, capacity, "out of memory listing Vulkan queue families");
+    context->vk.GetPhysicalDeviceQueueFamilyProperties(device, &count, families);
+    uint32_t choice = UINT32_MAX;
+    for (uint32_t i = 0; i < count; i++) {
+        if (!(families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) || !families[i].queueCount)
+            continue;
+        choice = i;
+        if (!(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
+            break;
+    }
+    if (choice != UINT32_MAX && index && selected) {
+        *index = choice;
+        *selected = families[choice];
+    }
+    free(families);
+    return choice != UINT32_MAX;
+}
+
+static int
+has_cuda_compute(const CudaVkContext *context, VkPhysicalDevice device,
+                 char *error, size_t capacity)
+{
+    int has_nvx = device_has_extension(context, device, VK_NVX_BINARY_IMPORT_EXTENSION_NAME,
+                                       error, capacity);
+    if (has_nvx != 1)
+        return has_nvx;
+
+    VkPhysicalDeviceBufferDeviceAddressFeatures address = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES,
+    };
+    VkPhysicalDeviceFeatures2 features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &address,
+    };
+    context->vk.GetPhysicalDeviceFeatures2(device, &features);
+    if (!address.bufferDeviceAddress)
+        return 0;
+
+    return find_compute_queue(context, device, NULL, NULL, error, capacity);
+}
+
+static int
+scan_physical_devices(CudaVkContext *context, NvkCudaPciDeviceVisitor visit,
+                      void *opaque, char *error, size_t capacity)
 {
     uint32_t count = 0;
     VkResult result = context->vk.EnumeratePhysicalDevices(context->instance, &count, NULL);
     if (result != VK_SUCCESS)
         return vk_error(error, capacity, "vkEnumeratePhysicalDevices", result);
     if (count == 0)
-        return set_error(error, capacity, "NVK did not enumerate a physical GPU");
+        return visit ? 0 : set_error(error, capacity, "NVK did not enumerate a physical GPU");
 
     VkPhysicalDevice *devices = calloc(count, sizeof(*devices));
     if (!devices)
@@ -526,6 +581,33 @@ select_physical_device(CudaVkContext *context, char *error, size_t capacity)
         if (!is_nvk)
             continue;
 
+        if (visit) {
+            if (has_pci_bus_info < 0) {
+                free(devices);
+                return set_error(error, capacity, "%s", pci_extension_error);
+            }
+            if (has_pci_bus_info != 1 || pci_bus_info.pciDomain > UINT16_MAX ||
+                pci_bus_info.pciBus > UINT8_MAX || pci_bus_info.pciDevice > 31 ||
+                pci_bus_info.pciFunction > 7)
+                continue;
+            int usable = has_cuda_compute(context, devices[i], error, capacity);
+            if (usable < 0) {
+                free(devices);
+                return -1;
+            }
+            if (usable) {
+                NvkCudaPciDevice identity = {
+                    .domain = pci_bus_info.pciDomain,
+                    .bus = pci_bus_info.pciBus,
+                    .device = pci_bus_info.pciDevice,
+                    .function = pci_bus_info.pciFunction,
+                    .device_id = properties.properties.deviceID,
+                };
+                visit(&identity, opaque);
+            }
+            continue;
+        }
+
         context->physical_device = devices[i];
         context->properties = properties.properties;
         context->driver_properties = driver;
@@ -537,9 +619,18 @@ select_physical_device(CudaVkContext *context, char *error, size_t capacity)
     }
     free(devices);
 
-    if (context->physical_device == VK_NULL_HANDLE)
+    if (!visit && context->physical_device == VK_NULL_HANDLE)
         return set_error(error, capacity,
                          "the selected Vulkan ICD did not expose an NVIDIA device through Mesa NVK");
+
+    return 0;
+}
+
+static int
+select_physical_device(CudaVkContext *context, char *error, size_t capacity)
+{
+    if (scan_physical_devices(context, NULL, NULL, error, capacity) != 0)
+        return -1;
 
     char sm_extension_error[256] = {0};
     int has_sm_builtins = device_has_extension(
@@ -588,39 +679,23 @@ select_physical_device(CudaVkContext *context, char *error, size_t capacity)
         has_memory_budget == 1 &&
         context->vk.GetPhysicalDeviceMemoryProperties2 != NULL;
 
-    uint32_t family_count = 0;
-    context->vk.GetPhysicalDeviceQueueFamilyProperties(context->physical_device,
-                                                        &family_count, NULL);
-    VkQueueFamilyProperties *families = calloc(family_count ? family_count : 1, sizeof(*families));
-    if (!families)
-        return set_error(error, capacity, "out of memory listing Vulkan queue families");
-    context->vk.GetPhysicalDeviceQueueFamilyProperties(context->physical_device,
-                                                        &family_count, families);
-
-    uint32_t chosen = UINT32_MAX;
-    for (uint32_t i = 0; i < family_count; i++) {
-        if ((families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) == 0 || families[i].queueCount == 0)
-            continue;
-        chosen = i;
-        if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0)
-            break;
-    }
-    if (chosen == UINT32_MAX) {
-        free(families);
+    VkQueueFamilyProperties family;
+    int queue = find_compute_queue(context, context->physical_device,
+                                   &context->queue_family, &family, error, capacity);
+    if (queue < 0)
+        return -1;
+    if (queue == 0)
         return set_error(error, capacity, "NVK device has no compute queue");
-    }
 
-    context->queue_family = chosen;
-    context->timestamp_valid_bits = families[chosen].timestampValidBits;
+    context->timestamp_valid_bits = family.timestampValidBits;
     /* NVK's older macOS backend advertised sparse binding while ignoring binds.
      * This renderer marker identifies the implementation that binds RM pages. */
     context->sparse_vmm_supported =
-        (families[chosen].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) &&
+        (family.queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) &&
         context->features.features.sparseBinding &&
         context->features.features.sparseResidencyBuffer &&
         dlsym(context->icd_library, "nvmtl_nvk_sparse_bind_v1") != NULL;
 
-    free(families);
     context->vk.GetPhysicalDeviceMemoryProperties(context->physical_device,
                                                    &context->memory_properties);
     return 0;
@@ -1976,23 +2051,10 @@ renderer_debug_message(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
     return VK_FALSE;
 }
 
-int
-cuda_vk_context_create(CudaVkContext **out,
-                       const char *icd_library_path,
-                       char *error,
-                       size_t error_capacity)
+static int
+open_vulkan_instance(CudaVkContext *context, const char *icd_library_path,
+                     char *error, size_t error_capacity)
 {
-    if (out)
-        *out = NULL;
-    if (!out)
-        return set_error(error, error_capacity, "context output pointer is null");
-
-    /* The NullMoth NVK keeps DEVICE_LOCAL|HOST_VISIBLE memory in system RAM
-     * unless told otherwise, a default chosen for WindowServer. Every CUDA
-     * allocation here uses that type, so model weights were partly read over
-     * PCIe: Qwen3-8B decode 34.5 -> 42.5 tokens/s on an RTX 5060 with VRAM
-     * placement. Set for this process only, and never over a user's choice. */
-    setenv("NVK_LOCAL_MAP_SYSMEM", "0", 0);
     const char *override_path = getenv("CUDA_VK_ICD_LIBRARY");
     char packaged_path[PATH_MAX];
     const char *library_path = icd_library_path;
@@ -2001,29 +2063,10 @@ cuda_vk_context_create(CudaVkContext **out,
     if (!library_path || !library_path[0])
         library_path = default_icd_library(packaged_path);
 
-    CudaVkContext *context = calloc(1, sizeof(*context));
-    if (!context)
-        return set_error(error, error_capacity, "out of memory creating Vulkan context");
-    context->wait_mode = CUDA_VK_WAIT_BLOCKING;
-
-    const char *va_guard_spec = getenv("NVK_CUDA_VA_GUARD_RANGE");
-    if (va_guard_spec) {
-        uint64_t base = 0;
-        uint64_t size = 0;
-        if (nvkCudaVaGuardParseRange(va_guard_spec, &base, &size,
-                                     error, error_capacity) != 0 ||
-            nvkCudaVaGuardReserve(&context->va_guard, base, size,
-                                  error, error_capacity) != 0) {
-            cuda_vk_context_destroy(context);
-            return -1;
-        }
-    }
-
     context->icd_library = dlopen(library_path, RTLD_NOW | RTLD_LOCAL);
     if (!context->icd_library) {
         set_error(error, error_capacity, "could not load NVK ICD %s: %s",
                   library_path, dlerror());
-        cuda_vk_context_destroy(context);
         return -1;
     }
 
@@ -2037,7 +2080,6 @@ cuda_vk_context_create(CudaVkContext **out,
         set_error(error, error_capacity,
                   "NVK ICD %s lacks vkGetInstanceProcAddr and vk_icdGetInstanceProcAddr",
                   library_path);
-        cuda_vk_context_destroy(context);
         return -1;
     }
 
@@ -2046,7 +2088,6 @@ cuda_vk_context_create(CudaVkContext **out,
     if (!create_instance) {
         set_error(error, error_capacity,
                   "NVK ICD does not expose vkCreateInstance");
-        cuda_vk_context_destroy(context);
         return -1;
     }
 
@@ -2084,7 +2125,6 @@ cuda_vk_context_create(CudaVkContext **out,
     VkResult result = create_instance(&instance_info, NULL, &context->instance);
     if (result != VK_SUCCESS) {
         vk_error(error, error_capacity, "vkCreateInstance", result);
-        cuda_vk_context_destroy(context);
         return -1;
     }
 
@@ -2097,7 +2137,60 @@ cuda_vk_context_create(CudaVkContext **out,
                              &context->debug_messenger) != VK_SUCCESS)
             fprintf(stderr, "nvk-cuda: renderer debug messenger unavailable\n");
     }
-    if (load_instance_dispatch(context, error, error_capacity) != 0)
+    return load_instance_dispatch(context, error, error_capacity);
+}
+
+int
+nvkCudaEnumeratePciDevices_v1(NvkCudaPciDeviceVisitor visit, void *opaque)
+{
+    if (!visit)
+        return -1;
+    CudaVkContext *context = calloc(1, sizeof(*context));
+    if (!context)
+        return -1;
+    int result = open_vulkan_instance(context, NULL, NULL, 0);
+    if (result == 0)
+        result = scan_physical_devices(context, visit, opaque, NULL, 0);
+    cuda_vk_context_destroy(context);
+    return result;
+}
+
+int
+cuda_vk_context_create(CudaVkContext **out,
+                       const char *icd_library_path,
+                       char *error,
+                       size_t error_capacity)
+{
+    if (out)
+        *out = NULL;
+    if (!out)
+        return set_error(error, error_capacity, "context output pointer is null");
+
+    /* The NullMoth NVK keeps DEVICE_LOCAL|HOST_VISIBLE memory in system RAM
+     * unless told otherwise, a default chosen for WindowServer. Every CUDA
+     * allocation here uses that type, so model weights were partly read over
+     * PCIe: Qwen3-8B decode 34.5 -> 42.5 tokens/s on an RTX 5060 with VRAM
+     * placement. Set for this process only, and never over a user's choice. */
+    setenv("NVK_LOCAL_MAP_SYSMEM", "0", 0);
+    CudaVkContext *context = calloc(1, sizeof(*context));
+    if (!context)
+        return set_error(error, error_capacity, "out of memory creating Vulkan context");
+    context->wait_mode = CUDA_VK_WAIT_BLOCKING;
+
+    const char *va_guard_spec = getenv("NVK_CUDA_VA_GUARD_RANGE");
+    if (va_guard_spec) {
+        uint64_t base = 0;
+        uint64_t size = 0;
+        if (nvkCudaVaGuardParseRange(va_guard_spec, &base, &size,
+                                     error, error_capacity) != 0 ||
+            nvkCudaVaGuardReserve(&context->va_guard, base, size,
+                                  error, error_capacity) != 0) {
+            cuda_vk_context_destroy(context);
+            return -1;
+        }
+    }
+
+    if (open_vulkan_instance(context, icd_library_path, error, error_capacity) != 0)
         goto fail;
     if (select_physical_device(context, error, error_capacity) != 0)
         goto fail;
@@ -2150,7 +2243,7 @@ cuda_vk_context_create(CudaVkContext **out,
         .enabledExtensionCount = extension_count,
         .ppEnabledExtensionNames = extensions,
     };
-    result = context->vk.CreateDevice(context->physical_device, &device_info, NULL, &context->device);
+    VkResult result = context->vk.CreateDevice(context->physical_device, &device_info, NULL, &context->device);
     if (result != VK_SUCCESS) {
         vk_error(error, error_capacity, "vkCreateDevice", result);
         goto fail;

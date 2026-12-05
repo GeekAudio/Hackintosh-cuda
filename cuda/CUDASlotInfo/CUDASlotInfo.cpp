@@ -2,6 +2,7 @@
 #include <IOKit/IOUserClient.h>
 #include <kern/task.h>
 #include <IOKit/IOLocks.h>
+#include <IOKit/IOLib.h>
 #include <libkern/libkern.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
@@ -92,14 +93,21 @@ public:
 private:
     IOService *findTargetGPU(UInt64 registryID);
     IOReturn updateSlot(UInt64 registryID, UInt32 version);
-    IOReturn restoreSlotName();
-    void clearSavedState();
+    struct SlotState {
+        IOService *device;
+        UInt64 registryID;
+        OSObject *original;
+        OSString *published;
+        SlotState *next;
+    };
+
+    IOReturn restoreSlotName(const SlotState &slot);
+    void removeSlot(SlotState **link);
+    IOReturn publishSlot(SlotState &slot, UInt32 version);
 
     IOLock *mLock;
     bool mRunning;
-    IOService *mDevice;
-    OSObject *mOriginalSlotName;
-    OSString *mPublishedSlotName;
+    SlotState *mSlots;
 };
 
 OSDefineMetaClassAndStructors(CUDASlotInfo, IOService)
@@ -110,9 +118,8 @@ bool CUDASlotInfo::init(OSDictionary *dictionary) {
     }
 
     mLock = IOLockAlloc();
-    mDevice = nullptr;
-    mOriginalSlotName = nullptr;
-    mPublishedSlotName = nullptr;
+    mRunning = false;
+    mSlots = nullptr;
     return mLock != nullptr;
 }
 
@@ -130,7 +137,10 @@ void CUDASlotInfo::stop(IOService *provider) {
     if (mLock) {
         IOLockLock(mLock);
         mRunning = false;
-        restoreSlotName();
+        while (mSlots) {
+            restoreSlotName(*mSlots);
+            removeSlot(&mSlots);
+        }
         IOLockUnlock(mLock);
     }
 
@@ -138,7 +148,9 @@ void CUDASlotInfo::stop(IOService *provider) {
 }
 
 void CUDASlotInfo::free() {
-    clearSavedState();
+    while (mSlots) {
+        removeSlot(&mSlots);
+    }
     if (mLock) {
         IOLockFree(mLock);
         mLock = nullptr;
@@ -174,25 +186,21 @@ IOService *CUDASlotInfo::findTargetGPU(UInt64 registryID) {
     return result;
 }
 
-IOReturn CUDASlotInfo::restoreSlotName() {
-    if (!mDevice) {
-        return kIOReturnSuccess;
-    }
-    if (mDevice->getProperty(kSlotName) != mPublishedSlotName) {
-        clearSavedState();
+IOReturn CUDASlotInfo::restoreSlotName(const SlotState &slot) {
+    if (slot.device->getProperty(kSlotName) != slot.published) {
         return kIOReturnExclusiveAccess;
     }
-    if (!mDevice->setProperty(kSlotName, mOriginalSlotName)) {
-        return kIOReturnNoMemory;
-    }
-    clearSavedState();
-    return kIOReturnSuccess;
+    return slot.device->setProperty(kSlotName, slot.original) ?
+        kIOReturnSuccess : kIOReturnNoMemory;
 }
 
-void CUDASlotInfo::clearSavedState() {
-    OSSafeReleaseNULL(mPublishedSlotName);
-    OSSafeReleaseNULL(mOriginalSlotName);
-    OSSafeReleaseNULL(mDevice);
+void CUDASlotInfo::removeSlot(SlotState **link) {
+    SlotState *slot = *link;
+    *link = slot->next;
+    OSSafeReleaseNULL(slot->published);
+    OSSafeReleaseNULL(slot->original);
+    slot->device->release();
+    IOFree(slot, sizeof(*slot));
 }
 
 IOReturn CUDASlotInfo::setProperties(OSObject *properties) {
@@ -222,31 +230,54 @@ IOReturn CUDASlotInfo::setProperties(OSObject *properties) {
     IOReturn status = kIOReturnNotReady;
     if (mRunning && !isInactive()) {
         status = updateSlot(registryID, static_cast<UInt32>(rawVersion));
-        if (!mPublishedSlotName) {
-            clearSavedState();
-        }
     }
     IOLockUnlock(mLock);
     return status;
 }
 
 IOReturn CUDASlotInfo::updateSlot(UInt64 registryID, UInt32 version) {
-    if (mDevice && mDevice->getRegistryEntryID() != registryID) {
-        return kIOReturnBadArgument;
-    }
-    if (version == 0) {
-        return restoreSlotName();
-    }
-    if (!mDevice) {
-        mDevice = findTargetGPU(registryID);
-        if (!mDevice) {
-            return kIOReturnNotFound;
-        }
-        mOriginalSlotName = mDevice->copyProperty(kSlotName);
+    SlotState **link = &mSlots;
+    while (*link && (*link)->registryID != registryID) {
+        link = &(*link)->next;
     }
 
+    if (version == 0) {
+        if (!*link) {
+            return kIOReturnSuccess;
+        }
+        IOReturn status = restoreSlotName(**link);
+        if (status != kIOReturnNoMemory) {
+            removeSlot(link);
+        }
+        return status;
+    }
+
+    if (!*link) {
+        IOService *device = findTargetGPU(registryID);
+        if (!device) {
+            return kIOReturnNotFound;
+        }
+        SlotState *slot = static_cast<SlotState *>(IOMallocZero(sizeof(SlotState)));
+        if (!slot) {
+            device->release();
+            return kIOReturnNoMemory;
+        }
+        slot->device = device;
+        slot->registryID = registryID;
+        slot->original = device->copyProperty(kSlotName);
+        *link = slot;
+    }
+
+    IOReturn status = publishSlot(**link, version);
+    if (!(*link)->published) {
+        removeSlot(link);
+    }
+    return status;
+}
+
+IOReturn CUDASlotInfo::publishSlot(SlotState &slot, UInt32 version) {
     char originalText[128];
-    if (!CopySlotText(mOriginalSlotName, originalText, sizeof(originalText))) {
+    if (!CopySlotText(slot.original, originalText, sizeof(originalText))) {
         return kIOReturnUnsupported;
     }
     char combinedText[256];
@@ -257,11 +288,11 @@ IOReturn CUDASlotInfo::updateSlot(UInt64 registryID, UInt32 version) {
         return kIOReturnBadArgument;
     }
 
-    OSObject *expected = mPublishedSlotName ? mPublishedSlotName : mOriginalSlotName;
-    if (mDevice->getProperty(kSlotName) != expected) {
+    OSObject *expected = slot.published ? slot.published : slot.original;
+    if (slot.device->getProperty(kSlotName) != expected) {
         return kIOReturnExclusiveAccess;
     }
-    if (mPublishedSlotName && mPublishedSlotName->isEqualTo(combinedText)) {
+    if (slot.published && slot.published->isEqualTo(combinedText)) {
         return kIOReturnSuccess;
     }
 
@@ -269,11 +300,11 @@ IOReturn CUDASlotInfo::updateSlot(UInt64 registryID, UInt32 version) {
     if (!published) {
         return kIOReturnNoMemory;
     }
-    if (!mDevice->setProperty(kSlotName, published)) {
+    if (!slot.device->setProperty(kSlotName, published)) {
         published->release();
         return kIOReturnNoMemory;
     }
-    OSSafeReleaseNULL(mPublishedSlotName);
-    mPublishedSlotName = published;
+    OSSafeReleaseNULL(slot.published);
+    slot.published = published;
     return kIOReturnSuccess;
 }
