@@ -46,6 +46,7 @@ still need validation. The
 operator test and how to deploy a model trained on a supported CUDA system.
 
 - [GPU porting guide](cuda/GPU-PORTING.md) and [hardware evidence collection](cuda/GPU-EVIDENCE.md)
+- [CUDASlotInfo for System Information on RTX 3080](cuda/CUDASlotInfo/README.md)
 - [Report a GPU port, inference failure, or performance result](https://github.com/GeekAudio/Hackintosh-cuda/issues/new/choose)
 - [SDK source and build guide](cuda/README.md), [API test coverage](cuda/COMPATIBILITY.md), [license](LICENSE), and [third-party notices](NOTICE)
 
@@ -83,5 +84,6 @@ RTX 3080 上验证部分 PyTorch 和 cuDNN 算子，整模型端到端训练及�
 在受支持的 CUDA 环境训练后如何部署模型。
 
 - [显卡移植指南](cuda/GPU-PORTING.md)与[适配资料提取](cuda/GPU-EVIDENCE.md)
+- [RTX 3080 系统信息 CUDA 版本显示](cuda/CUDASlotInfo/README.md#简体中文)
 - [提交显卡适配、推理故障或性能结果](https://github.com/GeekAudio/Hackintosh-cuda/issues/new/choose)
 - [SDK 源码与构建指南](cuda/README.zh-CN.md)、[API 测试覆盖](cuda/COMPATIBILITY.zh-CN.md)、[项目许可](LICENSE)和[第三方声明](NOTICE)
