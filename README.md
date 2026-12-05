@@ -44,13 +44,20 @@ version in **System Information → Graphics/Displays**. It adds the version to
 the GPU's slot value. A matching NVIDIA Metal plugin places the line below
 **Metal Support**.
 
-[Download CUDASlotInfo 1.0.0](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.6/CUDASlotInfo-1.0.0.zip)
+[Download CUDASlotInfo 1.1.0](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.6/CUDASlotInfo-1.1.0.zip)
 
-**Supported setup.** One GeForce RTX 3080 10 GB (`10de:2206`, PCI segment 0) on
-Intel x86-64 macOS with OpenCore and a working NVIDIA macOS driver. The
-OpenCore entry covers Darwin 25.5.0–25.99.99. Tested on macOS 26.7.4 with
-OpenCore 1.0.8. The sync helper requires the NVK CUDA SDK installed at
-`~/Library/Application Support/GeekAudio/NVK-CUDA-SDK/`.
+**Supported setup.** Intel x86-64 macOS with OpenCore, a working NVIDIA macOS
+driver, and the NVK CUDA SDK installed at
+`~/Library/Application Support/GeekAudio/NVK-CUDA-SDK/`. The sync helper
+matches the CUDA device to an NVIDIA display controller by PCI address,
+regardless of GPU model. It displays the version for one unambiguous match on
+PCI segment 0. The OpenCore entry covers Darwin 25.5.0–25.99.99.
+The current NVK CUDA SDK enumerates a single CUDA device, so a dual-GPU
+system shows the version on the GPU matched to that device's PCI address.
+Version 1.1.0 was verified on an RTX 3080 with macOS 26.7.4 and OpenCore 1.0.8.
+
+When upgrading, replace both the kext and the login helper with the files
+from this ZIP.
 
 1. Verify the ZIP against the SHA-256 on the [release page](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.6) and extract it.
 2. Back up OpenCore's `config.plist` and any existing CUDASlotInfo files. Copy
@@ -62,7 +69,7 @@ OpenCore 1.0.8. The sync helper requires the NVK CUDA SDK installed at
    directory, run `bash User/make-agent.command` as the login user and copy the
    generated `User/org.geekaudio.CUDASlotInfo.plist` to `~/Library/LaunchAgents/`.
 4. Reboot, log in, and refresh **System Information → Graphics/Displays**.
-   See the [verification and rollback guide](https://github.com/GeekAudio/Hackintosh-cuda/blob/e91f6e9077afcfd882458af713f108fe440b6cd8/cuda/CUDASlotInfo/README.md#verify-and-roll-back).
+   See the [verification and rollback guide](cuda/CUDASlotInfo/README.md#verify-and-roll-back).
 
 ## Training and fine-tuning
 
@@ -111,13 +118,18 @@ GGUF 模型。[安装指南](cuda/inference/README.md)提供完整命令、显�
 显示当前 NVK CUDA 兼容接口版本。配套的 NVIDIA Metal 插件可将 CUDA 版本一行
 排在「**Metal 支持**」下方。
 
-[下载 CUDASlotInfo 1.0.0](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.6/CUDASlotInfo-1.0.0.zip)
+[下载 CUDASlotInfo 1.1.0](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.6/CUDASlotInfo-1.1.0.zip)
 
-**支持范围。** Intel x86-64 macOS、OpenCore、正常工作的 NVIDIA macOS 驱动及
-PCI 域 0 上的单张 GeForce RTX 3080 10 GB（`10de:2206`）。OpenCore 条目适用于
-Darwin 25.5.0–25.99.99，已在 macOS 26.7.4 和 OpenCore 1.0.8 上验证。
-同步程序需要将 NVK CUDA SDK 安装到
-`~/Library/Application Support/GeekAudio/NVK-CUDA-SDK/`。
+**支持范围。** 需要 Intel x86-64 macOS、OpenCore、正常工作的 NVIDIA macOS 驱动，
+以及安装在 `~/Library/Application Support/GeekAudio/NVK-CUDA-SDK/` 的
+NVK CUDA SDK。同步程序按 PCI 地址匹配 CUDA 能识别的 NVIDIA 显卡，型号不限。
+它为 PCI 域 0 内唯一匹配的显卡显示版本。OpenCore 条目适用于
+Darwin 25.5.0–25.99.99。
+当前 NVK CUDA SDK 只枚举一个 CUDA 设备，双显卡机器会在 PCI 地址匹配到
+该设备的显卡上显示版本。1.1.0 已在 RTX 3080、macOS 26.7.4 和 OpenCore 1.0.8
+的组合上实机验证。
+
+升级时请同时用 ZIP 中的文件替换 kext 和登录同步程序。
 
 1. 按[发布页](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.6)上的 SHA-256 校验 ZIP 后解压。
 2. 备份 OpenCore 的 `config.plist` 和已有的 CUDASlotInfo 文件。将
@@ -129,7 +141,7 @@ Darwin 25.5.0–25.99.99，已在 macOS 26.7.4 和 OpenCore 1.0.8 上验证。
    运行 `bash User/make-agent.command`，再将生成的
    `User/org.geekaudio.CUDASlotInfo.plist` 复制到 `~/Library/LaunchAgents/`。
 4. 重启并登录，刷新「**系统信息 → 图形卡/显示器**」。详见
-   [验证与回退](https://github.com/GeekAudio/Hackintosh-cuda/blob/e91f6e9077afcfd882458af713f108fe440b6cd8/cuda/CUDASlotInfo/README.md#验证与回退)。
+   [验证与回退](cuda/CUDASlotInfo/README.md#验证与回退)。
 
 ### 训练与微调
 
