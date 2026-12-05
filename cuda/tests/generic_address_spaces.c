@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 enum { lane_count = 128 };
 
@@ -45,8 +46,17 @@ static int check_kernel(CUmodule module, CUstream stream, CUdeviceptr allocation
 
 int main(int argc, char **argv)
 {
-    if (argc != 2) {
-        fprintf(stderr, "usage: %s generic_address_spaces.cubin\n", argv[0]);
+    const char *mode = "both";
+    if (argc == 3) {
+        if (strcmp(argv[2], "local") != 0 && strcmp(argv[2], "shared") != 0 &&
+            strcmp(argv[2], "both") != 0) {
+            fprintf(stderr, "unknown mode '%s': expected local, shared or both\n", argv[2]);
+            return 2;
+        }
+        mode = argv[2];
+    } else if (argc != 2) {
+        fprintf(stderr, "usage: %s generic_address_spaces.cubin [local|shared|both]\n",
+                argv[0]);
         return 2;
     }
     CUdevice device = 0;
@@ -61,8 +71,11 @@ int main(int argc, char **argv)
     CUDA_CHECK(cuModuleLoad(&module, argv[1]));
     CUDA_CHECK(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING));
     CUDA_CHECK(cuMemAlloc(&allocation, sizeof(uint32_t) * (lane_count + 2)));
-    int failed = check_kernel(module, stream, allocation, "generic_local", 0) ||
-                 check_kernel(module, stream, allocation, "generic_shared", 1);
+    int failed = 0;
+    if (strcmp(mode, "shared") != 0)
+        failed = check_kernel(module, stream, allocation, "generic_local", 0);
+    if (!failed && strcmp(mode, "local") != 0)
+        failed = check_kernel(module, stream, allocation, "generic_shared", 1);
     CUDA_CHECK(cuMemFree(allocation));
     CUDA_CHECK(cuStreamDestroy(stream));
     CUDA_CHECK(cuModuleUnload(module));
@@ -70,6 +83,11 @@ int main(int argc, char **argv)
     CUDA_CHECK(cuDevicePrimaryCtxRelease(device));
     if (failed)
         return 1;
-    puts("PASS generic shared and local addresses, 256 guarded GPU values");
+    if (strcmp(mode, "local") == 0)
+        printf("PASS generic local addresses, %u guarded GPU values\n", (unsigned)lane_count);
+    else if (strcmp(mode, "shared") == 0)
+        printf("PASS generic shared addresses, %u guarded GPU values\n", (unsigned)lane_count);
+    else
+        puts("PASS generic shared and local addresses, 256 guarded GPU values");
     return 0;
 }
