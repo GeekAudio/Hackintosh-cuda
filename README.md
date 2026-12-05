@@ -19,7 +19,7 @@ inference, GPU compatibility, and performance.
 | --- | --- | --- | --- |
 | GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | Supported in the release. On x86-64 macOS 26.7.4, llama.cpp b12921 ran Qwen3-8B Q4_K_M with all 37 layers on the GPU. [NullMoth v3.2 NVK comparison](cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-renderer) |
 | GeForce RTX 4060 Ti 8 GB | `10de:2803` | `sm_89` | Supported with bundled NVK. Community testing passed 97 diagnostics and Qwen3-8B Q4_K_M at `-ub 1/2/8/64`. All 37 layers ran on the GPU. [Hardware results](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) · [Address-space validation](https://github.com/GeekAudio/Hackintosh-cuda/issues/3#issuecomment-7430003506) |
-| GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | Preview profile using the installed NVK renderer. The community reported native vector, matrix and model inference passes on RTX 5080. See the [compatibility details](cuda/INFERENCE-COMPATIBILITY.md). |
+| GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | Preview with the NullMoth v3.2 renderer bundled in v0.2.4. The community reported vector, matrix and model inference passes on earlier builds. [Compatibility details](cuda/INFERENCE-COMPATIBILITY.md) |
 | GeForce RTX 5060 8 GB | `10de:2d05`, `10de:2f06` | `sm_120` | Blackwell preview. Native vector tests passed on `2f06`. NullMoth reported Qwen3-8B inference on `2d05` with a patched build. [Evidence](cuda/GPU-EVIDENCE.md#rtx-5060-blackwell-kernel-results) |
 
 The verified application is llama.cpp. Other GGUF models, quantizations, and
@@ -61,7 +61,7 @@ GGUF 模型推理、显卡兼容和推理性能。
 | --- | --- | --- | --- |
 | GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | 正式支持。x86-64 macOS 26.7.4 上，llama.cpp b12921 运行 Qwen3-8B Q4_K_M，37 层全部卸载到 GPU。[NullMoth v3.2 原版 NVK 对照](cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-原版渲染库) |
 | GeForce RTX 4060 Ti 8 GB | `10de:2803` | `sm_89` | 使用随包 NVK。社区真机通过 97 项检查，Qwen3-8B Q4_K_M 在 `-ub 1/2/8/64` 下均完成推理，37 层全部卸载到 GPU。[真机结果](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) · [地址空间实测](https://github.com/GeekAudio/Hackintosh-cuda/issues/3#issuecomment-7430003506) |
-| GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | 预览支持，使用已安装驱动的 NVK 渲染器。社区报告通过原生向量、矩阵和模型推理测试。见[兼容详情](cuda/INFERENCE-COMPATIBILITY.md#简体中文)。 |
+| GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | 预览支持。v0.2.4 随包提供 NullMoth v3.2 原版 NVK。社区报告早期构建通过向量、矩阵和模型推理测试。[兼容详情](cuda/INFERENCE-COMPATIBILITY.md#简体中文) |
 | GeForce RTX 5060 8 GB | `10de:2d05`、`10de:2f06` | `sm_120` | Blackwell 预览支持。`2f06` 已通过原生向量测试。NullMoth 报告补丁构建在 `2d05` 上完成 Qwen3-8B 推理。[测试记录](cuda/GPU-EVIDENCE.md#rtx-5060-blackwell-内核实测) |
 
 已验证的应用为 llama.cpp。其他 GGUF 模型、量化格式和上下文长度需按配置验证，

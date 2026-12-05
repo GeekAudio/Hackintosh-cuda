@@ -11,8 +11,8 @@ OS, and driver combination.
 | --- | --- | --- | --- | --- |
 | GeForce RTX 3080 10 GB (GA102) | `10de:2206` | `sm_86` | Released | Intel x86-64 macOS 26.7.4 (`25G424`), NVK renderer revision `2b6055263594`, llama.cpp b12921, Qwen3-8B Q4_K_M, 37/37 layers on CUDA0. English and Chinese prompts match the CUDA-Graph-disabled runs. |
 | GeForce RTX 4060 Ti 8 GB (AD106) | `10de:2803` | `sm_89` | Released with bundled NVK | The v3 community run passed both module imports and 97 diagnostics. Qwen3-8B Q4_K_M generated with all 37 layers on CUDA0 at `-ub 1/2/8/64` and `-b 64`. [Hardware report](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) |
-| GeForce RTX 5080 16 GB (GB203) | `10de:2c02` | `sm_120` | Preview | A community report on macOS 26.7.1 (`25G241`) covers native `vector_add`, `gemm_ex`, and `cublaslt_matmul`. A subsequent community model inference pass was reported. The integrated ZIP uses the installed NVK renderer and awaits a package-specific model run on RTX 5080. |
-| GeForce RTX 5060 8 GB (GB206) | `10de:2f06` | `sm_120` | Vector execution verified by the community | On macOS 26.7.3 (`25G342`), native `vector_add` passed with system NVK 3.0.5 and bundled NVK `f1bf426d`. Both imported 94/95 community cubins. The launcher uses the installed NVK and selects the Blackwell backend. Full-model execution with that package is pending. [Kernel evidence](GPU-EVIDENCE.md#rtx-5060-blackwell-kernel-results) |
+| GeForce RTX 5080 16 GB (GB203) | `10de:2c02` | `sm_120` | Preview | Community reports cover vector, GEMM and model inference on earlier builds. v0.2.4 bundles the original NullMoth v3.2 NVK. Full-package hardware validation is pending. |
+| GeForce RTX 5060 8 GB | `10de:2d05`, `10de:2f06` | `sm_120` | Preview | The community passed native vector tests on `2f06`. NullMoth reported Qwen3-8B inference on `2d05` with his patched build. Both IDs select the same Blackwell backend and original v3.2 NVK in v0.2.4. Full-package hardware validation is pending. [Kernel evidence](GPU-EVIDENCE.md#rtx-5060-blackwell-kernel-results) |
 
 On the RTX 4060 Ti 8 GB, the Ada window initialization passed
 `generic_local` and `generic_shared` independently (128 values each) and
@@ -71,8 +71,8 @@ GPU 数值执行和整模型推理。表中每项结论只适用于记录的硬�
 | --- | --- | --- |
 | RTX 3080 10 GB（`10de:2206`） | `sm_86` | 已发布。Intel macOS 26.7.4（`25G424`）、NVK 修订 `2b6055263594`，llama.cpp b12921 运行 Qwen3-8B Q4_K_M，37 层全部卸载到 CUDA0。已测中英文提示在 CUDA Graph 开关两种配置下输出一致。 |
 | RTX 4060 Ti 8 GB（`10de:2803`） | `sm_89` | 已发布，使用随包 NVK。v3 真机通过两项模块导入、97 项诊断。Qwen3-8B Q4_K_M 在 `-b 64` 和 `-ub 1/2/8/64` 下均完成生成，37 层全部卸载到 CUDA0。[真机报告](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) |
-| RTX 5080 16 GB（`10de:2c02`） | `sm_120` | 预览。社区在 macOS 26.7.1（`25G241`）上报告通过原生 `vector_add`、`gemm_ex` 和 `cublaslt_matmul`，随后反馈模型推理通过。整合 ZIP 使用系统 NVK，仍需用该 ZIP 在 RTX 5080 上复测模型推理。 |
-| RTX 5060 8 GB（`10de:2f06`） | `sm_120` | 社区在 macOS 26.7.3（`25G342`）用系统 NVK 3.0.5 和包内 NVK `f1bf426d` 均通过原生 `vector_add`，各导入 94/95 个社区镜像。启动器使用系统 NVK 并选择 Blackwell 后端，候选包整模型推理待真机验证。[内核实测](GPU-EVIDENCE.md#rtx-5060-blackwell-内核实测) |
+| RTX 5080 16 GB（`10de:2c02`） | `sm_120` | 预览。早期构建已有社区向量、GEMM 和模型推理记录。v0.2.4 随包提供 NullMoth v3.2 原版 NVK，整包待真机验证。 |
+| RTX 5060 8 GB（`10de:2d05`、`10de:2f06`） | `sm_120` | 预览。`2f06` 已通过社区原生向量测试，NullMoth 报告其补丁构建在 `2d05` 上完成 Qwen3-8B 推理。两种 ID 在 v0.2.4 中选择同一 Blackwell 后端和 v3.2 原版 NVK，整包待真机验证。[内核实测](GPU-EVIDENCE.md#rtx-5060-blackwell-内核实测) |
 
 RTX 4060 Ti 8 GB 的 Ada 地址窗口修复已通过独立的 `generic_local` 和
 `generic_shared`（各 128 个结果）与组合测试（256 个结果），输出边界均通过。

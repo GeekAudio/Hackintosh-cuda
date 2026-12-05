@@ -4,11 +4,11 @@
 
 This package runs local GGUF models through the llama.cpp CUDA backend and
 NVK on Intel x86-64 macOS. The installer and launcher select a backend and
-kernel set for the detected GPU. The RTX 3080 10 GB and
-RTX 4060 Ti 8 GB use bundled NVK. The Blackwell `sm_120` profile uses the NVK renderer provided by the installed
-driver. See the [NVIDIA macOS driver](https://github.com/GeekAudio/nvidia-macos-driver)
-and the [GPU and workload compatibility list](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md)
-for hardware and validation details.
+kernel set for the detected GPU. v0.2.4 uses packaged NVK for RTX 3080 and
+RTX 4060 Ti. RTX 5080 and both RTX 5060 IDs (`10de:2d05` and `10de:2f06`)
+share the Blackwell `sm_120` profile with the original NullMoth v3.2 NVK.
+[NullMoth driver](https://github.com/nullmoth/nvidia-macos-driver) ·
+[GPU and workload compatibility](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md)
 
 Use this release for inference. Model training, fine-tuning and training
 frameworks are outside its support scope. Bring your own GGUF model.
@@ -66,10 +66,11 @@ See the RTX 3080 comparison using the official NullMoth v3.2 renderer.
 ## 简体中文
 
 本包在 Intel x86-64 macOS 上通过 llama.cpp CUDA 后端和 NVK 运行本地 GGUF
-模型。安装器和启动器会根据检测到的 GPU 选择后端与内核。RTX 3080 10 GB 和 RTX 4060 Ti 8 GB 使用包内
-NVK，Blackwell `sm_120` 配置使用当前显卡驱动提供的系统 NVK。板卡与验收详情见
-[NVIDIA macOS 驱动](https://github.com/GeekAudio/nvidia-macos-driver)和
-[显卡与工作负载兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md#简体中文)。
+模型。安装器和启动器会按 GPU 选择后端与内核。v0.2.4 中，RTX 3080 和
+RTX 4060 Ti 使用随包 NVK。RTX 5080 与两种 RTX 5060（`10de:2d05` 和
+`10de:2f06`）共用 Blackwell `sm_120` 配置，使用 NullMoth v3.2 原版 NVK。
+[NullMoth 驱动](https://github.com/nullmoth/nvidia-macos-driver) ·
+[显卡与工作负载兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md#简体中文)
 请自行准备 GGUF 模型。模型训练、微调和训练框架不在支持范围内。
 
 ### 安装与运行
