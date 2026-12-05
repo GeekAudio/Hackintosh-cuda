@@ -5,7 +5,7 @@
 <h1 align="center">Hackintosh-cuda</h1>
 
 <p align="center">
-  <a href="#install-and-run">Install</a> · <a href="#gpu-support">GPU support</a> · <a href="#training-and-fine-tuning">Training</a> · <a href="#简体中文">简体中文</a>
+  <a href="#install-and-run">Install</a> · <a href="#gpu-support">GPU support</a> · <a href="#cuda-version-in-system-information">CUDA version display</a> · <a href="#training-and-fine-tuning">Training</a> · <a href="#简体中文">简体中文</a>
 </p>
 
 Hackintosh-cuda runs local large language models on NVIDIA GPUs under Intel
@@ -36,6 +36,33 @@ selects the CUDA profile for the detected GPU. Bring your own GGUF model. The
 device check and rollback. The package also provides a shared DSpark and
 n-gram launcher for the packaged GPU profiles, plus a checksummed model downloader.
 [Fast inference and model downloads](cuda/inference/README.md#fast-inference-and-model-downloads)
+
+## CUDA version in System Information
+
+The optional CUDASlotInfo kext shows the installed NVK CUDA compatibility
+version in **System Information → Graphics/Displays**. It adds the version to
+the GPU's slot value. A matching NVIDIA Metal plugin places the line below
+**Metal Support**.
+
+[Download CUDASlotInfo 1.0.0](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.6/CUDASlotInfo-1.0.0.zip)
+
+**Supported setup.** One GeForce RTX 3080 10 GB (`10de:2206`, PCI segment 0) on
+Intel x86-64 macOS with OpenCore and a working NVIDIA macOS driver. The
+OpenCore entry covers Darwin 25.5.0–25.99.99. Tested on macOS 26.7.4 with
+OpenCore 1.0.8. The sync helper requires the NVK CUDA SDK installed at
+`~/Library/Application Support/GeekAudio/NVK-CUDA-SDK/`.
+
+1. Verify the ZIP against the SHA-256 on the [release page](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.6) and extract it.
+2. Back up OpenCore's `config.plist` and any existing CUDASlotInfo files. Copy
+   `OpenCore/CUDASlotInfo.kext` to `EFI/OC/Kexts/` and merge the entry from
+   `OpenCore/Kernel-Add.plist` into `Kernel → Add`. Validate the full
+   configuration with the matching OpenCore `ocvalidate`.
+3. Copy `User/cuda-slot-sync` to
+   `~/Library/Application Support/GeekAudio/CUDASlotInfo/`. From the extracted
+   directory, run `bash User/make-agent.command` as the login user and copy the
+   generated `User/org.geekaudio.CUDASlotInfo.plist` to `~/Library/LaunchAgents/`.
+4. Reboot, log in, and refresh **System Information → Graphics/Displays**.
+   See the [verification and rollback guide](https://github.com/GeekAudio/Hackintosh-cuda/blob/e91f6e9077afcfd882458af713f108fe440b6cd8/cuda/CUDASlotInfo/README.md#verify-and-roll-back).
 
 ## Training and fine-tuning
 
@@ -77,6 +104,32 @@ Ollama 需要单独验证 CUDA 后端。详见[兼容性说明](cuda/INFERENCE-C
 GGUF 模型。[安装指南](cuda/inference/README.md)提供完整命令、显卡检查和回滚方法。
 各配置使用同一套 DSpark 和 n-gram 快速推理入口，随包提供带校验的模型下载工具。
 [快速推理与模型下载](cuda/inference/README.md#快速推理与模型下载)
+
+### 在系统信息中显示 CUDA 版本
+
+可选的 CUDASlotInfo kext 会在「**系统信息 → 图形卡/显示器**」的显卡插槽值中
+显示当前 NVK CUDA 兼容接口版本。配套的 NVIDIA Metal 插件可将 CUDA 版本一行
+排在「**Metal 支持**」下方。
+
+[下载 CUDASlotInfo 1.0.0](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.6/CUDASlotInfo-1.0.0.zip)
+
+**支持范围。** Intel x86-64 macOS、OpenCore、正常工作的 NVIDIA macOS 驱动及
+PCI 域 0 上的单张 GeForce RTX 3080 10 GB（`10de:2206`）。OpenCore 条目适用于
+Darwin 25.5.0–25.99.99，已在 macOS 26.7.4 和 OpenCore 1.0.8 上验证。
+同步程序需要将 NVK CUDA SDK 安装到
+`~/Library/Application Support/GeekAudio/NVK-CUDA-SDK/`。
+
+1. 按[发布页](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.6)上的 SHA-256 校验 ZIP 后解压。
+2. 备份 OpenCore 的 `config.plist` 和已有的 CUDASlotInfo 文件。将
+   `OpenCore/CUDASlotInfo.kext` 复制到 `EFI/OC/Kexts/`，把
+   `OpenCore/Kernel-Add.plist` 中的条目合并到 `Kernel → Add`，用同版本的
+   OpenCore `ocvalidate` 校验完整配置。
+3. 将 `User/cuda-slot-sync` 复制到
+   `~/Library/Application Support/GeekAudio/CUDASlotInfo/`。用登录账户在解压目录
+   运行 `bash User/make-agent.command`，再将生成的
+   `User/org.geekaudio.CUDASlotInfo.plist` 复制到 `~/Library/LaunchAgents/`。
+4. 重启并登录，刷新「**系统信息 → 图形卡/显示器**」。详见
+   [验证与回退](https://github.com/GeekAudio/Hackintosh-cuda/blob/e91f6e9077afcfd882458af713f108fe440b6cd8/cuda/CUDASlotInfo/README.md#验证与回退)。
 
 ### 训练与微调
 
