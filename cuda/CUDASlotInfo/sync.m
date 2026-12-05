@@ -110,7 +110,8 @@ static BOOL readLegacyLocations(void *lib, NSMutableDictionary<NSString *, NSNum
     return YES;
 }
 
-static int readVersion(NSString *library, NSMutableDictionary<NSString *, NSNumber *> *locations) {
+static int readVersion(NSString *library, NSString *companion, NSString *renderer,
+                       NSMutableDictionary<NSString *, NSNumber *> *locations) {
     void *lib = dlopen(library.fileSystemRepresentation, RTLD_LOCAL | RTLD_NOW);
     if (!lib) return 0;
     int (*getVersion)(int *) = dlsym(lib, "cuDriverGetVersion");
@@ -118,9 +119,34 @@ static int readVersion(NSString *library, NSMutableDictionary<NSString *, NSNumb
     if (!getVersion || getVersion(&version) || version < 1000 || version >= 100000 || version % 10)
         return 0;
     NvkCudaEnumeratePciDevices enumerate = dlsym(lib, "nvkCudaEnumeratePciDevices_v1");
-    BOOL success = enumerate ? enumerate(inventoryDevice, (__bridge void *)locations) == 0
-                             : readLegacyLocations(lib, locations);
-    return success ? version : 0;
+    if (enumerate)
+        return enumerate(inventoryDevice, (__bridge void *)locations) == 0 ? version : 0;
+    if (companion) {
+        void *inventory = dlopen(companion.fileSystemRepresentation, RTLD_LOCAL | RTLD_NOW);
+        if (!inventory) return 0;
+        NvkCudaEnumeratePciDevicesFromICD fromICD =
+            dlsym(inventory, "nvkCudaEnumeratePciDevicesFromICD_v1");
+        BOOL success = fromICD &&
+            fromICD(renderer.fileSystemRepresentation, inventoryDevice, (__bridge void *)locations) == 0;
+        dlclose(inventory);
+        return success ? version : 0;
+    }
+    return readLegacyLocations(lib, locations) ? version : 0;
+}
+
+static NSString *fileStamp(NSString *path) {
+    struct stat st;
+    if (!path.length || stat(path.fileSystemRepresentation, &st) != 0) return nil;
+    return [NSString stringWithFormat:@"%@:%llu:%ld:%ld", path, (unsigned long long)st.st_ino,
+            st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec];
+}
+
+static NSString *sdkRenderer(NSString *library) {
+    const char *override = getenv("CUDA_VK_ICD_LIBRARY");
+    if (override && *override) return @(override);
+    NSString *root = library.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+    NSString *bundled = [root stringByAppendingPathComponent:@"renderer/libvulkan_nouveau.dylib"];
+    return [[NSFileManager defaultManager] fileExistsAtPath:bundled] ? bundled : nil;
 }
 
 static NSArray<SlotCard *> *matchedCards(NSArray<SlotCard *> *cards,
@@ -216,10 +242,13 @@ static int updateCards(NSString *mode, io_service_t service) {
     NSString *stateFile = [base stringByAppendingPathComponent:@"CUDASlotInfo/status.plist"];
     NSString *lib = [[base stringByAppendingPathComponent:@"NVK-CUDA-SDK/current/bin/libcuda.dylib"]
                         stringByResolvingSymlinksInPath];
-    struct stat st;
-    BOOL available = stat(lib.fileSystemRepresentation, &st) == 0;
-    NSString *stamp = available ? [NSString stringWithFormat:@"%@:%llu:%ld:%ld", lib,
-        (unsigned long long)st.st_ino, st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec] : @"missing";
+    NSString *directory = NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent;
+    NSString *companion = [directory stringByAppendingPathComponent:@"libcuda-slot-inventory.dylib"];
+    NSString *renderer = sdkRenderer(lib);
+    NSString *libraryStamp = fileStamp(lib);
+    NSString *inventoryStamp = fileStamp(companion);
+    NSString *stamp = [NSString stringWithFormat:@"%@|%@|%@", libraryStamp ?: @"missing",
+                       inventoryStamp ?: @"missing", fileStamp(renderer) ?: @"system"];
     NSDictionary *previous = [NSDictionary dictionaryWithContentsOfFile:stateFile];
     NSMutableDictionary *topology = [NSMutableDictionary dictionary];
     for (SlotCard *card in cards) {
@@ -230,8 +259,9 @@ static int updateCards(NSString *mode, io_service_t service) {
     if ([mode isEqual:@"--auto"] && cacheMatches(previous, stamp, topology)) return 0;
 
     NSMutableDictionary<NSString *, NSNumber *> *locations = [NSMutableDictionary dictionary];
-    int version = available && !clear ? readVersion(lib, locations) : 0;
-    if (available && !clear && !version) {
+    int version = libraryStamp && !clear ?
+        readVersion(lib, inventoryStamp ? companion : nil, renderer, locations) : 0;
+    if (libraryStamp && !clear && !version) {
         fprintf(stderr, "CUDA device inventory unavailable\n");
         return 5;
     }

@@ -2141,18 +2141,25 @@ open_vulkan_instance(CudaVkContext *context, const char *icd_library_path,
 }
 
 int
-nvkCudaEnumeratePciDevices_v1(NvkCudaPciDeviceVisitor visit, void *opaque)
+nvkCudaEnumeratePciDevicesFromICD_v1(const char *icd_path,
+                                   NvkCudaPciDeviceVisitor visit, void *opaque)
 {
     if (!visit)
         return -1;
     CudaVkContext *context = calloc(1, sizeof(*context));
     if (!context)
         return -1;
-    int result = open_vulkan_instance(context, NULL, NULL, 0);
+    int result = open_vulkan_instance(context, icd_path, NULL, 0);
     if (result == 0)
         result = scan_physical_devices(context, visit, opaque, NULL, 0);
     cuda_vk_context_destroy(context);
     return result;
+}
+
+int
+nvkCudaEnumeratePciDevices_v1(NvkCudaPciDeviceVisitor visit, void *opaque)
+{
+    return nvkCudaEnumeratePciDevicesFromICD_v1(NULL, visit, opaque);
 }
 
 int

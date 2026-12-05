@@ -13,8 +13,9 @@ renderer enumerates both with usable compute capabilities and PCI addresses.
 With NVIDIA plus Intel integrated graphics or AMD graphics, only the matching
 NVIDIA cards receive CUDA version lines. Intel and AMD continue using their
 respective graphics drivers. With an older SDK, the helper uses the devices
-returned by its standard CUDA enumeration. The new inventory is for device
-reporting. Standard CUDA execution still targets one device per process.
+reported by the bundled inventory library, which uses the SDK's NVK renderer.
+The version number comes from the installed SDK. Standard CUDA execution
+targets one device per process.
 
 The 1.1.0 display was verified on an RTX 3080 on Intel macOS 26.7.4 with OpenCore
 1.0.8. The driver returned `12090`, displayed as `12.9（兼容接口）` in Chinese
@@ -23,8 +24,9 @@ below Metal is maintained with the [NVIDIA macOS driver](https://github.com/Geek
 
 ## Build and install
 
-The ZIP includes `OpenCore/CUDASlotInfo.kext` and `User/cuda-slot-sync`.
-Use those files for installation, or build them from source as described below.
+The ZIP includes the OpenCore kext, the login helper and its inventory library.
+Use the prebuilt files for installation, or build the kext and helper from
+source as described below.
 
 Use the macOS 26.5 or later SDK with Kernel.framework headers, a working
 NVIDIA macOS driver, and the installed NVK CUDA SDK. From this directory, run
@@ -37,7 +39,7 @@ Run the build as the login user to also generate
    [Kernel-Add.plist](OpenCore/Kernel-Add.plist) into `Kernel → Add`.
    The entry covers x86-64 Darwin 25.5.0–25.99.99. Validate the full
    configuration with its matching OpenCore `ocvalidate`.
-2. Put `cuda-slot-sync` in
+2. Copy `User/cuda-slot-sync` and `User/libcuda-slot-inventory.dylib` to
    `~/Library/Application Support/GeekAudio/CUDASlotInfo/`. Put the
    generated LaunchAgent in `~/Library/LaunchAgents/`. To regenerate it
    under the login account, run [make-agent.command](User/make-agent.command)
@@ -78,9 +80,9 @@ LaunchAgent 在登录和 SDK 路径变化时同步，并每五分钟检查一次
 
 如果 NVK 能识别两张 NVIDIA 卡且两张卡都具备所需计算能力和有效 PCI 地址，两张卡
 各自显示 CUDA 兼容接口版本。NVIDIA 搭配 Intel 核显或 AMD 显卡时，只有匹配到的
-NVIDIA 卡会显示 CUDA 版本。Intel 和 AMD 仍由各自的图形驱动处理。旧 SDK 沿用
-其标准 CUDA 枚举结果。新增的枚举接口用于设备信息显示，标准 CUDA 计算仍按每个
-进程一张卡运行。
+NVIDIA 卡会显示 CUDA 版本。Intel 和 AMD 仍由各自的图形驱动处理。旧 SDK 通过
+随包枚举库调用自己的 NVK 渲染器来识别设备。CUDA 版本号始终读取已安装的 SDK。
+标准 CUDA 计算仍按每个进程一张卡运行。
 
 1.1.0 的实测环境为 RTX 3080、Intel macOS 26.7.4、OpenCore 1.0.8。驱动返回 `12090`，
 中文「系统信息」显示为 `12.9（兼容接口）`。如需将 CUDA 行排到 Metal 下方，
@@ -88,8 +90,8 @@ NVIDIA 卡会显示 CUDA 版本。Intel 和 AMD 仍由各自的图形驱动处�
 
 ### 构建与安装
 
-ZIP 包含 `OpenCore/CUDASlotInfo.kext` 和 `User/cuda-slot-sync`，可直接用来
-安装，也可按下方说明从源码构建。
+ZIP 包含 OpenCore kext、登录同步程序和配套枚举库，可直接使用随包文件安装。
+也可按下方说明从源码构建 kext 和同步程序。
 
 准备带 Kernel.framework 头文件的 macOS 26.5 或更新 SDK，并确认 NVIDIA 驱动和
 NVK CUDA SDK 可用。在当前目录运行 `bash ./build.sh`，生成
@@ -100,7 +102,7 @@ NVK CUDA SDK 可用。在当前目录运行 `bash ./build.sh`，生成
    `EFI/OC/Kexts`，将 [Kernel-Add.plist](OpenCore/Kernel-Add.plist) 中的条目
    合并到 `Kernel → Add`。该条目适用于 x86-64 Darwin 25.5.0–25.99.99。
    使用与 OpenCore 同版本的 `ocvalidate` 校验完整配置。
-2. 将 `cuda-slot-sync` 放入
+2. 将 `User/cuda-slot-sync` 和 `User/libcuda-slot-inventory.dylib` 一同放入
    `~/Library/Application Support/GeekAudio/CUDASlotInfo/`，将生成的
    LaunchAgent 放入 `~/Library/LaunchAgents/`。如需重新生成，可用登录账户
    运行或双击 [make-agent.command](User/make-agent.command)。它按

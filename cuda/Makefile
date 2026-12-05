@@ -287,6 +287,7 @@ $(LIB): Makefile $(DRIVER_SOURCES) $(ZSTD_SOURCES) $(ZSTD_HEADERS) driver_state_
 	    '-Wl,-exported_symbol,_nvkCuDeviceGetRuntimeProperties' \
 	    '-Wl,-exported_symbol,_nvkCudaDeviceGetMaxAllocationSize' \
 	    '-Wl,-exported_symbol,_nvkCudaEnumeratePciDevices_v1' \
+	    '-Wl,-exported_symbol,_nvkCudaEnumeratePciDevicesFromICD_v1' \
 	    '-Wl,-exported_symbol,_nvkCuRuntimeSetDeviceFlags' \
 	    '-Wl,-exported_symbol,_nvkCuRuntimeEnsureMapHost' \
 	    '-Wl,-exported_symbol,_nvkCuRequireContextThread' \
