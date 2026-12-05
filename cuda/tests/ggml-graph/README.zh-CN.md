@@ -89,6 +89,11 @@ cmake --build full-build --target ggml-cuda --parallel 2
 GPU 仍会触发 trap。移除会引入 `vprintf` 的设备诊断调用后，Ada 的
 `quantize.cu` 可用一个镜像保留全部量化入口。
 
+RTX 5060 的 `sm_120` 测试构建可传入
+`-DNVK_CUDA_SM120_NO_DEVICE_VPRINTF=ON`。该可选覆盖保留不支持路径上的
+GPU trap，并移除会引入 `vprintf` 的设备诊断调用。默认关闭，因此现有
+RTX 5080 构建行为不变。将覆盖用于共享发布包前，需分别验证两款 Blackwell 显卡。
+
 在 `sm_86` 上，`quantize.cu` 构建规则为 llama.cpp b12921 使用固定源码的多镜像流程。它要求上游文件
 与 `source.sha256` 中的 `quantize.cu` 哈希完全匹配，并保持
 `quantize-registration-abi.txt` 中的 38 名称 Darwin 主机注册 ABI。

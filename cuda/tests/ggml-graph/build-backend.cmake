@@ -24,6 +24,11 @@ set_property(CACHE NVK_CUDA_GPU_ARCH PROPERTY STRINGS sm_86 sm_89 sm_120)
 if(NOT NVK_CUDA_GPU_ARCH MATCHES "^sm_(86|89|120)$")
     message(FATAL_ERROR "NVK_CUDA_GPU_ARCH must be sm_86, sm_89 or sm_120")
 endif()
+option(NVK_CUDA_SM120_NO_DEVICE_VPRINTF
+    "Use an NVK-safe trap instead of the upstream sm_120 device diagnostic call" OFF)
+if(NVK_CUDA_SM120_NO_DEVICE_VPRINTF AND NOT NVK_CUDA_GPU_ARCH STREQUAL "sm_120")
+    message(FATAL_ERROR "NVK_CUDA_SM120_NO_DEVICE_VPRINTF requires NVK_CUDA_GPU_ARCH=sm_120")
+endif()
 set(cuda_object_root "${CMAKE_CURRENT_BINARY_DIR}/cuda-objects")
 if(NOT NVK_CUDA_GPU_ARCH STREQUAL "sm_86")
     string(APPEND cuda_object_root "/${NVK_CUDA_GPU_ARCH}")
@@ -80,13 +85,18 @@ if(NVK_CUDA_GPU_ARCH STREQUAL "sm_89" OR NVK_CUDA_GPU_ARCH STREQUAL "sm_120")
     endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${common_header}")
     file(READ "${common_header}" common_header_text)
-    if(NVK_CUDA_GPU_ARCH STREQUAL "sm_89")
+    if(NVK_CUDA_GPU_ARCH STREQUAL "sm_89" OR NVK_CUDA_SM120_NO_DEVICE_VPRINTF)
         # Keep the unsupported-device trap without importing CUDA device vprintf.
-        string(REPLACE
-            "#define NO_DEVICE_CODE no_device_code(__FILE__, __LINE__, __FUNCTION__, __CUDA_ARCH__, STRINGIZE(__CUDA_ARCH_LIST__))"
-            "#define NO_DEVICE_CODE __trap()"
+        set(no_device_code_macro
+            "#define NO_DEVICE_CODE no_device_code(__FILE__, __LINE__, __FUNCTION__, __CUDA_ARCH__, STRINGIZE(__CUDA_ARCH_LIST__))")
+        string(FIND "${common_header_text}" "${no_device_code_macro}" no_device_code_macro_offset)
+        if(no_device_code_macro_offset EQUAL -1)
+            message(FATAL_ERROR "The CUDA compatibility overlay could not find NO_DEVICE_CODE")
+        endif()
+        string(REPLACE "${no_device_code_macro}" "#define NO_DEVICE_CODE __trap()"
             common_header_text "${common_header_text}")
-    else()
+    endif()
+    if(NVK_CUDA_GPU_ARCH STREQUAL "sm_120")
         # Plain sm_120 uses upstream's generic FP4 path in host and device code.
         string(REPLACE "#    define BLACKWELL_MMA_AVAILABLE"
             "/* The plain sm_120 build uses the generic FP4 kernels. */"
