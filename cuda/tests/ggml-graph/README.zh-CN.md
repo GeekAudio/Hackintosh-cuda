@@ -94,6 +94,10 @@ RTX 5060 的 `sm_120` 测试构建可传入
 GPU trap，并移除会引入 `vprintf` 的设备诊断调用。默认关闭，因此现有
 RTX 5080 构建行为不变。将覆盖用于共享发布包前，需分别验证两款 Blackwell 显卡。
 
+RTX 5060 v3 测试构建还启用 `-DNVK_CUDA_SM120_SOFTMAX_SHARED_LIMIT=ON`。
+Softmax 按选定内核的静态共享内存核算空间，只申请实际需要的动态内存。
+空间不足时沿用低共享内存实现。
+
 在 `sm_86` 上，`quantize.cu` 构建规则为 llama.cpp b12921 使用固定源码的多镜像流程。它要求上游文件
 与 `source.sha256` 中的 `quantize.cu` 哈希完全匹配，并保持
 `quantize-registration-abi.txt` 中的 38 名称 Darwin 主机注册 ABI。

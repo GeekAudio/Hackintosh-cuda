@@ -93,6 +93,11 @@ trap and removes the device diagnostic call that imports `vprintf`. The default
 remains unchanged for existing RTX 5080 builds. Validate the candidate on both
 Blackwell models before using the overlay in a shared release.
 
+The RTX 5060 v3 test build also uses `-DNVK_CUDA_SM120_SOFTMAX_SHARED_LIMIT=ON`.
+The pinned Softmax source then checks the selected kernel's static shared
+memory, requests just the dynamic memory needed, and falls back to the
+existing low-shared-memory path when the preferred kernel does not fit.
+
 On `sm_86`, the `quantize.cu` build rule uses a source-pinned multi-image recipe for llama.cpp b12921. It checks the upstream `quantize.cu` SHA in `source.sha256` and the 38-name Darwin host-registration ABI in `quantize-registration-abi.txt`. The host module keeps all 38 registrations and the complete original image for the selected architecture. The recipe uses nvJitLink through `ptxjit --kernels-used` to link the 26 Q8_1 entries into a second image. The other 12 registrations continue to use the original image. The generated proof checks that the four initialized PTX string globals belong only to `no_device_code`, preventing shared mutable device globals across the two modules.
 
 This path is specific to the pinned source and its host-registration ABI. Set `NVK_CUDA_SDK_BIN`, `CUBLAS_INCLUDE`, `NVML_INCLUDE`, `NVJITLINK` and `NVFATBIN` as for `compile-cu-object`. The selected SDK `bin/ptxjit` and `bin/make_nvfatbin` are dependencies of the quantize object rule. The recipe retains the full PTX/cubin/fatbin, selected Q8 image, object files and self-check report in a generation directory, then atomically switches the `current` symlink after validation. For Q4 graph checks with NVK, use `GGML_CUDA_PDL=0`.

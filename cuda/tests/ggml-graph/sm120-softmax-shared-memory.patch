@@ -1,0 +1,148 @@
+--- a/softmax.cu
++++ b/softmax.cu
+@@ -390,10 +390,22 @@
+ }
+
++template <typename Kernel>
++static bool prepare_soft_max_shared_memory(Kernel kernel, size_t dynamic_bytes, size_t block_limit) {
++    cudaFuncAttributes attributes{};
++    CUDA_CHECK(cudaFuncGetAttributes(&attributes, kernel));
++    if (attributes.sharedSizeBytes > block_limit || dynamic_bytes > block_limit - attributes.sharedSizeBytes) {
++        return false;
++    }
++    if (dynamic_bytes > static_cast<size_t>(attributes.maxDynamicSharedSizeBytes)) {
++        CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
++                                        static_cast<int>(dynamic_bytes)));
++    }
++    return true;
++}
++
+ template<int... Ns, typename T>
+-static void launch_soft_max_kernels(const float * x, const T * mask, const float * sinks, float * dst,
+-                             const soft_max_params & p, cudaStream_t stream, dim3 block_dims, dim3 block_nums, size_t nbytes_shared)
++static bool launch_soft_max_kernels(const float * x, const T * mask, const float * sinks, float * dst,
++                             const soft_max_params & p, cudaStream_t stream, dim3 block_dims, dim3 block_nums, size_t nbytes_shared, size_t block_limit)
+ {
+-    const int id       = ggml_cuda_get_device();
+-    const size_t smpbo = ggml_cuda_info().devices[id].smpbo;
+
+     auto launch_kernel = [=](auto I) -> bool {
+@@ -402,5 +414,7 @@
+
+         if (p.ncols == ncols) {
+-            CUDA_SET_SHARED_MEMORY_LIMIT((soft_max_f32<true, ncols, block, T>), smpbo);
++            if (!prepare_soft_max_shared_memory(soft_max_f32<true, ncols, block, T>, nbytes_shared, block_limit)) {
++                return false;
++            }
+             soft_max_f32<true, ncols, block><<<block_nums, block_dims, nbytes_shared, stream>>>
+                 (x, mask, sinks, dst, p);
+@@ -412,10 +426,12 @@
+     // unary fold over launch_kernel
+     if ((launch_kernel(std::integral_constant<int, Ns>{}) || ...)) {
+-        return;
+-    }
+-
+-    //default case
+-    CUDA_SET_SHARED_MEMORY_LIMIT((soft_max_f32<true, 0, 0, T>), smpbo);
++        return true;
++    }
++
++    if (!prepare_soft_max_shared_memory(soft_max_f32<true, 0, 0, T>, nbytes_shared, block_limit)) {
++        return false;
++    }
+     soft_max_f32<true, 0, 0><<<block_nums, block_dims, nbytes_shared, stream>>>(x, mask, sinks, dst, p);
++    return true;
+ }
+
+@@ -471,47 +487,49 @@
+
+
+-    if (nbytes_shared <= smpbo) {
+-        launch_soft_max_kernels<32, 64, 128, 256, 512, 1024, 2048, 4096>(x, mask, sinks, dst, params, stream, block_dims, block_nums, nbytes_shared);
++    if (nbytes_shared <= smpbo &&
++        launch_soft_max_kernels<32, 64, 128, 256, 512, 1024, 2048, 4096>(
++            x, mask, sinks, dst, params, stream, block_dims, block_nums, nbytes_shared, smpbo)) {
++        return;
++    }
++
++    // Parallelize across SMs for top-p/dist-sampling
++    // The heuristic for parallelizing rows across SMs vs parallelizing single row & looping over all rows was done on the basis of a B6000 GPU and
++    // Can be adapted further for lower-SM-count GPUs, though keeping data in registers should be implemented first as that is the optimal solution.
++    if (ggml_cuda_info().devices[id].supports_cooperative_launch &&
++        ncols_x / (params.ne01 * params.ne02 * params.ne03) > 8192 && mask == nullptr && sinks == nullptr &&
++        params.scale == 1.0f && params.max_bias == 0.0f) {
++        ggml_cuda_pool_alloc<float> tmp_maxs_alloc(ctx.pool(), ggml_cuda_info().devices[id].nsm * sizeof(float));
++        ggml_cuda_pool_alloc<float> tmp_sums_alloc(ctx.pool(), ggml_cuda_info().devices[id].nsm * sizeof(float));
++
++        void * kernel_args[] = { (void *) &x, (void *) &dst, (void *) &tmp_maxs_alloc.ptr,
++                                 (void *) &tmp_sums_alloc.ptr, (void *) const_cast<soft_max_params *>(&params) };
++
++        const int total_threads   = ggml_cuda_info().devices[id].nsm * (WARP_SIZE * 8);
++        const int required_n_elem = (params.ncols + total_threads - 1) / total_threads;
++
++        void * kernel_fn = nullptr;
++        if (required_n_elem <= 1) {
++            kernel_fn = (void *) soft_max_f32_parallelize_cols<1>;
++        } else if (required_n_elem <= 2) {
++            kernel_fn = (void *) soft_max_f32_parallelize_cols<2>;
++        } else if (required_n_elem <= 4) {
++            kernel_fn = (void *) soft_max_f32_parallelize_cols<4>;
++        } else if (required_n_elem <= 8) {
++            kernel_fn = (void *) soft_max_f32_parallelize_cols<8>;
++        } else if (required_n_elem <= 16) {
++            kernel_fn = (void *) soft_max_f32_parallelize_cols<16>;
++        } else if (required_n_elem <= 32) {
++            kernel_fn = (void *) soft_max_f32_parallelize_cols<32>;
++        } else {
++            kernel_fn = (void *) soft_max_f32_parallelize_cols<0>;
++        }
++
++        CUDA_CHECK(cudaLaunchCooperativeKernel(kernel_fn,
++                                               dim3(ggml_cuda_info().devices[id].nsm, 1, 1),
++                                               dim3(WARP_SIZE * 8, 1, 1), kernel_args, 0, stream));
+     } else {
+-        // Parallelize across SMs for top-p/dist-sampling
+-        // The heuristic for parallelizing rows across SMs vs parallelizing single row & looping over all rows was done on the basis of a B6000 GPU and
+-        // Can be adapted further for lower-SM-count GPUs, though keeping data in registers should be implemented first as that is the optimal solution.
+-        if (ggml_cuda_info().devices[id].supports_cooperative_launch &&
+-            ncols_x / (params.ne01 * params.ne02 * params.ne03) > 8192 && mask == nullptr && sinks == nullptr &&
+-            params.scale == 1.0f && params.max_bias == 0.0f) {
+-            ggml_cuda_pool_alloc<float> tmp_maxs_alloc(ctx.pool(), ggml_cuda_info().devices[id].nsm * sizeof(float));
+-            ggml_cuda_pool_alloc<float> tmp_sums_alloc(ctx.pool(), ggml_cuda_info().devices[id].nsm * sizeof(float));
+-
+-            void * kernel_args[] = { (void *) &x, (void *) &dst, (void *) &tmp_maxs_alloc.ptr,
+-                                     (void *) &tmp_sums_alloc.ptr, (void *) const_cast<soft_max_params *>(&params) };
+-
+-            const int total_threads   = ggml_cuda_info().devices[id].nsm * (WARP_SIZE * 8);
+-            const int required_n_elem = (params.ncols + total_threads - 1) / total_threads;
+-
+-            void * kernel_fn = nullptr;
+-            if (required_n_elem <= 1) {
+-                kernel_fn = (void *) soft_max_f32_parallelize_cols<1>;
+-            } else if (required_n_elem <= 2) {
+-                kernel_fn = (void *) soft_max_f32_parallelize_cols<2>;
+-            } else if (required_n_elem <= 4) {
+-                kernel_fn = (void *) soft_max_f32_parallelize_cols<4>;
+-            } else if (required_n_elem <= 8) {
+-                kernel_fn = (void *) soft_max_f32_parallelize_cols<8>;
+-            } else if (required_n_elem <= 16) {
+-                kernel_fn = (void *) soft_max_f32_parallelize_cols<16>;
+-            } else if (required_n_elem <= 32) {
+-                kernel_fn = (void *) soft_max_f32_parallelize_cols<32>;
+-            } else {
+-                kernel_fn = (void *) soft_max_f32_parallelize_cols<0>;
+-            }
+-
+-            CUDA_CHECK(cudaLaunchCooperativeKernel(kernel_fn,
+-                                                   dim3(ggml_cuda_info().devices[id].nsm, 1, 1),
+-                                                   dim3(WARP_SIZE * 8, 1, 1), kernel_args, 0, stream));
+-        } else {
+-            const size_t nbytes_shared_low = WARP_SIZE * sizeof(float);
+-            soft_max_f32<false, 0, 0>
+-                <<<block_nums, block_dims, nbytes_shared_low, stream>>>(x, mask, sinks, dst, params);
+-        }
++        const size_t nbytes_shared_low = WARP_SIZE * sizeof(float);
++        soft_max_f32<false, 0, 0>
++            <<<block_nums, block_dims, nbytes_shared_low, stream>>>(x, mask, sinks, dst, params);
+     }
+ }

@@ -26,8 +26,13 @@ if(NOT NVK_CUDA_GPU_ARCH MATCHES "^sm_(86|89|120)$")
 endif()
 option(NVK_CUDA_SM120_NO_DEVICE_VPRINTF
     "Use an NVK-safe trap instead of the upstream sm_120 device diagnostic call" OFF)
+option(NVK_CUDA_SM120_SOFTMAX_SHARED_LIMIT
+    "Use the kernel's remaining shared memory for sm_120 Softmax dispatch" OFF)
 if(NVK_CUDA_SM120_NO_DEVICE_VPRINTF AND NOT NVK_CUDA_GPU_ARCH STREQUAL "sm_120")
     message(FATAL_ERROR "NVK_CUDA_SM120_NO_DEVICE_VPRINTF requires NVK_CUDA_GPU_ARCH=sm_120")
+endif()
+if(NVK_CUDA_SM120_SOFTMAX_SHARED_LIMIT AND NOT NVK_CUDA_GPU_ARCH STREQUAL "sm_120")
+    message(FATAL_ERROR "NVK_CUDA_SM120_SOFTMAX_SHARED_LIMIT requires NVK_CUDA_GPU_ARCH=sm_120")
 endif()
 set(cuda_object_root "${CMAKE_CURRENT_BINARY_DIR}/cuda-objects")
 if(NOT NVK_CUDA_GPU_ARCH STREQUAL "sm_86")
@@ -192,11 +197,27 @@ foreach(unit IN LISTS units)
     else()
         set(object "${cuda_object_root}/${relative_unit}.o")
         get_filename_component(object_dir "${object}" DIRECTORY)
+        set(compile_unit "${unit}")
+        if(NVK_CUDA_SM120_SOFTMAX_SHARED_LIMIT AND relative_unit STREQUAL "softmax.cu")
+            file(SHA256 "${unit}" softmax_sha)
+            if(NOT softmax_sha STREQUAL "0270c840801b594dc3920f7a45331f3d9b917cf2e14301a709e7eafb4df22a8b")
+                message(FATAL_ERROR "The Softmax shared-memory patch requires b12921 softmax.cu")
+            endif()
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${unit}")
+            set(softmax_patch "${CMAKE_CURRENT_LIST_DIR}/sm120-softmax-shared-memory.patch")
+            set(softmax_dir "${CMAKE_CURRENT_BINARY_DIR}/softmax-source")
+            set(compile_unit "${softmax_dir}/softmax.cu")
+            add_custom_command(OUTPUT "${compile_unit}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${softmax_dir}"
+                COMMAND patch -s -F 0 -i "${softmax_patch}" -o "${compile_unit}" "${unit}"
+                DEPENDS "${unit}" "${softmax_patch}"
+                VERBATIM)
+        endif()
         add_custom_command(OUTPUT "${object}"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${object_dir}"
             COMMAND "${COMPILE_CU_OBJECT}" "--cuda-gpu-arch=${NVK_CUDA_GPU_ARCH}"
-                ${compile_flags} -c "${unit}" -o "${object}"
-            DEPENDS "${unit}" "${COMPILE_CU_OBJECT}" "${entry_checker}" ${cuda_headers} ${public_headers} ${arch_inputs}
+                ${compile_flags} -c "${compile_unit}" -o "${object}"
+            DEPENDS "${compile_unit}" "${COMPILE_CU_OBJECT}" "${entry_checker}" ${cuda_headers} ${public_headers} ${arch_inputs}
             VERBATIM)
         list(APPEND objects "${object}")
     endif()

@@ -13,6 +13,11 @@ vector test. Both Qwen3-8B runs reached Softmax in warmup and stopped at
 Its probe checks that the Driver and Runtime report the same value before
 running both model cases.
 
+The v2 hardware run passed the opt-in probe. Softmax then hit the per-kernel
+limit because 1,024 bytes of static shared memory left 48,128 bytes for dynamic
+allocation. The v3 backend uses each Softmax kernel's available space and
+keeps the CUDA Driver's original bounds checks.
+
 The package builder pins the base ZIP SHA-256 to
 `b797e4ca3791624e2741943ccbe45d50da3d0792bc080b4417bf391030203c9d` and verifies
 the base payload checksums. It derives the fixture from the original v0.2.3
@@ -49,6 +54,8 @@ bash ./cuda/inference/package-rtx5060-warmup-test.sh \
 Add `--driver /path/to/libcuda_nvk.dylib --driver-revision <revision>` to
 build v2. The Driver library uses `KERNEL_SM=120` and the v0.2.3 runtime
 source with the updated `device_info.c` and `device_target.h`.
+For v3, use the Softmax-aware backend built with
+`NVK_CUDA_SM120_SOFTMAX_SHARED_LIMIT=ON` and add `--kit-revision 3`.
 The runner applies the plugin and Driver overlays to the private test copy.
 `source/nvk-large-cubin-sections.patch` and `COMPONENTS.txt`
 record the renderer source change and input hashes. The package builder does
@@ -103,6 +110,10 @@ v2 加入支持 Blackwell 动态共享内存 opt-in 的 CUDA Driver API 库。RT
 均在预热的 Softmax `cudaFuncSetAttribute` 调用处中止。v2 会先核对 Driver
 和 Runtime 的共享内存属性，再跑两档模型测试。
 
+v2 真机复测的 opt-in 探针已通过。Softmax 内核的 1,024 字节静态共享内存
+将动态空间限制为 48,128 字节。v3 后端按内核核算空间，并沿用 CUDA Driver
+的边界检查。
+
 打包器锁定 v0.2.3 ZIP 的 SHA-256 为
 `b797e4ca3791624e2741943ccbe45d50da3d0792bc080b4417bf391030203c9d`，并检查包内文件校验和。
 失败镜像从 v0.2.3 `sm_120` 插件的 `0x19003d0` 偏移提取，大小为 10,003,928 字节，
@@ -139,6 +150,8 @@ bash ./cuda/inference/package-rtx5060-warmup-test.sh \
 使用 `KERNEL_SM=120` 构建。运行脚本会在临时副本中应用后端和 Driver 库。包内
 `source/nvk-large-cubin-sections.patch` 和 `COMPONENTS.txt` 会记录渲染器补丁及输入哈希。
 脚本不会发布测试包或修改 v0.2.3。
+生成 v3 时，使用带 `NVK_CUDA_SM120_SOFTMAX_SHARED_LIMIT=ON` 的后端，
+并添加 `--kit-revision 3`。
 
 ### 在 RTX 5060 上运行
 

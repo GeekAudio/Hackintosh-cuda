@@ -13,11 +13,12 @@ Usage:
     [--backend libggml-cuda.dylib \
      --backend-revision <source-revision> \
      --backend-note <short-build-description>] \
-    [--driver libcuda_nvk.dylib --driver-revision <source-revision>]
+    [--driver libcuda_nvk.dylib --driver-revision <source-revision>] \
+    [--kit-revision 3]
 
 Creates an overlay test ZIP for a temporary copy of the base release.
-Supplying a Driver API dylib adds the shared-memory regression probe and
-creates the v2 kit.
+Supplying a Driver API dylib adds the shared-memory regression probe.
+Use --kit-revision 3 with the Softmax shared-memory backend.
 EOF
 }
 
@@ -31,6 +32,7 @@ backend_revision='not-supplied'
 backend_note='not-supplied'
 driver=''
 driver_revision=''
+kit_revision=''
 
 while (($#)); do
     case "$1" in
@@ -44,6 +46,7 @@ while (($#)); do
         --backend-note) (($# >= 2)) || { usage >&2; exit 2; }; backend_note=$2; shift 2 ;;
         --driver) (($# >= 2)) || { usage >&2; exit 2; }; driver=$2; shift 2 ;;
         --driver-revision) (($# >= 2)) || { usage >&2; exit 2; }; driver_revision=$2; shift 2 ;;
+        --kit-revision) (($# >= 2)) || { usage >&2; exit 2; }; kit_revision=$2; shift 2 ;;
         --help|-h) usage; exit 0 ;;
         *) printf 'Unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
     esac
@@ -69,6 +72,10 @@ if [[ -z $backend && $backend_note != not-supplied ]]; then
 fi
 if [[ ( -n $driver && -z $driver_revision ) || ( -z $driver && -n $driver_revision ) ]]; then
     printf '%s\n' 'Pass --driver and --driver-revision together.' >&2
+    exit 2
+fi
+if [[ -n $kit_revision && ( $kit_revision != 3 || -z $driver || -z $backend ) ]]; then
+    printf '%s\n' '--kit-revision 3 requires both a Driver API dylib and a backend.' >&2
     exit 2
 fi
 
@@ -112,8 +119,8 @@ kit_format=rtx5060-warmup-overlay-v1
 if [[ -n $driver ]]; then
     lipo "$driver" -verify_arch x86_64 >/dev/null
     codesign --verify --strict "$driver" >/dev/null
-    kit_suffix=-v2
-    kit_format=rtx5060-warmup-overlay-v2
+    kit_suffix=-v${kit_revision:-2}
+    kit_format=rtx5060-warmup-overlay$kit_suffix
 fi
 kit_name=Hackintosh-cuda-RTX5060-warmup-test-v0.2.3$kit_suffix
 archive_name=Hackintosh-cuda-v0.2.3-RTX5060-warmup-test$kit_suffix.zip
@@ -205,6 +212,9 @@ patch_file="$(dirname "$0")/patches/nvk-large-cubin-sections.patch"
 }
 mkdir -p "$kit_root/source"
 cp -p "$patch_file" "$kit_root/source/nvk-large-cubin-sections.patch"
+if [[ $kit_revision == 3 ]]; then
+    cp -p "$(dirname "$0")/../tests/ggml-graph/sm120-softmax-shared-memory.patch" "$kit_root/source/"
+fi
 chmod 755 "$kit_root/scripts/run-rtx5060-warmup-test.sh"
 
 base_source_commit=$(sed -n 's/^source_commit=//p' "$base_root/VERSION")
