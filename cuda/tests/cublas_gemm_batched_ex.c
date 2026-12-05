@@ -164,8 +164,11 @@ static int run_case(cublasHandle_t handle,
                     cudaDataType input_type,
                     cublasOperation_t transa,
                     cublasOperation_t transb,
-                    int typed_api)
+                    bool typed_api,
+                    cublasComputeType_t compute_type)
 {
+    const bool half_compute = compute_type == CUBLAS_COMPUTE_16F;
+    const cudaDataType output_type = half_compute ? CUDA_R_16F : CUDA_R_32F;
     const int a_rows = transa == CUBLAS_OP_N ? kM : kK;
     const int a_columns = transa == CUBLAS_OP_N ? kK : kM;
     const int b_rows = transb == CUBLAS_OP_N ? kK : kN;
@@ -173,33 +176,35 @@ static int run_case(cublasHandle_t handle,
     const int lda = a_rows + 2;
     const int ldb = b_rows + 2;
     const size_t input_bytes = element_size(input_type);
+    const size_t output_bytes = element_size(output_type);
     const size_t a_stride = aligned_stride_elements((size_t)lda * a_columns,
                                                     input_bytes);
     const size_t b_stride = aligned_stride_elements((size_t)ldb * b_columns,
                                                     input_bytes);
     const size_t c_stride = aligned_stride_elements((size_t)kCld * kN,
-                                                    sizeof(float));
+                                                    output_bytes);
     const size_t a_total_bytes = kBatchCount * a_stride * input_bytes;
     const size_t b_total_bytes = kBatchCount * b_stride * input_bytes;
-    const size_t c_total_bytes = kBatchCount * c_stride * sizeof(float);
+    const size_t c_total_bytes = kBatchCount * c_stride * output_bytes;
     const size_t array_bytes = kBatchCount * sizeof(CUdeviceptr);
     const int a_order[kBatchCount] = { 2, 0, 1 };
     const int b_order[kBatchCount] = { 1, 2, 0 };
     const int c_order[kBatchCount] = { 0, 1, 2 };
     const float alpha = 0.75f;
     const float beta = -0.25f;
+    const uint16_t half_scales[] = {float_to_half(alpha), float_to_half(beta)};
     const float tolerance = input_type == CUDA_R_16BF ? 3.0e-3f
                           : input_type == CUDA_R_16F ? 3.0e-4f
                           : 2.0e-5f;
     void *host_a = NULL, *host_b = NULL;
-    float *host_c = NULL, *host_result = NULL;
+    void *host_c = NULL, *host_result = NULL;
     const void **host_a_array = NULL, **host_b_array = NULL;
     void **host_c_array = NULL;
     void *device_a = NULL, *device_b = NULL, *device_c = NULL;
     const void **device_a_array = NULL, **device_b_array = NULL;
     void **device_c_array = NULL;
     cudaEvent_t arrays_ready = NULL, done = NULL;
-    float expected[kBatchCount * 12];
+    float expected[kBatchCount * c_stride];
     int passed = 0;
 
     memset(expected, 0, sizeof(expected));
@@ -234,11 +239,13 @@ static int run_case(cublasHandle_t handle,
                             (size_t)batch * b_stride + row + (size_t)column * ldb,
                             matrix_value(batch, row, column, 2));
         for (size_t index = 0; index < c_stride; ++index)
-            host_c[(size_t)batch * c_stride + index] = kGuard;
+            store_input(host_c, output_type,
+                        (size_t)batch * c_stride + index, kGuard);
         for (int column = 0; column < kN; ++column)
             for (int row = 0; row < kM; ++row)
-                host_c[(size_t)batch * c_stride + row + (size_t)column * kCld] =
-                    matrix_value(batch, row, column, 3);
+                store_input(host_c, output_type,
+                            (size_t)batch * c_stride + row + (size_t)column * kCld,
+                            matrix_value(batch, row, column, 3));
     }
 
     if (!check_cuda(cudaMalloc(&device_a, a_total_bytes), "allocate A") ||
@@ -258,7 +265,7 @@ static int run_case(cublasHandle_t handle,
         host_b_array[batch] = (const char *)device_b +
                               (size_t)b_order[batch] * b_stride * input_bytes;
         host_c_array[batch] = (char *)device_c +
-                              (size_t)c_order[batch] * c_stride * sizeof(float);
+                              (size_t)c_order[batch] * c_stride * output_bytes;
     }
 
     for (int batch = 0; batch < kBatchCount; ++batch) {
@@ -281,7 +288,10 @@ static int run_case(cublasHandle_t handle,
                 }
                 const size_t c_index = c_offset + (size_t)row +
                                        (size_t)column * kCld;
-                expected[c_index] = fmaf(beta, host_c[c_index], alpha * sum);
+                const float initial = load_input(host_c, output_type, c_index);
+                const float result = fmaf(beta, initial, alpha * sum);
+                expected[c_index] = half_compute
+                    ? half_to_float(float_to_half(result)) : result;
             }
         }
     }
@@ -310,12 +320,15 @@ static int run_case(cublasHandle_t handle,
             (const float *const *)device_b_array, ldb,
             &beta, (float *const *)device_c_array, kCld, kBatchCount));
     } else {
+        const void *alpha_arg = half_compute ? (const void *)&half_scales[0] : &alpha;
+        const void *beta_arg = half_compute ? (const void *)&half_scales[1] : &beta;
+        const cublasGemmAlgo_t algorithm = half_compute
+            ? CUBLAS_GEMM_DEFAULT_TENSOR_OP : CUBLAS_GEMM_DEFAULT;
         BLAS_TRY(cublasGemmBatchedEx(handle, transa, transb, kM, kN, kK,
-                                      &alpha, device_a_array, input_type, lda,
+                                      alpha_arg, device_a_array, input_type, lda,
                                       device_b_array, input_type, ldb,
-                                      &beta, device_c_array, CUDA_R_32F, kCld,
-                                      kBatchCount, CUBLAS_COMPUTE_32F,
-                                      CUBLAS_GEMM_DEFAULT));
+                                      beta_arg, device_c_array, output_type, kCld,
+                                      kBatchCount, compute_type, algorithm));
     }
     CUDA_TRY(cudaMemcpyAsync(host_result, device_c, c_total_bytes,
                              cudaMemcpyDeviceToHost, compute));
@@ -327,7 +340,7 @@ static int run_case(cublasHandle_t handle,
         for (size_t index = 0; index < c_stride; ++index) {
             const bool logical = index < (size_t)kCld * kN &&
                                  index % kCld < kM;
-            const float actual = host_result[c_offset + index];
+            const float actual = load_input(host_result, output_type, c_offset + index);
             if (logical) {
                 const float error = fabsf(actual - expected[c_offset + index]);
                 if (!(error <= tolerance)) {
@@ -348,10 +361,10 @@ static int run_case(cublasHandle_t handle,
         }
     }
 
-    printf("PASS %s device pointer arrays type=%d trans=%d/%d "
+    printf("PASS %s device pointer arrays type=%d compute=%d trans=%d/%d "
            "batches=%d cross-stream event\n",
            typed_api ? "cublasSgemmBatched" : "cublasGemmBatchedEx",
-           (int)input_type, (int)transa, (int)transb, kBatchCount);
+           (int)input_type, (int)compute_type, (int)transa, (int)transb, kBatchCount);
     passed = 1;
 
 cleanup:
@@ -404,13 +417,15 @@ int main(void)
         goto cleanup;
 
     if (!run_case(handle, producer, compute, CUDA_R_32F,
-                  CUBLAS_OP_T, CUBLAS_OP_N, 0) ||
+                  CUBLAS_OP_T, CUBLAS_OP_N, false, CUBLAS_COMPUTE_32F) ||
         !run_case(handle, producer, compute, CUDA_R_32F,
-                  CUBLAS_OP_N, CUBLAS_OP_T, 1) ||
+                  CUBLAS_OP_N, CUBLAS_OP_T, true, CUBLAS_COMPUTE_32F) ||
         !run_case(handle, producer, compute, CUDA_R_16F,
-                  CUBLAS_OP_N, CUBLAS_OP_T, 0) ||
+                  CUBLAS_OP_N, CUBLAS_OP_T, false, CUBLAS_COMPUTE_32F) ||
+        !run_case(handle, producer, compute, CUDA_R_16F,
+                  CUBLAS_OP_T, CUBLAS_OP_N, false, CUBLAS_COMPUTE_16F) ||
         !run_case(handle, producer, compute, CUDA_R_16BF,
-                  CUBLAS_OP_T, CUBLAS_OP_T, 0))
+                  CUBLAS_OP_T, CUBLAS_OP_T, false, CUBLAS_COMPUTE_32F))
         goto cleanup;
 
     passed = 1;

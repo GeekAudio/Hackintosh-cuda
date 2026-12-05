@@ -2010,6 +2010,14 @@ struct gemm_plan {
     bool no_op;
 };
 
+static float
+read_half_gemm_scale(const void *scale)
+{
+    _Float16 value;
+    memcpy(&value, scale, sizeof(value));
+    return (float)value;
+}
+
 static cublasStatus_t
 prepare_gemm(cublasHandle_t candidate,
              cublasOperation_t transa,
@@ -2047,7 +2055,11 @@ prepare_gemm(cublasHandle_t candidate,
         return CUBLAS_STATUS_NOT_SUPPORTED;
     if (!known_compute_type(compute_type) || !known_gemm_algorithm(algorithm))
         return CUBLAS_STATUS_INVALID_VALUE;
-    if (compute_type != CUBLAS_COMPUTE_32F || algorithm != CUBLAS_GEMM_DEFAULT)
+    const bool half_compute = compute_type == CUBLAS_COMPUTE_16F &&
+                              a_type == CUDA_R_16F && c_type == CUDA_R_16F;
+    if ((compute_type != CUBLAS_COMPUTE_32F && !half_compute) ||
+        (algorithm != CUBLAS_GEMM_DEFAULT &&
+         algorithm != CUBLAS_GEMM_DEFAULT_TENSOR_OP))
         return CUBLAS_STATUS_NOT_SUPPORTED;
     if (handle->pointer_mode != CUBLAS_POINTER_MODE_HOST)
         return CUBLAS_STATUS_NOT_SUPPORTED;
@@ -2064,8 +2076,12 @@ prepare_gemm(cublasHandle_t candidate,
     plan->lda = lda;
     plan->ldb = ldb;
     plan->ldc = ldc;
-    plan->alpha = *(const float *)alpha;
-    plan->beta = *(const float *)beta;
+    /* Non-pedantic FP16 GEMM takes binary16 scales. The kernel can
+     * accumulate in FP32 and convert the result to FP16 on store. */
+    plan->alpha = half_compute ? read_half_gemm_scale(alpha)
+                               : *(const float *)alpha;
+    plan->beta = half_compute ? read_half_gemm_scale(beta)
+                              : *(const float *)beta;
     plan->no_op = m == 0 || n == 0;
     plan->use_inputs = !plan->no_op && plan->alpha != 0.0f && k != 0;
     plan->op_a = transa == CUBLAS_OP_N ? 0 : 1;

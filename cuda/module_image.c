@@ -23,6 +23,7 @@
 #define NVK_FATBIN_WRAPPER_MAGIC UINT32_C(0x466243b1)
 #define NVK_SHT_NOBITS 8u
 #define NVK_PN_XNUM 0xffffu
+#define NVK_SHN_LORESERVE 0xff00u
 #define NVK_SHN_XINDEX 0xffffu
 
 struct FatbinWrapper64 {
@@ -178,7 +179,7 @@ static CUresult derive_cubin_size(const uint8_t *bounded_bytes,
     shstrndx = read_u16_le(header + 0x3e);
 
     if (ehsize < 64 || shnum == 0 ||
-        shnum > 4096 || phnum > 4096 ||
+        shnum >= NVK_SHN_LORESERVE || phnum > 4096 ||
         shstrndx == NVK_SHN_XINDEX || shstrndx >= shnum ||
         shentsize < 64 ||
         !multiply_u64(phentsize, phnum, &ph_table_size) ||
