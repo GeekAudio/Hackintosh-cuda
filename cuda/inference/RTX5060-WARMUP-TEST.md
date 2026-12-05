@@ -1,0 +1,155 @@
+# RTX 5060 warmup test kit
+
+This kit tests a candidate NVK renderer on the RTX 5060 (`sm_120`) against the
+published [Hackintosh-cuda v0.2.3 package](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.3).
+It can optionally replace that package's `sm_120` llama.cpp CUDA plugin in a
+private test copy. The published ZIP and its extracted directory remain intact.
+The kit does not run `install.sh` or change the user's active inference release.
+
+The package builder pins the base ZIP SHA-256 to
+`b797e4ca3791624e2741943ccbe45d50da3d0792bc080b4417bf391030203c9d` and verifies
+the base payload checksums. It derives the fixture from the original v0.2.3
+`sm_120` plugin at offset `0x19003d0`. The 10,003,928-byte module has SHA-256
+`bc8f1f9713eb1b27631ec4d5b5481a066fc14ae9a828884c72c9e4586ffa6d45`.
+The module import probe resolves the original FP16 entry
+`_ZL13mul_mat_vec_fI6__halffLi1ELi256ELb0ELb0EfEvPKT_PKT5_PKi31ggml_cuda_mm_fusion_args_devicePfi5uint3iiiSB_iiiSB_iiii`.
+
+## Create the overlay ZIP
+
+Use a candidate renderer built from the stated source revision with the section
+limit patch. The optional backend must be the `sm_120` llama.cpp plugin built
+from the RTX 5060 no-device-vprintf variant. The packager records both input and
+packaged hashes. It ad-hoc signs a staged copy only when the supplied dylib does
+not already pass strict code-signature verification.
+
+```sh
+base="$HOME/Downloads/Hackintosh-cuda-v0.2.3.zip"
+renderer="/path/to/candidate/libvulkan_nouveau.dylib"
+backend="/path/to/candidate/libggml-cuda.dylib"
+output="$HOME/Downloads/rtx5060-warmup-test"
+
+bash ./cuda/inference/package-rtx5060-warmup-test.sh \
+  --base-zip "$base" \
+  --renderer "$renderer" \
+  --renderer-revision 454e5523744ac9f42ba4b4e62d1f5b57e8349a3c \
+  --renderer-patch "6fbaddc219274488446c4d5a78a37108497cf67f plus source patch" \
+  --backend "$backend" \
+  --backend-revision 0a10cc333aa19abaa4276fbabb6f7862304f04e8 \
+  --backend-note "sm_120 no-device-vprintf build with 78 rebuilt objects" \
+  --output-dir "$output"
+```
+
+The overlay only replaces the `sm_120` plugin in the private test copy created
+by the runner. `source/nvk-large-cubin-sections.patch` and `COMPONENTS.txt`
+record the renderer source change and input hashes. The package builder does
+not publish or change v0.2.3.
+
+## Run on RTX 5060
+
+Extract the published v0.2.3 ZIP and this overlay ZIP. Prepare a Qwen3-8B
+Q4_K_M GGUF model with enough free disk space for temporary copies and logs.
+Run the command from the extracted test-kit directory:
+
+```sh
+bash ./scripts/run-rtx5060-warmup-test.sh \
+  --base-dir "/path/to/Hackintosh-cuda-v0.2.3" \
+  --model "/path/to/Qwen3-8B-Q4_K_M.gguf"
+```
+
+The runner checks Intel x86_64 macOS, verifies the pinned base and overlay manifests, and
+requires the selected device to identify as an RTX 5060 with compute capability
+12.0. It copies v0.2.3 to a new results directory, applies the candidate
+plugin there, then sets `CUDA_VK_ICD_LIBRARY` to the candidate renderer in the
+test kit for each process. It does not install a package or write to the global
+inference directory. The original base checksums are checked again after all
+tests.
+
+The runner records each command and its output in a new results directory. It
+continues after individual test failures so the import probe, vector control,
+and both model configurations each produce a log. The Qwen runs keep model
+warmup enabled:
+
+1. Import the exact original FP16 MMV cubin and resolve its entry point.
+2. Run the `sm_120` vector control.
+3. Run Qwen3-8B with warmup enabled, `-c 256 -b 1 -ub 1 -n 20 --offline -lv 4`.
+4. Run Qwen3-8B again with `-b 64 -ub 8`.
+   Both logs must show 37/37 GPU layers, a warmup marker, and at least one
+   decode run.
+
+For command and package checks without starting CUDA, add `--dry-run`. Share
+`COMPONENTS.txt`, `target-probe.log`, `original-mmvf-module-import.log`,
+`sm120-vector-control.log`, and both `qwen3-warmup-*.log` files. The results
+directory also contains a large private copy of the base package. It is not
+needed for a test report.
+
+## 简体中文
+
+此测试包用于在 RTX 5060（`sm_120`）上验证候选 NVK 渲染器，基线为已发布的
+[Hackintosh-cuda v0.2.3](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.3)。
+可选地替换临时测试副本中的 `sm_120` llama.cpp CUDA 插件。脚本会保留原发布 ZIP
+和解压目录，不运行 `install.sh`，也不修改当前生效的推理版本。
+
+打包器锁定 v0.2.3 ZIP 的 SHA-256 为
+`b797e4ca3791624e2741943ccbe45d50da3d0792bc080b4417bf391030203c9d`，并检查包内文件校验和。
+失败镜像从 v0.2.3 `sm_120` 插件的 `0x19003d0` 偏移提取，大小为 10,003,928 字节，
+SHA-256 为 `bc8f1f9713eb1b27631ec4d5b5481a066fc14ae9a828884c72c9e4586ffa6d45`。
+导入测试会加载原始 FP16 模块，并解析入口
+`_ZL13mul_mat_vec_fI6__halffLi1ELi256ELb0ELb0EfEvPKT_PKT5_PKi31ggml_cuda_mm_fusion_args_devicePfi5uint3iiiSB_iiiSB_iiii`。
+
+### 生成 overlay ZIP
+
+准备带 section limit 补丁的候选 NVK 渲染器，以及对应的源版本。可选后端应为
+RTX 5060 no-device-vprintf 变体编译的 `sm_120` llama.cpp 插件。打包器会记录输入文件
+和 ZIP 内文件的哈希。如果候选 dylib 未通过严格签名校验，脚本只对暂存副本进行
+ad-hoc 签名。
+
+```sh
+base="$HOME/Downloads/Hackintosh-cuda-v0.2.3.zip"
+renderer="/path/to/candidate/libvulkan_nouveau.dylib"
+backend="/path/to/candidate/libggml-cuda.dylib"
+output="$HOME/Downloads/rtx5060-warmup-test"
+
+bash ./cuda/inference/package-rtx5060-warmup-test.sh \
+  --base-zip "$base" \
+  --renderer "$renderer" \
+  --renderer-revision 454e5523744ac9f42ba4b4e62d1f5b57e8349a3c \
+  --renderer-patch "6fbaddc219274488446c4d5a78a37108497cf67f plus source patch" \
+  --backend "$backend" \
+  --backend-revision 0a10cc333aa19abaa4276fbabb6f7862304f04e8 \
+  --backend-note "sm_120 no-device-vprintf build with 78 rebuilt objects" \
+  --output-dir "$output"
+```
+
+该 overlay 只会覆盖运行脚本创建的临时副本中的 `sm_120` 插件。包内
+`source/nvk-large-cubin-sections.patch` 和 `COMPONENTS.txt` 会记录渲染器补丁及输入哈希。
+脚本不会发布测试包或修改 v0.2.3。
+
+### 在 RTX 5060 上运行
+
+分别解压公开 v0.2.3 ZIP 和本 overlay ZIP，并准备 Qwen3-8B Q4_K_M GGUF 模型。
+运行前请为临时副本和日志预留足够磁盘空间。在测试包目录执行：
+
+```sh
+bash ./scripts/run-rtx5060-warmup-test.sh \
+  --base-dir "/path/to/Hackintosh-cuda-v0.2.3" \
+  --model "/path/to/Qwen3-8B-Q4_K_M.gguf"
+```
+
+脚本检查 Intel x86_64 macOS，验证固定版本的基线和测试包清单，并确认设备为计算能力
+12.0 的 RTX 5060。它会将 v0.2.3 复制到新的结果目录，在副本中替换可选后端，并将
+`CUDA_VK_ICD_LIBRARY` 指向测试包里的候选渲染器。脚本不会安装软件或写入全局推理目录。
+测试结束后会再次检查原始基线文件，确认校验和未变。
+
+每次运行会创建独立结果目录并保存命令及日志。单项失败不会阻止后续测试，因此模块导入、
+向量对照和两种模型配置都会分别留下日志。Qwen 测试会保留模型预热：
+
+1. 导入原始 FP16 MMV cubin 并解析入口函数。
+2. 运行 `sm_120` 向量对照。
+3. 使用 `-c 256 -b 1 -ub 1 -n 20 --offline -lv 4` 运行 Qwen3-8B，并保留预热。
+4. 使用 `-b 64 -ub 8` 再次运行。两份日志都必须显示 GPU 37/37 层、预热标记，
+   以及至少一次解码运行。
+
+若只需检查命令和包结构而不启动 CUDA，可添加 `--dry-run`。反馈时请提供
+`COMPONENTS.txt`、`target-probe.log`、`original-mmvf-module-import.log`、
+`sm120-vector-control.log` 和两个 `qwen3-warmup-*.log`。结果目录内的基线包副本较大，
+无需随报告发送。
