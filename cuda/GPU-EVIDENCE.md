@@ -156,6 +156,13 @@ count was 94/95 on each renderer. Both rejected `generic_address_spaces` at the
 current Blackwell package byte for byte. Verify matrix numerics and execute a
 model with the native Blackwell llama.cpp backend to complete acceptance.
 
+On a separate RTX 5060 8 GB (`10de:2d05`) running macOS 27.2, NullMoth
+reported Qwen3-8B Q4_K_M inference with all 37 layers on CUDA0 using a
+patched v0.2.1 build. The 604-token prompt at `-ub 512` ran at 1,215
+tokens/s, and generation reached 74.6 tokens/s with the matching renderer.
+The report lists 22,499 passing llama.cpp backend checks. These measurements
+apply to the reported CUDA and renderer combination.
+
 ## 简体中文
 
 按[显卡移植指南](GPU-PORTING.md#简体中文)确定推理适配要改的代码和需要检查的文件。
@@ -292,3 +299,9 @@ CUDA_VK_ICD_LIBRARY="$renderer" cuda/build/vector_add --memory cuda/kernels/vect
 唯一失败的是 `generic_address_spaces` 的 `read_local` 入口。附件中的向量镜像与
 两个 cuBLASLt GEMM 镜像均与现有 Blackwell 包逐字节一致。完成推理验收还需验证
 矩阵数值，并通过原生 Blackwell llama.cpp 后端运行整模型。
+
+NullMoth 另在 RTX 5060 8 GB（`10de:2d05`）和 macOS 27.2 上报告了
+v0.2.1 补丁构建的 Qwen3-8B Q4_K_M 推理结果，37 层均在 CUDA0 上运行。
+604 token 的提示词以 `-ub 512` 达到 1,215 token/s，使用对应渲染器时的生成速度为
+74.6 token/s。报告记录了 llama.cpp 后端 22,499 项检查全部通过。这组数据对应报告中的
+CUDA 与渲染器组合。

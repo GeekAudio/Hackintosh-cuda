@@ -34,7 +34,9 @@ kit_root=$(cd "$script_root" && pwd -P)
 base_dir=$(cd "$base_dir" && pwd -P)
 model=$(cd "$(dirname "$model")" && printf '%s/%s\n' "$PWD" "$(basename "$model")")
 [[ -f $model && -r $model ]] || { printf 'Model is not readable: %s\n' "$model" >&2; exit 1; }
-[[ $(/usr/bin/uname -s) == Darwin && $(/usr/bin/uname -m) == x86_64 ]] || {
+[[ $(/usr/bin/uname -s) == Darwin &&
+   $(/usr/sbin/sysctl -n hw.cputype 2>/dev/null) == 7 &&
+   $(/usr/sbin/sysctl -in sysctl.proc_translated 2>/dev/null || true) != 1 ]] || {
     printf '%s\n' 'This test kit requires Intel x86_64 macOS.' >&2
     exit 1
 }

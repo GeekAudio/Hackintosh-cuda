@@ -3207,8 +3207,17 @@ cuda_vk_buffer_copy(CudaVkBuffer *destination,
         (destination == source && destination_offset == source_offset))
         return 0;
 
+    const bool overlapping = source->buffer == destination->buffer &&
+        source_offset < destination_offset + size &&
+        destination_offset < source_offset + size;
+    /* Avoid reading large device-local ranges through the CPU's VRAM mapping.
+     * Vulkan copies require disjoint regions, so overlapping mapped ranges
+     * still use memmove below. */
+    const bool copy_in_vram = size >= 16u * 1024u && !overlapping &&
+        ((source->memory_flags | destination->memory_flags) &
+         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
     if (source->sparse_memory_types || destination->sparse_memory_types ||
-        source->borrowed || destination->borrowed) {
+        source->borrowed || destination->borrowed || copy_in_vram) {
         uint64_t serial;
         int result = cuda_vk_buffer_copy_async(destination, destination_offset, source,
                                               source_offset, size, &serial, error, error_capacity);

@@ -15,7 +15,8 @@ case "$mode" in
         exit 0 ;;
     *) fail 'Run install.sh --help for usage.' ;;
 esac
-[[ $(uname -s) == Darwin && $(uname -m) == x86_64 &&
+[[ $(/usr/bin/uname -s) == Darwin &&
+   $(/usr/sbin/sysctl -n hw.cputype 2>/dev/null) == 7 &&
    $(/usr/sbin/sysctl -in sysctl.proc_translated 2>/dev/null || true) != 1 ]] ||
     fail 'This package requires an Intel Mac running macOS.'
 
