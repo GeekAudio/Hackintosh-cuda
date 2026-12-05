@@ -90,34 +90,15 @@ static int readVersion(NSString *library, NSMutableSet<NSString *> *locations) {
     return version;
 }
 
-static BOOL reportHasMatchingSlot(NSArray *reports, uint32_t deviceID, NSString *slot) {
-    NSString *expectedID = [NSString stringWithFormat:@"0x%04x", deviceID];
-    for (NSDictionary *report in reports) {
-        for (NSDictionary *gpu in report[@"_items"]) {
-            id reportedID = gpu[@"spdisplays_device-id"];
-            if ([reportedID isKindOfClass:NSString.class] &&
-                [reportedID caseInsensitiveCompare:expectedID] == NSOrderedSame &&
-                [gpu[@"sppci_slot_name"] isEqual:slot] &&
-                gpu[@"spdisplays_mtlgpufamilysupport"]) return YES;
-        }
-    }
-    return NO;
-}
-
-static NSString *checkReport(uint32_t deviceID, NSString *slot) {
-    NSTask *task = [[NSTask alloc] init];
-    NSPipe *output = [NSPipe pipe];
-    task.executableURL = [NSURL fileURLWithPath:@"/usr/sbin/system_profiler"];
-    task.arguments = @[@"-timeout", @"15", @"-xml", @"SPDisplaysDataType"];
-    task.standardOutput = output;
-    task.standardError = NSFileHandle.fileHandleWithNullDevice;
-    if (![task launchAndReturnError:nil]) return @"report launch failed";
-    NSData *data = [output.fileHandleForReading readDataToEndOfFile];
-    [task waitUntilExit];
-    if (task.terminationStatus) return @"report failed";
-    NSArray *reports = [NSPropertyListSerialization propertyListWithData:data
-                           options:NSPropertyListImmutable format:NULL error:nil];
-    return reportHasMatchingSlot(reports, deviceID, slot) ? @"matched" : @"report mismatch";
+static BOOL reportMatches(io_service_t service, uint64_t entryID, uint32_t version) {
+    id report = property(service, @"CUDASlotInfoReport");
+    if (!version) return !report;
+    if (![report isKindOfClass:NSDictionary.class]) return NO;
+    NSDictionary *fields = report;
+    id reportedID = fields[@"RegistryID"];
+    id reportedVersion = fields[@"Version"];
+    return [reportedID isKindOfClass:NSNumber.class] && [reportedID unsignedLongLongValue] == entryID &&
+        [reportedVersion isKindOfClass:NSNumber.class] && [reportedVersion unsignedIntValue] == version;
 }
 
 static int syncCard(io_service_t card, io_service_t service, NSString *mode,
@@ -127,13 +108,10 @@ static int syncCard(io_service_t card, io_service_t service, NSString *mode,
     NSString *pci = property(card, @"pcidebug");
     NSString *slot = slotText(card);
     uint32_t deviceID = pciNumber(card, @"device-id");
-    if (!slot.length || ![pci isKindOfClass:NSString.class] || !deviceID || deviceID > UINT16_MAX) return 4;
-    NSString *original = [slot componentsSeparatedByString:@"\n"].firstObject;
-    NSString *expected = version ? [NSString stringWithFormat:@"%@\n  CUDA 支持：\t%d.%d（兼容接口）",
-                                     original, version / 1000, version % 1000 / 10] : original;
+    if (![pci isKindOfClass:NSString.class] || !deviceID || deviceID > UINT16_MAX) return 4;
     if ([mode isEqual:@"--probe"]) {
-        printf("PCI=%s RegistryID=%llu Version=%d Service=%s Device=10de:%04x\n%s\n", pci.UTF8String,
-            entryID, version, service ? "loaded" : "absent", deviceID, expected.UTF8String);
+        printf("PCI=%s RegistryID=%llu Version=%d Service=%s Device=10de:%04x\n", pci.UTF8String,
+            entryID, version, service ? "loaded" : "absent", deviceID);
         return version ? 0 : 5;
     }
     NSDictionary *message = @{@"RegistryID": @(entryID), @"Version": @(version)};
@@ -141,16 +119,10 @@ static int syncCard(io_service_t card, io_service_t service, NSString *mode,
     NSString *actual = slotText(card) ?: @"";
     NSString *result;
     if (kr) result = [NSString stringWithFormat:@"IOKit 0x%08x", kr];
-    else if (![actual isEqual:expected]) result = @"registry mismatch";
-    else if (version) result = checkReport(deviceID, expected);
+    else if (![actual isEqual:(slot ?: @"")]) result = @"slot metadata changed";
+    else if (!reportMatches(service, entryID, version)) result = @"registry mismatch";
+    else if (version) result = @"matched";
     else result = [mode isEqual:@"--clear"] ? @"cleared" : @"CUDA device or SDK unavailable";
-    if (!kr && version && ![result isEqual:@"matched"]) {
-        NSDictionary *reset = @{@"RegistryID": @(entryID), @"Version": @0};
-        kern_return_t restored = IORegistryEntrySetCFProperties(service, (__bridge CFTypeRef)reset);
-        actual = slotText(card) ?: @"";
-        result = [result stringByAppendingString:!restored && [actual isEqual:original]
-                  ? @" (restored)" : @" (restore failed)"];
-    }
     NSDictionary *state = @{@"Time": NSDate.date, @"PCI": pci, @"SDK": stamp, @"RegistryID": @(entryID),
                             @"Version": @(version), @"Slot": actual, @"Report": result};
     if (![state writeToFile:stateFile atomically:YES]) return 6;
@@ -164,6 +136,14 @@ static int run(NSString *mode) {
     if (!service && !probe) {
         fprintf(stderr, "CUDASlotInfo service unavailable\n");
         return 2;
+    }
+    if (service && !probe) {
+        id protocol = property(service, @"CUDASlotInfoProtocol");
+        if (![protocol isKindOfClass:NSNumber.class] || [protocol unsignedIntValue] != 2) {
+            fprintf(stderr, "CUDASlotInfo kext and sync tool must be updated together\n");
+            IOObjectRelease(service);
+            return 2;
+        }
     }
     NSString *base = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/GeekAudio"];
     NSString *stateFile = [base stringByAppendingPathComponent:@"CUDASlotInfo/status.plist"];
@@ -179,7 +159,7 @@ static int run(NSString *mode) {
         [previous[@"Report"] isEqual:@"matched"] && [previous[@"Version"] intValue] > 0) {
         io_service_t previousCard = findCard(nil, previousID);
         if (previousCard) {
-            BOOL unchanged = [slotText(previousCard) isEqual:previous[@"Slot"]];
+            BOOL unchanged = reportMatches(service, previousID, [previous[@"Version"] unsignedIntValue]);
             IOObjectRelease(previousCard);
             if (unchanged) {
                 IOObjectRelease(service);
