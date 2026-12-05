@@ -90,11 +90,16 @@ int main(int argc, char **argv)
                                           128u * 1024u) != 99u * 1024u ||
         nvk_cuda_device_optin_shared_limit(86, 128u * 1024u) != 99u * 1024u ||
         nvk_cuda_device_optin_shared_limit(89, 0) != 0 ||
-        nvk_cuda_device_optin_shared_limit(120, 128u * 1024u) != 0) {
+        nvk_cuda_device_optin_shared_limit(nvk_cuda_device_sm(0x10de, 0x2f06),
+                                          48u * 1024u) != 48u * 1024u ||
+        nvk_cuda_device_optin_shared_limit(nvk_cuda_device_sm(0x10de, 0x2c02),
+                                          128u * 1024u) != 99u * 1024u ||
+        nvk_cuda_device_optin_shared_limit(120, 0) != 0 ||
+        nvk_cuda_device_optin_shared_limit(0, 48u * 1024u) != 0) {
         fputs("device opt-in shared-memory limit mismatch\n", stderr);
         return 1;
     }
-    puts("PASS Ada and Ampere shared-memory limits respect NVK and architecture");
+    puts("PASS Ampere, Ada and Blackwell opt-in limits respect NVK and architecture");
     if (argc == 2) {
         FILE *input = fopen(argv[1], "rb");
         if (!input) {

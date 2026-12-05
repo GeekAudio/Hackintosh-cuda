@@ -12,11 +12,12 @@ Usage:
     --output-dir <directory> \
     [--backend libggml-cuda.dylib \
      --backend-revision <source-revision> \
-     --backend-note <short-build-description>]
+     --backend-note <short-build-description>] \
+    [--driver libcuda_nvk.dylib --driver-revision <source-revision>]
 
-Creates an overlay test ZIP. It does not modify the base release or install
-anything. The optional backend replaces only the sm_120 inference plugin in
-the temporary test copy made by the included runner.
+Creates an overlay test ZIP for a temporary copy of the base release.
+Supplying a Driver API dylib adds the shared-memory regression probe and
+creates the v2 kit.
 EOF
 }
 
@@ -28,6 +29,8 @@ output_dir=''
 backend=''
 backend_revision='not-supplied'
 backend_note='not-supplied'
+driver=''
+driver_revision=''
 
 while (($#)); do
     case "$1" in
@@ -39,6 +42,8 @@ while (($#)); do
         --backend) (($# >= 2)) || { usage >&2; exit 2; }; backend=$2; shift 2 ;;
         --backend-revision) (($# >= 2)) || { usage >&2; exit 2; }; backend_revision=$2; shift 2 ;;
         --backend-note) (($# >= 2)) || { usage >&2; exit 2; }; backend_note=$2; shift 2 ;;
+        --driver) (($# >= 2)) || { usage >&2; exit 2; }; driver=$2; shift 2 ;;
+        --driver-revision) (($# >= 2)) || { usage >&2; exit 2; }; driver_revision=$2; shift 2 ;;
         --help|-h) usage; exit 0 ;;
         *) printf 'Unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
     esac
@@ -62,8 +67,12 @@ if [[ -z $backend && $backend_note != not-supplied ]]; then
     printf '%s\n' '--backend-note requires --backend.' >&2
     exit 2
 fi
+if [[ ( -n $driver && -z $driver_revision ) || ( -z $driver && -n $driver_revision ) ]]; then
+    printf '%s\n' 'Pass --driver and --driver-revision together.' >&2
+    exit 2
+fi
 
-for value in "$renderer_revision" "$renderer_patch" "$backend_revision" "$backend_note"; do
+for value in "$renderer_revision" "$renderer_patch" "$backend_revision" "$backend_note" "$driver_revision"; do
     [[ $value != *$'\n'* && $value != *$'\r'* ]] || {
         printf '%s\n' 'Provenance values must be single-line text.' >&2
         exit 2
@@ -98,8 +107,16 @@ fi
 
 mkdir -p "$output_dir"
 output_dir=$(cd "$output_dir" && pwd -P)
-kit_name=Hackintosh-cuda-RTX5060-warmup-test-v0.2.3
-archive_name=Hackintosh-cuda-v0.2.3-RTX5060-warmup-test.zip
+kit_suffix=''
+kit_format=rtx5060-warmup-overlay-v1
+if [[ -n $driver ]]; then
+    lipo "$driver" -verify_arch x86_64 >/dev/null
+    codesign --verify --strict "$driver" >/dev/null
+    kit_suffix=-v2
+    kit_format=rtx5060-warmup-overlay-v2
+fi
+kit_name=Hackintosh-cuda-RTX5060-warmup-test-v0.2.3$kit_suffix
+archive_name=Hackintosh-cuda-v0.2.3-RTX5060-warmup-test$kit_suffix.zip
 [[ ! -e $output_dir/$archive_name && ! -e $output_dir/$archive_name.sha256 ]] || {
     printf 'Output already exists in %s\n' "$output_dir" >&2
     exit 1
@@ -157,15 +174,26 @@ renderer_package_sha=$(shasum -a 256 "$kit_root/renderer/libvulkan_nouveau.dylib
 
 backend_input_sha=not-supplied
 backend_package_sha=not-supplied
+overlay_bin="$kit_root/targets/sm_120/bin"
 if [[ -n $backend ]]; then
-    mkdir -p "$kit_root/targets/sm_120/bin"
-    cp -p "$backend" "$kit_root/targets/sm_120/bin/libggml-cuda.dylib"
+    mkdir -p "$overlay_bin"
+    cp -p "$backend" "$overlay_bin/libggml-cuda.dylib"
     backend_input_sha=$(shasum -a 256 "$backend" | awk '{print $1}')
     if ! codesign --verify --strict "$kit_root/targets/sm_120/bin/libggml-cuda.dylib" >/dev/null 2>&1; then
         codesign --force --sign - "$kit_root/targets/sm_120/bin/libggml-cuda.dylib" >/dev/null
     fi
     codesign --verify --strict "$kit_root/targets/sm_120/bin/libggml-cuda.dylib" >/dev/null
     backend_package_sha=$(shasum -a 256 "$kit_root/targets/sm_120/bin/libggml-cuda.dylib" | awk '{print $1}')
+fi
+
+if [[ -n $driver ]]; then
+    cuda_source=$(cd "$(dirname "$0")/.." && pwd -P)
+    mkdir -p "$overlay_bin"
+    cp -p "$driver" "$overlay_bin/libcuda_nvk.dylib"
+    xcrun clang -arch x86_64 -std=c11 -O2 -Wall -Wextra -Werror \
+        -I"$cuda_source/include" "$cuda_source/tests/device_attributes.c" \
+        -L"$overlay_bin" -lcuda_nvk -L"$base_root/targets/sm_120/bin" -lcudart_nvk \
+        '-Wl,-rpath,@loader_path' -o "$overlay_bin/device_attributes"
 fi
 
 cp -p "$(dirname "$0")/run-rtx5060-warmup-test.sh" "$kit_root/scripts/"
@@ -191,7 +219,7 @@ base_symlinks_sha=$(shasum -a 256 "$base_root/SYMLINKS" | awk '{print $1}')
     exit 1
 }
 {
-    printf 'format=rtx5060-warmup-overlay-v1\n'
+    printf 'format=%s\n' "$kit_format"
     printf 'base_release=https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.3\n'
     printf 'base_archive=Hackintosh-cuda-v0.2.3.zip\n'
     printf 'base_archive_sha256=%s\n' "$base_sha_actual"
@@ -207,6 +235,10 @@ base_symlinks_sha=$(shasum -a 256 "$base_root/SYMLINKS" | awk '{print $1}')
     printf 'backend_note=%s\n' "$backend_note"
     printf 'backend_input_sha256=%s\n' "$backend_input_sha"
     printf 'backend_overlay_sha256=%s\n' "$backend_package_sha"
+    if [[ -n $driver ]]; then
+        printf 'driver_source_revision=%s\n' "$driver_revision"
+        printf 'driver_overlay_sha256=%s\n' "$(shasum -a 256 "$overlay_bin/libcuda_nvk.dylib" | awk '{print $1}')"
+    fi
     printf 'fixture_source=base-sm_120-backend-offset-0x19003d0-size-10003928\n'
     printf 'fixture_sha256=bc8f1f9713eb1b27631ec4d5b5481a066fc14ae9a828884c72c9e4586ffa6d45\n'
     printf 'renderer_source_patch_sha256=%s\n' "$(shasum -a 256 "$kit_root/source/nvk-large-cubin-sections.patch" | awk '{print $1}')"

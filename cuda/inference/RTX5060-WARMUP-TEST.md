@@ -4,7 +4,14 @@ This kit tests a candidate NVK renderer on the RTX 5060 (`sm_120`) against the
 published [Hackintosh-cuda v0.2.3 package](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.3).
 It can optionally replace that package's `sm_120` llama.cpp CUDA plugin in a
 private test copy. The published ZIP and its extracted directory remain intact.
-The kit does not run `install.sh` or change the user's active inference release.
+The kit runs from the private copy without installing it.
+
+The v2 kit adds a Blackwell Driver API library for CUDA shared-memory opt-in.
+On RTX 5060, the first kit passed the original FP16 module import and the
+vector test. Both Qwen3-8B runs reached Softmax in warmup and stopped at
+`cudaFuncSetAttribute`. v2 caps the opt-in value at the NVK workgroup limit.
+Its probe checks that the Driver and Runtime report the same value before
+running both model cases.
 
 The package builder pins the base ZIP SHA-256 to
 `b797e4ca3791624e2741943ccbe45d50da3d0792bc080b4417bf391030203c9d` and verifies
@@ -39,8 +46,11 @@ bash ./cuda/inference/package-rtx5060-warmup-test.sh \
   --output-dir "$output"
 ```
 
-The overlay only replaces the `sm_120` plugin in the private test copy created
-by the runner. `source/nvk-large-cubin-sections.patch` and `COMPONENTS.txt`
+Add `--driver /path/to/libcuda_nvk.dylib --driver-revision <revision>` to
+build v2. The Driver library uses `KERNEL_SM=120` and the v0.2.3 runtime
+source with the updated `device_info.c` and `device_target.h`.
+The runner applies the plugin and Driver overlays to the private test copy.
+`source/nvk-large-cubin-sections.patch` and `COMPONENTS.txt`
 record the renderer source change and input hashes. The package builder does
 not publish or change v0.2.3.
 
@@ -70,7 +80,7 @@ and both model configurations each produce a log. The Qwen runs keep model
 warmup enabled:
 
 1. Import the exact original FP16 MMV cubin and resolve its entry point.
-2. Run the `sm_120` vector control.
+2. Run the `sm_120` vector control. The v2 kit also checks shared-memory attributes.
 3. Run Qwen3-8B with warmup enabled, `-c 256 -b 1 -ub 1 -n 20 --offline -lv 4`.
 4. Run Qwen3-8B again with `-b 64 -ub 8`.
    Both logs must show 37/37 GPU layers, a warmup marker, and at least one
@@ -78,16 +88,20 @@ warmup enabled:
 
 For command and package checks without starting CUDA, add `--dry-run`. Share
 `COMPONENTS.txt`, `target-probe.log`, `original-mmvf-module-import.log`,
-`sm120-vector-control.log`, and both `qwen3-warmup-*.log` files. The results
-directory also contains a large private copy of the base package. It is not
-needed for a test report.
+`sm120-vector-control.log`, both `qwen3-warmup-*.log` files, and
+`sm120-shared-memory.log` for v2.
 
 ## 简体中文
 
 此测试包用于在 RTX 5060（`sm_120`）上验证候选 NVK 渲染器，基线为已发布的
 [Hackintosh-cuda v0.2.3](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.3)。
 可选地替换临时测试副本中的 `sm_120` llama.cpp CUDA 插件。脚本会保留原发布 ZIP
-和解压目录，不运行 `install.sh`，也不修改当前生效的推理版本。
+和解压目录，直接在临时副本中运行。
+
+v2 加入支持 Blackwell 动态共享内存 opt-in 的 CUDA Driver API 库。RTX 5060
+在第一版测试包上已通过原始 FP16 模块导入和向量对照。两档 Qwen3-8B 测试
+均在预热的 Softmax `cudaFuncSetAttribute` 调用处中止。v2 会先核对 Driver
+和 Runtime 的共享内存属性，再跑两档模型测试。
 
 打包器锁定 v0.2.3 ZIP 的 SHA-256 为
 `b797e4ca3791624e2741943ccbe45d50da3d0792bc080b4417bf391030203c9d`，并检查包内文件校验和。
@@ -120,7 +134,9 @@ bash ./cuda/inference/package-rtx5060-warmup-test.sh \
   --output-dir "$output"
 ```
 
-该 overlay 只会覆盖运行脚本创建的临时副本中的 `sm_120` 插件。包内
+传入 `--driver /path/to/libcuda_nvk.dylib --driver-revision <revision>` 生成 v2。
+此库基于 v0.2.3 运行时源码和更新后的 `device_info.c`、`device_target.h`，
+使用 `KERNEL_SM=120` 构建。运行脚本会在临时副本中应用后端和 Driver 库。包内
 `source/nvk-large-cubin-sections.patch` 和 `COMPONENTS.txt` 会记录渲染器补丁及输入哈希。
 脚本不会发布测试包或修改 v0.2.3。
 
@@ -144,12 +160,12 @@ bash ./scripts/run-rtx5060-warmup-test.sh \
 向量对照和两种模型配置都会分别留下日志。Qwen 测试会保留模型预热：
 
 1. 导入原始 FP16 MMV cubin 并解析入口函数。
-2. 运行 `sm_120` 向量对照。
+2. 运行 `sm_120` 向量对照。v2 同时检查共享内存属性。
 3. 使用 `-c 256 -b 1 -ub 1 -n 20 --offline -lv 4` 运行 Qwen3-8B，并保留预热。
 4. 使用 `-b 64 -ub 8` 再次运行。两份日志都必须显示 GPU 37/37 层、预热标记，
    以及至少一次解码运行。
 
 若只需检查命令和包结构而不启动 CUDA，可添加 `--dry-run`。反馈时请提供
 `COMPONENTS.txt`、`target-probe.log`、`original-mmvf-module-import.log`、
-`sm120-vector-control.log` 和两个 `qwen3-warmup-*.log`。结果目录内的基线包副本较大，
-无需随报告发送。
+`sm120-vector-control.log` 和两个 `qwen3-warmup-*.log`。v2 还需提供
+`sm120-shared-memory.log`。

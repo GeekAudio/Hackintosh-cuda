@@ -18,12 +18,12 @@ static inline unsigned nvk_cuda_device_sm(uint32_t vendor, uint32_t device)
     }
 }
 
-/* GA102 and AD106 allow at most 99 KiB per block after opt-in.
+/* CUDA SM 8.6, 8.9 and 12.0 allow at most 99 KiB per block after opt-in.
  * The active NVK implementation can expose a lower workgroup limit. */
 static inline uint32_t nvk_cuda_device_optin_shared_limit(
     unsigned sm, uint32_t backend_limit)
 {
-    if (sm != 86 && sm != 89)
+    if (sm != 86 && sm != 89 && sm != 120)
         return 0;
     const uint32_t architectural_limit = 99u * 1024u;
     return backend_limit < architectural_limit ? backend_limit : architectural_limit;

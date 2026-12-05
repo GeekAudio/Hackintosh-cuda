@@ -83,19 +83,20 @@ ditto "$base_dir/." "$test_root"
 
 renderer="$kit_root/renderer/libvulkan_nouveau.dylib"
 [[ -f $renderer ]] || { printf 'Candidate renderer missing: %s\n' "$renderer" >&2; exit 1; }
-if [[ -f $kit_root/targets/sm_120/bin/libggml-cuda.dylib ]]; then
-    cp -p "$kit_root/targets/sm_120/bin/libggml-cuda.dylib" \
-        "$test_root/targets/sm_120/bin/libggml-cuda.dylib"
-fi
-
 target_bin="$test_root/targets/sm_120/bin"
+for component in libggml-cuda.dylib libcuda_nvk.dylib device_attributes; do
+    overlay="$kit_root/targets/sm_120/bin/$component"
+    if [[ -f $overlay ]]; then
+        cp -p "$overlay" "$target_bin/$component"
+    fi
+done
 renderer_env="$renderer"
 vector="$target_bin/vector_add"
 failure_image="$kit_root/fixtures/failing-image-0x19003d0.cubin"
 failure_entry='_ZL13mul_mat_vec_fI6__halffLi1ELi256ELb0ELb0EfEvPKT_PKT5_PKi31ggml_cuda_mm_fusion_args_devicePfi5uint3iiiSB_iiiSB_iiii'
 prompt='For a geography quiz, complete the sentence: The capital of France is Paris, and it is located in the region of ______.'
-model_args=(-m "$model" -ngl 37 -t 4 -c 256 -n 20 --offline -lv 4)
-case1_args=("${model_args[@]}" -b 1 -ub 1 -p "$prompt")
+model_args=(-m "$model" -ngl 37 -t 4 -c 256 -n 20 --temp 0 --no-conversation --offline -lv 4)
+case1_args=("${model_args[@]}" -b 1 -ub 1 -p 'The capital of France is')
 case2_args=("${model_args[@]}" -b 64 -ub 8 -p "$prompt")
 failed=0
 
@@ -145,6 +146,12 @@ if ((!dry_run)); then
 fi
 run_case original-mmvf-module-import "$vector" --import-only "$failure_image" "$failure_entry"
 run_case sm120-vector-control "$vector" "$test_root/targets/sm_120/cuda/kernels/vector_add.sm_120.cubin"
+if [[ -x $kit_root/targets/sm_120/bin/device_attributes ]]; then
+    run_case sm120-shared-memory "$target_bin/device_attributes"
+    if ((!dry_run)) && ! grep -qF 'PASS sm_120 shared memory' "$results_dir/sm120-shared-memory.log"; then
+        failed=1
+    fi
+fi
 run_case qwen3-warmup-b1-ub1 "$test_root/llama-infer" "${case1_args[@]}"
 if ((!dry_run)); then
     for pattern in \

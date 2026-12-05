@@ -90,7 +90,8 @@ main(void)
         return 1;
     }
 
-    if (properties.major == 8 && (properties.minor == 6 || properties.minor == 9)) {
+    if ((properties.major == 8 && (properties.minor == 6 || properties.minor == 9)) ||
+        (properties.major == 12 && properties.minor == 0)) {
         int driver_limit = -1;
         int runtime_limit = -1;
         if (!check_driver(cuDeviceGetAttribute(
