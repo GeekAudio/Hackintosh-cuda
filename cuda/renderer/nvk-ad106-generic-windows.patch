@@ -1,0 +1,16 @@
+diff --git a/nvk/dlss/patch_dlss_cache.py b/nvk/dlss/patch_dlss_cache.py
+index e5218497..25d57bfa 100644
+--- a/nvk/dlss/patch_dlss_cache.py
++++ b/nvk/dlss/patch_dlss_cache.py
+@@ -1024,8 +1024,9 @@ edit("src/nouveau/vulkan/nvk_cubin.c",
+ """,
+      """      w[0x37c / 4] = align(function_info->slm_size, 16);   /* stack top: see edit 9 */
+    } else if (root_size >= 0x2c) {
+-      if (function->module->info->sm == 86) {
+-         /* SM86 CUDA generic shared/local pointers use these CB0 window addresses.
++      const unsigned sm = function->module->info->sm;
++      if (sm == 86 || sm == 89) {
++         /* Ampere and Ada share this CUDA CB0 window layout.
+           * Match the windows configured by the compute queue. */
+          const uint64_t smem_window = 0xfeull << 24;
+          const uint64_t lmem_window = 0xffull << 24;

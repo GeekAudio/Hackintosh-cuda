@@ -14,8 +14,12 @@ OS, and driver combination.
 | GeForce RTX 5080 16 GB (GB203) | `10de:2c02` | `sm_120` | Preview | A community report on macOS 26.7.1 (`25G241`) covers native `vector_add`, `gemm_ex`, and `cublaslt_matmul`. A subsequent community model inference pass was reported. The integrated ZIP uses the installed NVK renderer and awaits a package-specific model run on RTX 5080. |
 | GeForce RTX 5060 8 GB (GB206) | `10de:2f06` | `sm_120` | Vector execution verified by the community | On macOS 26.7.3 (`25G342`), native `vector_add` passed with system NVK 3.0.5 and bundled NVK `f1bf426d`. Both imported 94/95 community cubins. The launcher uses the installed NVK and selects the Blackwell backend. Full-model execution with that package is pending. [Kernel evidence](GPU-EVIDENCE.md#rtx-5060-blackwell-kernel-results) |
 
-The RTX 4060 Ti 16 GB variant (`10de:2805`) awaits a hardware run. The Ada
-`generic_address_spaces` timeout is tracked in [Issue #3](https://github.com/GeekAudio/Hackintosh-cuda/issues/3).
+On the RTX 4060 Ti 8 GB, the Ada window initialization passed
+`generic_local` and `generic_shared` independently (128 values each) and
+together (256 values), including the output guards. The 16 GB variant
+(`10de:2805`) awaits a hardware run.
+[Hardware report](https://github.com/GeekAudio/Hackintosh-cuda/issues/3#issuecomment-7430003506) ·
+[Renderer patch](renderer/nvk-ad106-generic-windows.patch)
 
 Other boards require individual evidence. NVIDIA publishes [PCI IDs](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/main/README.md) and [compute capabilities](https://developer.nvidia.com/cuda/gpus).
 
@@ -62,8 +66,11 @@ GPU 数值执行和整模型推理。表中每项结论只适用于记录的硬�
 | RTX 5080 16 GB（`10de:2c02`） | `sm_120` | 预览。社区在 macOS 26.7.1（`25G241`）上报告通过原生 `vector_add`、`gemm_ex` 和 `cublaslt_matmul`，随后反馈模型推理通过。整合 ZIP 使用系统 NVK，仍需用该 ZIP 在 RTX 5080 上复测模型推理。 |
 | RTX 5060 8 GB（`10de:2f06`） | `sm_120` | 社区在 macOS 26.7.3（`25G342`）用系统 NVK 3.0.5 和包内 NVK `f1bf426d` 均通过原生 `vector_add`，各导入 94/95 个社区镜像。启动器使用系统 NVK 并选择 Blackwell 后端，候选包整模型推理待真机验证。[内核实测](GPU-EVIDENCE.md#rtx-5060-blackwell-内核实测) |
 
-RTX 4060 Ti 16 GB（`10de:2805`）待真机验证。Ada 的
-`generic_address_spaces` 超时见 [Issue #3](https://github.com/GeekAudio/Hackintosh-cuda/issues/3)。
+RTX 4060 Ti 8 GB 的 Ada 地址窗口修复已通过独立的 `generic_local` 和
+`generic_shared`（各 128 个结果）与组合测试（256 个结果），输出边界均通过。
+16 GB 版（`10de:2805`）待真机验证。
+[真机报告](https://github.com/GeekAudio/Hackintosh-cuda/issues/3#issuecomment-7430003506) ·
+[渲染器补丁](renderer/nvk-ad106-generic-windows.patch)
 
 其他板卡需要各自的验证证据。查阅 NVIDIA 的
 [PCI ID 列表](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/main/README.md)和
