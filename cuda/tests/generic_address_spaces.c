@@ -84,9 +84,9 @@ int main(int argc, char **argv)
     if (failed)
         return 1;
     if (strcmp(mode, "local") == 0)
-        puts("PASS generic local addresses, 256 guarded GPU values");
+        printf("PASS generic local addresses, %u guarded GPU values\n", (unsigned)lane_count);
     else if (strcmp(mode, "shared") == 0)
-        puts("PASS generic shared addresses, 256 guarded GPU values");
+        printf("PASS generic shared addresses, %u guarded GPU values\n", (unsigned)lane_count);
     else
         puts("PASS generic shared and local addresses, 256 guarded GPU values");
     return 0;
