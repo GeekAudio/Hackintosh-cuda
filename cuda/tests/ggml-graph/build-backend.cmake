@@ -72,35 +72,42 @@ if(GGML_CUDA_GRAPHS)
     list(APPEND compile_flags -DGGML_CUDA_USE_GRAPHS)
 endif()
 set(arch_inputs)
-if(NVK_CUDA_GPU_ARCH STREQUAL "sm_120")
-    # Native block-scaled FP4 instructions require sm_120a. Use upstream's
-    # generic FP4 path in both host dispatch and device code for plain sm_120.
-    file(REAL_PATH "${cuda_src}/common.cuh" blackwell_header)
-    file(SHA256 "${blackwell_header}" common_header_sha)
+if(NVK_CUDA_GPU_ARCH STREQUAL "sm_89" OR NVK_CUDA_GPU_ARCH STREQUAL "sm_120")
+    file(REAL_PATH "${cuda_src}/common.cuh" common_header)
+    file(SHA256 "${common_header}" common_header_sha)
     if(NOT common_header_sha STREQUAL "f6dba891a7126a071ed1d8c94a58c248ab4c5f621692e0cf8c97ccf5640444d9")
-        message(FATAL_ERROR "The Blackwell compatibility overlay requires the pinned b12921 common.cuh")
+        message(FATAL_ERROR "The CUDA compatibility overlay requires the pinned b12921 common.cuh")
     endif()
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${blackwell_header}")
-    file(READ "${blackwell_header}" blackwell_header_text)
-    string(REPLACE "#    define BLACKWELL_MMA_AVAILABLE"
-        "/* The plain sm_120 build uses the generic FP4 kernels. */"
-        blackwell_header_text "${blackwell_header_text}")
-    string(REPLACE [=[    return GGML_CUDA_CC_IS_NVIDIA(cc) && ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_BLACKWELL &&
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${common_header}")
+    file(READ "${common_header}" common_header_text)
+    if(NVK_CUDA_GPU_ARCH STREQUAL "sm_89")
+        # Keep the unsupported-device trap without importing CUDA device vprintf.
+        string(REPLACE
+            "#define NO_DEVICE_CODE no_device_code(__FILE__, __LINE__, __FUNCTION__, __CUDA_ARCH__, STRINGIZE(__CUDA_ARCH_LIST__))"
+            "#define NO_DEVICE_CODE __trap()"
+            common_header_text "${common_header_text}")
+    else()
+        # Plain sm_120 uses upstream's generic FP4 path in host and device code.
+        string(REPLACE "#    define BLACKWELL_MMA_AVAILABLE"
+            "/* The plain sm_120 build uses the generic FP4 kernels. */"
+            common_header_text "${common_header_text}")
+        string(REPLACE [=[    return GGML_CUDA_CC_IS_NVIDIA(cc) && ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_BLACKWELL &&
            ggml_cuda_highest_compiled_arch(cc) < GGML_CUDA_CC_RUBIN;]=]
-        "    GGML_UNUSED(cc);\n    return false;"
-        blackwell_header_text "${blackwell_header_text}")
-    set(blackwell_compatible_header "${CMAKE_CURRENT_BINARY_DIR}/blackwell-common.cuh")
-    file(CONFIGURE OUTPUT "${blackwell_compatible_header}" CONTENT "@blackwell_header_text@" @ONLY)
-    set(arch_overlay "${CMAKE_CURRENT_BINARY_DIR}/blackwell-overlay.json")
-    foreach(path_var IN ITEMS blackwell_header blackwell_compatible_header)
+            "    GGML_UNUSED(cc);\n    return false;"
+            common_header_text "${common_header_text}")
+    endif()
+    set(compatible_header "${CMAKE_CURRENT_BINARY_DIR}/${NVK_CUDA_GPU_ARCH}-common.cuh")
+    file(CONFIGURE OUTPUT "${compatible_header}" CONTENT "@common_header_text@" @ONLY)
+    set(arch_overlay "${CMAKE_CURRENT_BINARY_DIR}/${NVK_CUDA_GPU_ARCH}-overlay.json")
+    foreach(path_var IN ITEMS common_header compatible_header)
         string(REPLACE "\\" "\\\\" escaped "${${path_var}}")
         string(REPLACE "\"" "\\\"" ${path_var}_json "${escaped}")
     endforeach()
     file(CONFIGURE OUTPUT "${arch_overlay}" CONTENT [=[
-{"version":0,"use-external-names":false,"roots":[{"type":"file","name":"@blackwell_header_json@","external-contents":"@blackwell_compatible_header_json@"}]}
+{"version":0,"use-external-names":false,"roots":[{"type":"file","name":"@common_header_json@","external-contents":"@compatible_header_json@"}]}
 ]=] @ONLY)
     list(APPEND compile_flags -ivfsoverlay "${arch_overlay}")
-    list(APPEND arch_inputs "${arch_overlay}" "${blackwell_compatible_header}")
+    list(APPEND arch_inputs "${arch_overlay}" "${compatible_header}")
 endif()
 file(GLOB public_headers CONFIGURE_DEPENDS "${GGML_SOURCE_DIR}/include/*.h" "${GGML_SOURCE_DIR}/src/*.h")
 file(GLOB_RECURSE cuda_headers CONFIGURE_DEPENDS "${cuda_src}/*.cuh" "${cuda_src}/*.h" "${cuda_src}/*.hpp")
@@ -134,12 +141,12 @@ foreach(unit IN LISTS units)
             DEPENDS "${unit}" "${max_alloc_adapter_recipe}" "${max_alloc_adapter_patcher}"
                 "${CMAKE_CURRENT_LIST_DIR}/source.sha256"
                 "${COMPILE_CU_OBJECT}" "${entry_checker}" "${quantize_ptxjit}"
-                "${quantize_make_nvfatbin}" ${cuda_headers} ${public_headers} ${arch_inputs}
+                "${quantize_make_nvfatbin}" ${cuda_headers} ${public_headers}
             VERBATIM)
         list(APPEND objects "${object}")
-    # The Blackwell image has no legacy no_device_code/vprintf helper. Keep
-    # its complete upstream image and registrations in the regular rule.
-    elseif("${relative_unit}" STREQUAL "quantize.cu" AND NOT NVK_CUDA_GPU_ARCH STREQUAL "sm_120")
+    # The Ampere recipe isolates the Q8 entries from the diagnostic helper.
+    # Ada and Blackwell link the complete quantize image in the regular rule.
+    elseif("${relative_unit}" STREQUAL "quantize.cu" AND NVK_CUDA_GPU_ARCH STREQUAL "sm_86")
         foreach(input IN ITEMS "${quantize_split_recipe}" "${quantize_split_assembler}"
                 "${CMAKE_CURRENT_LIST_DIR}/quantize-registration-abi.txt"
                 "${CMAKE_CURRENT_LIST_DIR}/quantize-split-glue.c.in"

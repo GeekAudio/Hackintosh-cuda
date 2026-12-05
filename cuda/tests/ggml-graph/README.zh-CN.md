@@ -85,7 +85,11 @@ cmake --build full-build --target ggml-cuda --parallel 2
 严格链接会在应用启动前诊断缺失的导入。链接成功后，仍需让图客户端加载
 `full-build/libggml-cuda.dylib` 检查数值执行。
 
-`quantize.cu` 构建规则为 llama.cpp b12921 使用固定源码的多镜像流程。它要求上游文件
+`sm_89` 构建使用针对固定版本的头文件覆盖。遇到不支持的设备代码时，
+GPU 仍会触发 trap。移除会引入 `vprintf` 的设备诊断调用后，Ada 的
+`quantize.cu` 可用一个镜像保留全部量化入口。
+
+在 `sm_86` 上，`quantize.cu` 构建规则为 llama.cpp b12921 使用固定源码的多镜像流程。它要求上游文件
 与 `source.sha256` 中的 `quantize.cu` 哈希完全匹配，并保持
 `quantize-registration-abi.txt` 中的 38 名称 Darwin 主机注册 ABI。
 编译器生成的主机模块保留全部 38 个注册及目标架构的完整原始镜像。
