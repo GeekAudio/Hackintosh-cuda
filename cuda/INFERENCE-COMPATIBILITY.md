@@ -51,6 +51,14 @@ renderer with that host configuration.
 - The official dylib lacks the experimental module-global bridge used by
   the developer SDK. Its coverage here is the tested inference path.
 
+The RTX 5060 v5 test overlay uses the same original v3.2 dylib. On the RTX
+3080, a vector cubin with a synthetic 4,097-section table passed file and
+memory loading and numerical checks after CUDA omitted its unreferenced
+Mercury suffix from the NVK import view. Qwen3-8B passed with all 37 layers
+on the GPU at `-ub 1`. The Ampere package's `-ub 8` warmup still fails at
+module import. The RTX 5060 full-model run awaits that GPU.
+[RTX 5060 test guide](inference/RTX5060-WARMUP-TEST.md)
+
 Launch against the selected upstream dylib with the
 [process-level renderer option](inference/README.md#use-the-original-nullmoth-nvk).
 
@@ -100,5 +108,11 @@ NVK。本次结论适用于该环境下的上游用户态渲染库。
   在 CUDA Graph 开、关两种设置下生成的中、英文输出一致。llama.cpp 禁用了
   Flash Attention。
 - 官方 dylib 缺少开发 SDK 使用的实验性模块全局变量接口。此处的验证范围是上述推理路径。
+
+RTX 5060 v5 测试包使用同一个 v3.2 原版 dylib。在 RTX 3080 上，CUDA 在送入
+NVK 的副本中省略未被引用的 Mercury 尾部节后，添加合成尾节的向量 cubin
+以 4,097 节的输入通过文件加载、内存加载和数值检查。Qwen3-8B 在 `-ub 1` 以 GPU 37/37 层完成
+生成。Ampere 包的 `-ub 8` 仍在预热时导入模块失败。RTX 5060 整模型结果待该卡验证。
+[RTX 5060 测试指南](inference/RTX5060-WARMUP-TEST.md#简体中文)
 
 使用[进程级渲染库选项](inference/README.md#使用-nullmoth-原版-nvk)启动推理。

@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
     cat <<'EOF'
 Usage:
-  run-rtx5060-warmup-test.sh --base-dir <extracted-v0.2.3> --model <Qwen3-8B-Q4_K_M.gguf> [--results-dir <new-directory>] [--batch-boundary] [--dry-run]
+  run-rtx5060-warmup-test.sh --base-dir <extracted-v0.2.3> --model <Qwen3-8B-Q4_K_M.gguf> [--renderer <NVK-dylib>] [--results-dir <new-directory>] [--batch-boundary] [--dry-run]
 
 Runs the bundled NVK candidate against a private temporary copy of v0.2.3.
 No installer is run and no global inference directory is changed.
@@ -13,6 +13,7 @@ EOF
 
 base_dir=''
 model=''
+renderer_override=''
 results_dir=''
 dry_run=0
 batch_boundary=0
@@ -20,6 +21,7 @@ while (($#)); do
     case "$1" in
         --base-dir) (($# >= 2)) || { usage >&2; exit 2; }; base_dir=$2; shift 2 ;;
         --model) (($# >= 2)) || { usage >&2; exit 2; }; model=$2; shift 2 ;;
+        --renderer) (($# >= 2)) || { usage >&2; exit 2; }; renderer_override=$2; shift 2 ;;
         --results-dir) (($# >= 2)) || { usage >&2; exit 2; }; results_dir=$2; shift 2 ;;
         --dry-run) dry_run=1; shift ;;
         --batch-boundary) batch_boundary=1; shift ;;
@@ -72,6 +74,11 @@ expected_symlinks=$(sed -n 's/^base_symlinks_sha256=//p' "$kit_root/COMPONENTS.t
 }
 verify_payload "$base_dir"
 
+renderer="${renderer_override:-$kit_root/renderer/libvulkan_nouveau.dylib}"
+[[ -f $renderer ]] || { printf 'Candidate renderer missing: %s\n' "$renderer" >&2; exit 1; }
+renderer_env=$(cd "$(dirname "$renderer")" && printf '%s/%s\n' "$PWD" "$(basename "$renderer")")
+renderer_sha=$(shasum -a 256 "$renderer_env" | awk '{print $1}')
+
 if [[ -z $results_dir ]]; then
     results_dir=$(mktemp -d "$PWD/rtx5060-warmup-results.XXXXXXXX")
 else
@@ -81,12 +88,11 @@ else
     results_dir=$(cd "$results_dir" && pwd -P)
 fi
 cp -p "$kit_root/COMPONENTS.txt" "$results_dir/COMPONENTS.txt"
+printf 'renderer_sha256=%s\n' "$renderer_sha" > "$results_dir/RENDERER.txt"
 test_root="$results_dir/Hackintosh-cuda-v0.2.3"
 mkdir "$test_root"
 ditto "$base_dir/." "$test_root"
 
-renderer="$kit_root/renderer/libvulkan_nouveau.dylib"
-[[ -f $renderer ]] || { printf 'Candidate renderer missing: %s\n' "$renderer" >&2; exit 1; }
 target_bin="$test_root/targets/sm_120/bin"
 for component in libggml-cuda.dylib libcuda_nvk.dylib device_attributes \
                  libcublas_nvk.dylib cublas_gemm_batched_ex vector_add; do
@@ -95,7 +101,6 @@ for component in libggml-cuda.dylib libcuda_nvk.dylib device_attributes \
         cp -p "$overlay" "$target_bin/$component"
     fi
 done
-renderer_env="$renderer"
 vector="$target_bin/vector_add"
 failure_image="$kit_root/fixtures/failing-image-0x19003d0.cubin"
 failure_entry='_ZL13mul_mat_vec_fI6__halffLi1ELi256ELb0ELb0EfEvPKT_PKT5_PKi31ggml_cuda_mm_fusion_args_devicePfi5uint3iiiSB_iiiSB_iiii'
@@ -151,6 +156,8 @@ run_model_case() {
 
 printf 'Overlay package components\n'
 cat "$kit_root/COMPONENTS.txt"
+printf '\nRenderer selected for this run\n'
+cat "$results_dir/RENDERER.txt"
 printf '\nPrivate test copy: %s\n' "$test_root"
 printf 'Results: %s\n' "$results_dir"
 

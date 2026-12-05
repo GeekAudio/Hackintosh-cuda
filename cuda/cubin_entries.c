@@ -10,6 +10,7 @@ enum {
     NVK_CUBIN_ENTRY_ELF64_HEADER_SIZE = 64,
     NVK_CUBIN_ENTRY_ELF64_SECTION_SIZE = 64,
     NVK_CUBIN_ENTRY_ELF64_SYMBOL_SIZE = 24,
+    NVK_CUBIN_LEGACY_SECTION_LIMIT = 4096,
     NVK_CUBIN_ENTRY_MAX_IMAGE_SIZE = 256 * 1024 * 1024
 };
 
@@ -21,8 +22,13 @@ enum {
     SHT_NOBITS = 8,
     SHT_REL = 9,
     SHT_DYNSYM = 11,
+    SHT_GROUP = 17,
+    SHT_SYMTAB_SHNDX = 18,
     SHF_ALLOC = 2,
     SHF_EXECINSTR = 4,
+    SHF_INFO_LINK = 0x40,
+    SHN_LORESERVE = 0xff00,
+    SHN_XINDEX = 0xffff,
     STB_GLOBAL = 1,
     STB_WEAK = 2,
     STT_NOTYPE = 0,
@@ -162,6 +168,65 @@ static bool section_table_init(const uint8_t *image,
     return true;
 }
 
+static bool symbols_reference_prefix(const struct nvk_cubin_section_table *table,
+                                     const uint8_t *header, size_t count)
+{
+    const uint64_t size = read_u64_le(header + 0x20);
+    if (read_u64_le(header + 0x38) != NVK_CUBIN_ENTRY_ELF64_SYMBOL_SIZE ||
+        size % NVK_CUBIN_ENTRY_ELF64_SYMBOL_SIZE != 0)
+        return false;
+    const uint8_t *symbols = table->image + read_u64_le(header + 0x18);
+    for (size_t offset = 0; offset < size; offset += NVK_CUBIN_ENTRY_ELF64_SYMBOL_SIZE) {
+        const uint16_t index = read_u16_le(symbols + offset + 6);
+        if (index == SHN_XINDEX || (index >= count && index < SHN_LORESERVE))
+            return false;
+    }
+    return true;
+}
+
+static size_t nvk_import_section_count(const struct nvk_cubin_section_table *table)
+{
+    if (table->count <= NVK_CUBIN_LEGACY_SECTION_LIMIT ||
+        table->count >= SHN_LORESERVE)
+        return table->count;
+
+    /* NVK imports SASS. nvJitLink can append a separate Mercury image after
+     * the native sections. Hiding a self-contained suffix avoids the section
+     * ceiling in the upstream renderer and preserves the native indices. */
+    size_t count = table->count;
+    while (count > 1) {
+        const uint8_t *header = section_header(table, count - 1);
+        const char *name = NULL;
+        if ((read_u64_le(header + 8) & SHF_EXECINSTR) ||
+            !section_name(table, count - 1, &name, NULL) ||
+            (strncmp(name, ".nv.merc.", sizeof(".nv.merc.") - 1) &&
+             strncmp(name, ".nv.capmerc.", sizeof(".nv.capmerc.") - 1)))
+            break;
+        --count;
+    }
+    if (count > NVK_CUBIN_LEGACY_SECTION_LIMIT ||
+        read_u16_le(table->image + 0x3e) >= count)
+        return table->count;
+
+    bool has_sass = false;
+    for (size_t index = 0; index < count; ++index) {
+        const uint8_t *header = section_header(table, index);
+        const uint32_t type = read_u32_le(header + 4);
+        const uint64_t flags = read_u64_le(header + 8);
+        if (read_u32_le(header + 0x28) >= count ||
+            ((type == SHT_REL || type == SHT_RELA || (flags & SHF_INFO_LINK)) &&
+             read_u32_le(header + 0x2c) >= count) ||
+            type == SHT_GROUP || type == SHT_SYMTAB_SHNDX)
+            return table->count;
+        if ((type == SHT_SYMTAB || type == SHT_DYNSYM) &&
+            !symbols_reference_prefix(table, header, count))
+            return table->count;
+        if (type == SHT_PROGBITS && (flags & SHF_EXECINSTR))
+            has_sass = true;
+    }
+    return has_sass ? count : table->count;
+}
+
 CUresult nvk_cuda_cubin_nvk_import_view(const uint8_t *image, size_t size,
                                         uint8_t **view)
 {
@@ -170,12 +235,22 @@ CUresult nvk_cuda_cubin_nvk_import_view(const uint8_t *image, size_t size,
     if (!section_table_init(image, size, &table))
         return CUDA_SUCCESS;
 
-    for (size_t index = 0; index < table.count; ++index) {
+    const size_t count = nvk_import_section_count(&table);
+    if (count != table.count) {
+        *view = malloc(size);
+        if (!*view)
+            return CUDA_ERROR_OUT_OF_MEMORY;
+        memcpy(*view, image, size);
+        (*view)[0x3c] = (uint8_t)count;
+        (*view)[0x3d] = (uint8_t)(count >> 8);
+    }
+
+    for (size_t index = 0; index < count; ++index) {
         const uint8_t *header = section_header(&table, index);
         const uint32_t type = read_u32_le(header + 4);
         const uint32_t target_index = read_u32_le(header + 0x2c);
         if ((type != SHT_REL && type != SHT_RELA) ||
-            !read_u64_le(header + 0x20) || target_index >= table.count)
+            !read_u64_le(header + 0x20) || target_index >= count)
             continue;
         const uint8_t *target = section_header(&table, target_index);
         const char *name;

@@ -10,17 +10,20 @@ Usage:
     --renderer-revision <source-revision> \
     --renderer-patch <short-patch-description> \
     --output-dir <directory> \
+    [--renderer-license LICENSE.txt] \
     [--backend libggml-cuda.dylib \
      --backend-revision <source-revision> \
      --backend-note <short-build-description>] \
     [--driver libcuda_nvk.dylib --driver-revision <source-revision>] \
     [--cublas libcublas_nvk.dylib --cublas-revision <source-revision>] \
-    [--kit-revision 3|4]
+    [--kit-revision 3|4|5]
 
 Creates an overlay test ZIP for a temporary copy of the base release.
 Supplying a Driver API dylib adds the shared-memory regression probe.
 Use --kit-revision 3 with the Softmax shared-memory backend.
 Use --kit-revision 4 with the Softmax backend and the FP16 cuBLAS overlay.
+Use --kit-revision 5 for the NullMoth-compatible Driver API overlay.
+Pass --renderer-patch none for an unmodified upstream renderer.
 EOF
 }
 
@@ -28,6 +31,7 @@ base_zip=''
 renderer=''
 renderer_revision=''
 renderer_patch=''
+renderer_license=''
 output_dir=''
 backend=''
 backend_revision='not-supplied'
@@ -44,6 +48,7 @@ while (($#)); do
         --renderer) (($# >= 2)) || { usage >&2; exit 2; }; renderer=$2; shift 2 ;;
         --renderer-revision) (($# >= 2)) || { usage >&2; exit 2; }; renderer_revision=$2; shift 2 ;;
         --renderer-patch) (($# >= 2)) || { usage >&2; exit 2; }; renderer_patch=$2; shift 2 ;;
+        --renderer-license) (($# >= 2)) || { usage >&2; exit 2; }; renderer_license=$2; shift 2 ;;
         --output-dir) (($# >= 2)) || { usage >&2; exit 2; }; output_dir=$2; shift 2 ;;
         --backend) (($# >= 2)) || { usage >&2; exit 2; }; backend=$2; shift 2 ;;
         --backend-revision) (($# >= 2)) || { usage >&2; exit 2; }; backend_revision=$2; shift 2 ;;
@@ -80,17 +85,17 @@ if [[ ( -n $driver && -z $driver_revision ) || ( -z $driver && -n $driver_revisi
     printf '%s\n' 'Pass --driver and --driver-revision together.' >&2
     exit 2
 fi
-if [[ -n $kit_revision && ( $kit_revision != 3 && $kit_revision != 4 ) ]]; then
-    printf '%s\n' '--kit-revision must be 3 or 4.' >&2
+if [[ -n $kit_revision && ( $kit_revision != 3 && $kit_revision != 4 && $kit_revision != 5 ) ]]; then
+    printf '%s\n' '--kit-revision must be 3, 4, or 5.' >&2
     exit 2
 fi
 if [[ -n $kit_revision && ( -z $driver || -z $backend ) ]]; then
     printf '%s\n' '--kit-revision requires both a Driver API dylib and a backend.' >&2
     exit 2
 fi
-if [[ ( -n $cublas || -n $cublas_revision ) && $kit_revision != 4 ]] ||
-   [[ $kit_revision == 4 && ( -z $cublas || -z $cublas_revision ) ]]; then
-    printf '%s\n' '--kit-revision 4 requires --cublas and --cublas-revision.' >&2
+if [[ ( -n $cublas || -n $cublas_revision ) && $kit_revision != 4 && $kit_revision != 5 ]] ||
+   [[ ( $kit_revision == 4 || $kit_revision == 5 ) && ( -z $cublas || -z $cublas_revision ) ]]; then
+    printf '%s\n' '--kit-revision 4 and 5 require --cublas and --cublas-revision.' >&2
     exit 2
 fi
 
@@ -108,6 +113,10 @@ if [[ -n $backend ]]; then
 fi
 [[ -f $base_zip && -f $renderer ]] || {
     printf '%s\n' 'One or more input files are missing.' >&2
+    exit 1
+}
+[[ -z $renderer_license || -f $renderer_license ]] || {
+    printf 'Renderer license not found: %s\n' "$renderer_license" >&2
     exit 1
 }
 [[ -z $backend || -f $backend ]] || {
@@ -184,7 +193,7 @@ with zipfile.ZipFile(archive_path) as archive:
 offset = 0x19003D0
 size = 10003928
 expected = "bc8f1f9713eb1b27631ec4d5b5481a066fc14ae9a828884c72c9e4586ffa6d45"
-if sys.argv[3] == "4":
+if sys.argv[3] in {"4", "5"}:
     # Include the six program headers following the legacy section-only fixture.
     size = 10004264
     expected = "50f43840c69ff9e50f7dc007f29fa703bf9587c13773e29407ff37286e163971"
@@ -197,6 +206,9 @@ PY
 )
 
 cp -p "$renderer" "$kit_root/renderer/libvulkan_nouveau.dylib"
+if [[ -n $renderer_license ]]; then
+    cp -p "$renderer_license" "$kit_root/renderer/LICENSE.txt"
+fi
 renderer_input_sha=$(shasum -a 256 "$renderer" | awk '{print $1}')
 if ! codesign --verify --strict "$kit_root/renderer/libvulkan_nouveau.dylib" >/dev/null 2>&1; then
     codesign --force --sign - "$kit_root/renderer/libvulkan_nouveau.dylib" >/dev/null
@@ -240,14 +252,16 @@ fi
 
 cp -p "$(dirname "$0")/run-rtx5060-warmup-test.sh" "$kit_root/scripts/"
 cp -p "$(dirname "$0")/RTX5060-WARMUP-TEST.md" "$kit_root/README.md"
-patch_file="$(dirname "$0")/patches/nvk-large-cubin-sections.patch"
-[[ -f $patch_file ]] || {
-    printf 'Source patch not found: %s\n' "$patch_file" >&2
-    exit 1
-}
 mkdir -p "$kit_root/source"
-cp -p "$patch_file" "$kit_root/source/nvk-large-cubin-sections.patch"
-if [[ $kit_revision == 3 || $kit_revision == 4 ]]; then
+if [[ $renderer_patch != none ]]; then
+    patch_file="$(dirname "$0")/patches/nvk-large-cubin-sections.patch"
+    [[ -f $patch_file ]] || {
+        printf 'Source patch not found: %s\n' "$patch_file" >&2
+        exit 1
+    }
+    cp -p "$patch_file" "$kit_root/source/"
+fi
+if [[ $kit_revision == 3 || $kit_revision == 4 || $kit_revision == 5 ]]; then
     cp -p "$(dirname "$0")/../tests/ggml-graph/sm120-softmax-shared-memory.patch" "$kit_root/source/"
 fi
 chmod 755 "$kit_root/scripts/run-rtx5060-warmup-test.sh"
@@ -291,7 +305,9 @@ base_symlinks_sha=$(shasum -a 256 "$base_root/SYMLINKS" | awk '{print $1}')
     printf 'fixture_source=base-sm_120-backend-offset-0x19003d0-size-%s\n' \
         "$(stat -f '%z' "$kit_root/fixtures/failing-image-0x19003d0.cubin")"
     printf 'fixture_sha256=%s\n' "$fixture_sha"
-    printf 'renderer_source_patch_sha256=%s\n' "$(shasum -a 256 "$kit_root/source/nvk-large-cubin-sections.patch" | awk '{print $1}')"
+    if [[ $renderer_patch != none ]]; then
+        printf 'renderer_source_patch_sha256=%s\n' "$(shasum -a 256 "$kit_root/source/nvk-large-cubin-sections.patch" | awk '{print $1}')"
+    fi
     printf 'hardware_validation=not-performed-by-package-builder\n'
 } > "$kit_root/COMPONENTS.txt"
 

@@ -976,8 +976,8 @@ $(OUT)/function_resources: tests/function_resources.c cuda_subset.h $(LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcuda_nvk $(LDFLAGS) -o "$@"
 
-$(OUT)/cubin_elf_test: tests/cubin_elf.c cubin_elf.h device_target.h | $(OUT)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) "$<" -o "$@"
+$(OUT)/cubin_elf_test: tests/cubin_elf.c cubin_entries.c cubin_entries.h cubin_elf.h device_target.h | $(OUT)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) "$<" cubin_entries.c -o "$@"
 
 $(OUT)/device_va_guard: tests/device_va_guard.c va_guard.c va_guard.h | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -I. tests/device_va_guard.c va_guard.c $(LDFLAGS) -o "$@"

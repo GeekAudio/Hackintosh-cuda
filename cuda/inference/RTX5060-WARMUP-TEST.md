@@ -23,6 +23,11 @@ above 4,096, and cuBLAS reads binary16 host scales for FP16-input,
 FP16-output GEMM with `CUBLAS_COMPUTE_16F`. The kit adds a memory-import
 test and a numerical batched GEMM check.
 
+v5 uses the original NullMoth v3.2 renderer. The CUDA Driver retains the
+native SASS section indices and omits the independent trailing Mercury
+sections from the copy submitted to NVK. The FP16 fixture fits the upstream
+4,096-section limit with 3,178 native sections. [NullMoth v3.2](https://github.com/nullmoth/nvidia-macos-driver/releases/tag/v3.2)
+
 The package builder pins the base ZIP SHA-256 to
 `b797e4ca3791624e2741943ccbe45d50da3d0792bc080b4417bf391030203c9d` and verifies
 the base payload checksums. It derives the fixture from the original v0.2.3
@@ -30,7 +35,7 @@ the base payload checksums. It derives the fixture from the original v0.2.3
 `bc8f1f9713eb1b27631ec4d5b5481a066fc14ae9a828884c72c9e4586ffa6d45`.
 The module import probe resolves the original FP16 entry
 `_ZL13mul_mat_vec_fI6__halffLi1ELi256ELb0ELb0EfEvPKT_PKT5_PKi31ggml_cuda_mm_fusion_args_devicePfi5uint3iiiSB_iiiSB_iiii`.
-v4 includes the six program headers immediately following the earlier fixture,
+v4 and v5 include the six program headers immediately following the earlier fixture,
 bringing the full module to 10,004,264 bytes with SHA-256
 `50f43840c69ff9e50f7dc007f29fa703bf9587c13773e29407ff37286e163971`.
 
@@ -67,8 +72,11 @@ For v3, use the Softmax-aware backend built with
 For v4, build and sign both `libcuda_nvk.dylib` and `libcublas_nvk.dylib`
 with `KERNEL_SM=120`, using the v0.2.3 runtime and the v4 source changes.
 Keep the v3 backend and pass `--kit-revision 4 --cublas /path/to/libcublas_nvk.dylib --cublas-revision <revision>`
-alongside the Driver and backend options. The runner applies these overlays
-to the private test copy.
+alongside the Driver and backend options. For v5 use the updated Driver, the v4
+cuBLAS and Softmax backend, and the original NullMoth v3.2 dylib. Pass
+`--kit-revision 5 --renderer-patch none` with the renderer's source revision,
+and `--renderer-license` with its `LICENSE.txt` from the official archive.
+The runner applies these overlays to the private test copy.
 `source/nvk-large-cubin-sections.patch` and `COMPONENTS.txt`
 record the renderer source change and input hashes. The package builder does
 not publish or change v0.2.3.
@@ -93,15 +101,19 @@ test kit for each process. It does not install a package or write to the global
 inference directory. The original base checksums are checked again after all
 tests.
 
+Pass `--renderer "/path/to/libvulkan_nouveau.dylib"` to compare a different
+NVK build with the same overlay. Return `RENDERER.txt` with the results so the
+comparison uses the exact renderer SHA-256.
+
 The runner records each command and its output in a new results directory. It
 continues after individual test failures so the import probe, vector control,
 and both model configurations each produce a log. The Qwen runs keep model
 warmup enabled:
 
-1. Import the FP16 MMV cubin and resolve its entry point. v4 also imports it
+1. Import the FP16 MMV cubin and resolve its entry point. v4 and v5 also import it
    from memory through `cuModuleLoadDataEx`.
 2. Run the `sm_120` vector control. v2 and later check shared-memory attributes.
-   v4 also checks batched GEMM results against a CPU reference, including
+   v4 and v5 check batched GEMM results against a CPU reference, including
    FP16 host scales and FP16 output.
 3. Run Qwen3-8B with warmup enabled, `-c 256 -b 1 -ub 1 -n 20 --offline -lv 4`.
 4. Run Qwen3-8B again with `-b 64 -ub 8`.
@@ -115,7 +127,7 @@ For command and package checks without starting CUDA, add `--dry-run`. Share
 `COMPONENTS.txt`, `target-probe.log`, `original-mmvf-module-import.log`,
 `sm120-vector-control.log`, both `qwen3-warmup-*.log` files, and
 `sm120-shared-memory.log` for v2 or later. Include
-`original-mmvf-module-import-memory.log` and `sm120-cublas-batched.log` for v4.
+`original-mmvf-module-import-memory.log` and `sm120-cublas-batched.log` for v4 or v5.
 
 ## 简体中文
 
@@ -137,13 +149,17 @@ v4 沿用 v3 后端。CUDA Driver 接受节数超过 4,096 的标准 ELF 模块�
 对于 FP16 输入和输出的 `CUBLAS_COMPUTE_16F` GEMM，cuBLAS 按 16 位读取
 主机侧缩放系数。测试包增加了内存导入和批量 GEMM 数值检查。
 
+v5 使用 NullMoth v3.2 原版渲染库。CUDA Driver 送入 NVK 的副本沿用原生 SASS
+节索引，只省略尾部独立的 Mercury 元数据节。FP16 测试镜像以 3,178 个原生节满足
+上游 4,096 个节的限制。[NullMoth v3.2](https://github.com/nullmoth/nvidia-macos-driver/releases/tag/v3.2)
+
 打包器锁定 v0.2.3 ZIP 的 SHA-256 为
 `b797e4ca3791624e2741943ccbe45d50da3d0792bc080b4417bf391030203c9d`，并检查包内文件校验和。
 失败镜像从 v0.2.3 `sm_120` 插件的 `0x19003d0` 偏移提取，大小为 10,003,928 字节，
 SHA-256 为 `bc8f1f9713eb1b27631ec4d5b5481a066fc14ae9a828884c72c9e4586ffa6d45`。
 导入测试会加载原始 FP16 模块，并解析入口
 `_ZL13mul_mat_vec_fI6__halffLi1ELi256ELb0ELb0EfEvPKT_PKT5_PKi31ggml_cuda_mm_fusion_args_devicePfi5uint3iiiSB_iiiSB_iiii`。
-v4 包含旧镜像范围之后的六个程序头。完整模块大小为 10,004,264 字节，
+v4 和 v5 包含旧镜像范围之后的六个程序头。完整模块大小为 10,004,264 字节，
 SHA-256 为 `50f43840c69ff9e50f7dc007f29fa703bf9587c13773e29407ff37286e163971`。
 
 ### 生成 overlay ZIP
@@ -180,6 +196,9 @@ bash ./cuda/inference/package-rtx5060-warmup-test.sh \
 生成 v4 时，使用 v0.2.3 运行时和 v4 源码改动，以 `KERNEL_SM=120` 构建并签名
 `libcuda_nvk.dylib` 和 `libcublas_nvk.dylib`。沿用 v3 后端，在 Driver 和后端参数
 之外传入 `--kit-revision 4 --cublas /path/to/libcublas_nvk.dylib --cublas-revision <revision>`。
+生成 v5 时，使用更新后的 Driver、v4 的 cuBLAS 和 Softmax 后端，以及 NullMoth v3.2
+原版 dylib。传入 `--kit-revision 5 --renderer-patch none` 和该渲染库的源码版本，
+并通过 `--renderer-license` 附带官方包内的 `LICENSE.txt`。
 
 ### 在 RTX 5060 上运行
 
@@ -197,11 +216,14 @@ bash ./scripts/run-rtx5060-warmup-test.sh \
 `CUDA_VK_ICD_LIBRARY` 指向测试包里的候选渲染器。脚本不会安装软件或写入全局推理目录。
 测试结束后会再次检查原始基线文件，确认校验和未变。
 
+如需对照其他 NVK，请传入 `--renderer "/path/to/libvulkan_nouveau.dylib"`，并随日志回传
+记录实际加载文件 SHA-256 的 `RENDERER.txt`。
+
 每次运行会创建独立结果目录并保存命令及日志。单项失败不会阻止后续测试，因此模块导入、
 向量对照和两种模型配置都会分别留下日志。Qwen 测试会保留模型预热：
 
-1. 导入 FP16 MMV cubin 并解析入口函数。v4 同时通过 `cuModuleLoadDataEx` 从内存导入。
-2. 运行 `sm_120` 向量对照。v2 起检查共享内存属性。v4 增加批量 GEMM 对照，
+1. 导入 FP16 MMV cubin 并解析入口函数。v4 和 v5 同时通过 `cuModuleLoadDataEx` 从内存导入。
+2. 运行 `sm_120` 向量对照。v2 起检查共享内存属性。v4 和 v5 增加批量 GEMM 对照，
    用 CPU 参考值检查 FP16 主机缩放系数和 FP16 输出。
 3. 使用 `-c 256 -b 1 -ub 1 -n 20 --offline -lv 4` 运行 Qwen3-8B，并保留预热。
 4. 使用 `-b 64 -ub 8` 再次运行。两份日志都必须显示 GPU 37/37 层、预热标记，
@@ -213,5 +235,5 @@ bash ./scripts/run-rtx5060-warmup-test.sh \
 若只需检查命令和包结构而不启动 CUDA，可添加 `--dry-run`。反馈时请提供
 `COMPONENTS.txt`、`target-probe.log`、`original-mmvf-module-import.log`、
 `sm120-vector-control.log` 和默认两档 `qwen3-warmup-*.log`。v2 起还需提供
-`sm120-shared-memory.log`。v4 请同时提供 `original-mmvf-module-import-memory.log`
+`sm120-shared-memory.log`。v4 和 v5 请同时提供 `original-mmvf-module-import-memory.log`
 和 `sm120-cublas-batched.log`。

@@ -1,7 +1,9 @@
 #include "../cubin_elf.h"
+#include "../cubin_entries.h"
 #include "../device_target.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void make_cubin_header(uint8_t image[64], uint8_t abi_version,
@@ -22,6 +24,71 @@ static void make_cubin_header(uint8_t image[64], uint8_t abi_version,
     image[0x31] = (uint8_t)(flags >> 8);
     image[0x32] = (uint8_t)(flags >> 16);
     image[0x33] = (uint8_t)(flags >> 24);
+}
+
+static void write_le32(uint8_t *bytes, uint32_t value)
+{
+    for (size_t offset = 0; offset < 4; ++offset)
+        bytes[offset] = (uint8_t)(value >> (offset * 8));
+}
+
+static bool test_nvk_import_mercury_suffix(void)
+{
+    enum { section_count = 4097, header_size = 64, native_count = 4 };
+    static const char names[] = "\0.shstrtab\0.text.test\0.symtab\0.nv.merc.test";
+    const size_t names_offset = (section_count + 1) * header_size;
+    const size_t symbols_offset = names_offset + sizeof(names);
+    const size_t image_size = symbols_offset + 24;
+    uint8_t *image = calloc(1, image_size);
+    if (!image)
+        return false;
+    make_cubin_header(image, NVK_CUDA_ELF_ABI_VERSION_V2, UINT32_C(0x06007802));
+    write_le32(image + 0x28, header_size);
+    image[0x3a] = header_size;
+    image[0x3c] = (uint8_t)section_count;
+    image[0x3d] = section_count >> 8;
+    image[0x3e] = 1;
+    uint8_t *sections = image + header_size;
+    uint8_t *strings = sections + header_size;
+    uint8_t *code = sections + 2 * header_size;
+    uint8_t *symbols = sections + 3 * header_size;
+    write_le32(strings, 1);
+    write_le32(strings + 4, 3);
+    write_le32(strings + 24, (uint32_t)names_offset);
+    write_le32(strings + 32, sizeof(names));
+    write_le32(code, sizeof("\0.shstrtab"));
+    write_le32(code + 4, 1);
+    write_le32(code + 8, 6);
+    write_le32(symbols, sizeof("\0.shstrtab\0.text.test"));
+    write_le32(symbols + 4, 2);
+    write_le32(symbols + 24, (uint32_t)symbols_offset);
+    write_le32(symbols + 32, 24);
+    write_le32(symbols + 40, 1);
+    write_le32(symbols + 56, 24);
+    memcpy(image + names_offset, names, sizeof(names));
+    for (size_t index = native_count; index < section_count; ++index) {
+        uint8_t *tail = sections + index * header_size;
+        write_le32(tail, sizeof("\0.shstrtab\0.text.test\0.symtab"));
+        write_le32(tail + 4, 1);
+    }
+
+    uint8_t *view = NULL;
+    bool passed = nvk_cuda_cubin_nvk_import_view(image, image_size, &view) == CUDA_SUCCESS &&
+                  view && view[0x3c] == native_count && view[0x3d] == 0 &&
+                  image[0x3d] == section_count >> 8 &&
+                  memcmp(image, view, 0x3c) == 0 &&
+                  memcmp(image + 0x3e, view + 0x3e, image_size - 0x3e) == 0;
+    free(view);
+    view = NULL;
+
+    /* Keep the original view when a native symbol refers to the suffix. */
+    image[symbols_offset + 6] = native_count;
+    passed = passed &&
+             nvk_cuda_cubin_nvk_import_view(image, image_size, &view) == CUDA_SUCCESS &&
+             !view;
+    free(view);
+    free(image);
+    return passed;
 }
 
 int main(int argc, char **argv)
@@ -102,6 +169,11 @@ int main(int argc, char **argv)
         return 1;
     }
     puts("PASS Ampere, Ada and Blackwell opt-in limits respect NVK and architecture");
+    if (!test_nvk_import_mercury_suffix()) {
+        fputs("NVK import view did not preserve native section references\n", stderr);
+        return 1;
+    }
+    puts("PASS NVK import trims only a self-contained Mercury suffix");
     if (argc == 2) {
         FILE *input = fopen(argv[1], "rb");
         if (!input) {
