@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
     cat <<'EOF'
 Usage:
-  run-rtx5060-warmup-test.sh --base-dir <extracted-v0.2.3> --model <Qwen3-8B-Q4_K_M.gguf> [--results-dir <new-directory>] [--dry-run]
+  run-rtx5060-warmup-test.sh --base-dir <extracted-v0.2.3> --model <Qwen3-8B-Q4_K_M.gguf> [--results-dir <new-directory>] [--batch-boundary] [--dry-run]
 
 Runs the bundled NVK candidate against a private temporary copy of v0.2.3.
 No installer is run and no global inference directory is changed.
@@ -15,12 +15,14 @@ base_dir=''
 model=''
 results_dir=''
 dry_run=0
+batch_boundary=0
 while (($#)); do
     case "$1" in
         --base-dir) (($# >= 2)) || { usage >&2; exit 2; }; base_dir=$2; shift 2 ;;
         --model) (($# >= 2)) || { usage >&2; exit 2; }; model=$2; shift 2 ;;
         --results-dir) (($# >= 2)) || { usage >&2; exit 2; }; results_dir=$2; shift 2 ;;
         --dry-run) dry_run=1; shift ;;
+        --batch-boundary) batch_boundary=1; shift ;;
         --help|-h) usage; exit 0 ;;
         *) printf 'Unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
     esac
@@ -84,7 +86,8 @@ ditto "$base_dir/." "$test_root"
 renderer="$kit_root/renderer/libvulkan_nouveau.dylib"
 [[ -f $renderer ]] || { printf 'Candidate renderer missing: %s\n' "$renderer" >&2; exit 1; }
 target_bin="$test_root/targets/sm_120/bin"
-for component in libggml-cuda.dylib libcuda_nvk.dylib device_attributes; do
+for component in libggml-cuda.dylib libcuda_nvk.dylib device_attributes \
+                 libcublas_nvk.dylib cublas_gemm_batched_ex vector_add; do
     overlay="$kit_root/targets/sm_120/bin/$component"
     if [[ -f $overlay ]]; then
         cp -p "$overlay" "$target_bin/$component"
@@ -117,6 +120,7 @@ run_case() {
     set +e
     (
         unset DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES GGML_BACKEND_PATH
+        unset NVK_CUDA_GEMM_CUBIN NVK_CUBLAS_GEMM_BATCHED_EX_CUBIN
         export DYLD_LIBRARY_PATH="$target_bin:$test_root/bin"
         export CUDA_VK_ICD_LIBRARY="$renderer_env"
         "$@"
@@ -126,6 +130,21 @@ run_case() {
     cat "$log"
     printf 'exit_code=%s\n' "$status" | tee -a "$log"
     if ((status != 0)); then failed=1; fi
+}
+
+run_model_case() {
+    local name=$1
+    shift
+    local pattern
+    run_case "$name" "$test_root/llama-infer" "$@"
+    if ((!dry_run)); then
+        for pattern in \
+            'offloaded 37/37 layers to GPU' \
+            'warming up the model' \
+            'common_perf_print:[[:space:]]+eval time =.*[1-9][0-9]* runs'; do
+            grep -Eq "$pattern" "$results_dir/$name.log" || failed=1
+        done
+    fi
 }
 
 printf 'Overlay package components\n'
@@ -145,6 +164,9 @@ if ((!dry_run)); then
     }
 fi
 run_case original-mmvf-module-import "$vector" --import-only "$failure_image" "$failure_entry"
+if [[ -x $kit_root/targets/sm_120/bin/vector_add ]]; then
+    run_case original-mmvf-module-import-memory "$vector" --import-memory-only "$failure_image" "$failure_entry"
+fi
 run_case sm120-vector-control "$vector" "$test_root/targets/sm_120/cuda/kernels/vector_add.sm_120.cubin"
 if [[ -x $kit_root/targets/sm_120/bin/device_attributes ]]; then
     run_case sm120-shared-memory "$target_bin/device_attributes"
@@ -152,23 +174,14 @@ if [[ -x $kit_root/targets/sm_120/bin/device_attributes ]]; then
         failed=1
     fi
 fi
-run_case qwen3-warmup-b1-ub1 "$test_root/llama-infer" "${case1_args[@]}"
-if ((!dry_run)); then
-    for pattern in \
-        'offloaded 37/37 layers to GPU' \
-        'warming up the model' \
-        'common_perf_print:.*eval time =.*[1-9][0-9]* runs'; do
-        grep -Eq "$pattern" "$results_dir/qwen3-warmup-b1-ub1.log" || failed=1
-    done
+if [[ -x $kit_root/targets/sm_120/bin/cublas_gemm_batched_ex ]]; then
+    run_case sm120-cublas-batched "$target_bin/cublas_gemm_batched_ex"
 fi
-run_case qwen3-warmup-b64-ub8 "$test_root/llama-infer" "${case2_args[@]}"
-if ((!dry_run)); then
-    for pattern in \
-        'offloaded 37/37 layers to GPU' \
-        'warming up the model' \
-        'common_perf_print:.*eval time =.*[1-9][0-9]* runs'; do
-        grep -Eq "$pattern" "$results_dir/qwen3-warmup-b64-ub8.log" || failed=1
-    done
+run_model_case qwen3-warmup-b1-ub1 "${case1_args[@]}"
+run_model_case qwen3-warmup-b64-ub8 "${case2_args[@]}"
+if ((batch_boundary)); then
+    run_model_case qwen3-warmup-b64-ub16 "${model_args[@]}" -b 64 -ub 16 -p "$prompt"
+    run_model_case qwen3-warmup-b64-ub17 "${model_args[@]}" -b 64 -ub 17 -p "$prompt"
 fi
 
 verify_payload "$base_dir" || {

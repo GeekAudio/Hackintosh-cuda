@@ -14,11 +14,13 @@ Usage:
      --backend-revision <source-revision> \
      --backend-note <short-build-description>] \
     [--driver libcuda_nvk.dylib --driver-revision <source-revision>] \
-    [--kit-revision 3]
+    [--cublas libcublas_nvk.dylib --cublas-revision <source-revision>] \
+    [--kit-revision 3|4]
 
 Creates an overlay test ZIP for a temporary copy of the base release.
 Supplying a Driver API dylib adds the shared-memory regression probe.
 Use --kit-revision 3 with the Softmax shared-memory backend.
+Use --kit-revision 4 with the Softmax backend and the FP16 cuBLAS overlay.
 EOF
 }
 
@@ -32,6 +34,8 @@ backend_revision='not-supplied'
 backend_note='not-supplied'
 driver=''
 driver_revision=''
+cublas=''
+cublas_revision=''
 kit_revision=''
 
 while (($#)); do
@@ -46,6 +50,8 @@ while (($#)); do
         --backend-note) (($# >= 2)) || { usage >&2; exit 2; }; backend_note=$2; shift 2 ;;
         --driver) (($# >= 2)) || { usage >&2; exit 2; }; driver=$2; shift 2 ;;
         --driver-revision) (($# >= 2)) || { usage >&2; exit 2; }; driver_revision=$2; shift 2 ;;
+        --cublas) (($# >= 2)) || { usage >&2; exit 2; }; cublas=$2; shift 2 ;;
+        --cublas-revision) (($# >= 2)) || { usage >&2; exit 2; }; cublas_revision=$2; shift 2 ;;
         --kit-revision) (($# >= 2)) || { usage >&2; exit 2; }; kit_revision=$2; shift 2 ;;
         --help|-h) usage; exit 0 ;;
         *) printf 'Unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
@@ -74,12 +80,21 @@ if [[ ( -n $driver && -z $driver_revision ) || ( -z $driver && -n $driver_revisi
     printf '%s\n' 'Pass --driver and --driver-revision together.' >&2
     exit 2
 fi
-if [[ -n $kit_revision && ( $kit_revision != 3 || -z $driver || -z $backend ) ]]; then
-    printf '%s\n' '--kit-revision 3 requires both a Driver API dylib and a backend.' >&2
+if [[ -n $kit_revision && ( $kit_revision != 3 && $kit_revision != 4 ) ]]; then
+    printf '%s\n' '--kit-revision must be 3 or 4.' >&2
+    exit 2
+fi
+if [[ -n $kit_revision && ( -z $driver || -z $backend ) ]]; then
+    printf '%s\n' '--kit-revision requires both a Driver API dylib and a backend.' >&2
+    exit 2
+fi
+if [[ ( -n $cublas || -n $cublas_revision ) && $kit_revision != 4 ]] ||
+   [[ $kit_revision == 4 && ( -z $cublas || -z $cublas_revision ) ]]; then
+    printf '%s\n' '--kit-revision 4 requires --cublas and --cublas-revision.' >&2
     exit 2
 fi
 
-for value in "$renderer_revision" "$renderer_patch" "$backend_revision" "$backend_note" "$driver_revision"; do
+for value in "$renderer_revision" "$renderer_patch" "$backend_revision" "$backend_note" "$driver_revision" "$cublas_revision"; do
     [[ $value != *$'\n'* && $value != *$'\r'* ]] || {
         printf '%s\n' 'Provenance values must be single-line text.' >&2
         exit 2
@@ -110,6 +125,10 @@ base_sha_actual=$(shasum -a 256 "$base_zip" | awk '{print $1}')
 lipo "$renderer" -verify_arch x86_64 >/dev/null
 if [[ -n $backend ]]; then
     lipo "$backend" -verify_arch x86_64 >/dev/null
+fi
+if [[ -n $cublas ]]; then
+    lipo "$cublas" -verify_arch x86_64 >/dev/null
+    codesign --verify --strict "$cublas" >/dev/null
 fi
 
 mkdir -p "$output_dir"
@@ -151,7 +170,7 @@ grep -qxF 'targets=sm_86,sm_89,sm_120' "$base_root/VERSION"
     done < SYMLINKS
 )
 
-python3 - "$base_zip" "$kit_root/fixtures" <<'PY'
+fixture_sha=$(python3 - "$base_zip" "$kit_root/fixtures" "$kit_revision" <<'PY'
 import hashlib
 import pathlib
 import sys
@@ -164,12 +183,18 @@ with zipfile.ZipFile(archive_path) as archive:
     backend = archive.read(member)
 offset = 0x19003D0
 size = 10003928
-image = backend[offset:offset + size]
 expected = "bc8f1f9713eb1b27631ec4d5b5481a066fc14ae9a828884c72c9e4586ffa6d45"
+if sys.argv[3] == "4":
+    # Include the six program headers following the legacy section-only fixture.
+    size = 10004264
+    expected = "50f43840c69ff9e50f7dc007f29fa703bf9587c13773e29407ff37286e163971"
+image = backend[offset:offset + size]
 if len(image) != size or hashlib.sha256(image).hexdigest() != expected:
     raise SystemExit("The v0.2.3 backend no longer contains the verified RTX 5060 cubin at offset 0x19003d0")
 (destination / "failing-image-0x19003d0.cubin").write_bytes(image)
+print(expected)
 PY
+)
 
 cp -p "$renderer" "$kit_root/renderer/libvulkan_nouveau.dylib"
 renderer_input_sha=$(shasum -a 256 "$renderer" | awk '{print $1}')
@@ -202,6 +227,16 @@ if [[ -n $driver ]]; then
         -L"$overlay_bin" -lcuda_nvk -L"$base_root/targets/sm_120/bin" -lcudart_nvk \
         '-Wl,-rpath,@loader_path' -o "$overlay_bin/device_attributes"
 fi
+if [[ -n $cublas ]]; then
+    cp -p "$cublas" "$overlay_bin/libcublas_nvk.dylib"
+    xcrun clang -arch x86_64 -std=c11 -O2 -Wall -Wextra -Werror \
+        -I"$cuda_source/include" "$cuda_source/tests/cublas_gemm_batched_ex.c" \
+        -L"$overlay_bin" -lcublas_nvk -L"$base_root/targets/sm_120/bin" -lcudart_nvk \
+        '-Wl,-rpath,@loader_path' -o "$overlay_bin/cublas_gemm_batched_ex"
+    xcrun clang -arch x86_64 -std=c11 -O2 -Wall -Wextra -Werror \
+        -I"$cuda_source/include" "$cuda_source/vector_add.c" \
+        -L"$overlay_bin" -lcuda_nvk '-Wl,-rpath,@loader_path' -o "$overlay_bin/vector_add"
+fi
 
 cp -p "$(dirname "$0")/run-rtx5060-warmup-test.sh" "$kit_root/scripts/"
 cp -p "$(dirname "$0")/RTX5060-WARMUP-TEST.md" "$kit_root/README.md"
@@ -212,7 +247,7 @@ patch_file="$(dirname "$0")/patches/nvk-large-cubin-sections.patch"
 }
 mkdir -p "$kit_root/source"
 cp -p "$patch_file" "$kit_root/source/nvk-large-cubin-sections.patch"
-if [[ $kit_revision == 3 ]]; then
+if [[ $kit_revision == 3 || $kit_revision == 4 ]]; then
     cp -p "$(dirname "$0")/../tests/ggml-graph/sm120-softmax-shared-memory.patch" "$kit_root/source/"
 fi
 chmod 755 "$kit_root/scripts/run-rtx5060-warmup-test.sh"
@@ -249,8 +284,13 @@ base_symlinks_sha=$(shasum -a 256 "$base_root/SYMLINKS" | awk '{print $1}')
         printf 'driver_source_revision=%s\n' "$driver_revision"
         printf 'driver_overlay_sha256=%s\n' "$(shasum -a 256 "$overlay_bin/libcuda_nvk.dylib" | awk '{print $1}')"
     fi
-    printf 'fixture_source=base-sm_120-backend-offset-0x19003d0-size-10003928\n'
-    printf 'fixture_sha256=bc8f1f9713eb1b27631ec4d5b5481a066fc14ae9a828884c72c9e4586ffa6d45\n'
+    if [[ -n $cublas ]]; then
+        printf 'cublas_source_revision=%s\n' "$cublas_revision"
+        printf 'cublas_overlay_sha256=%s\n' "$(shasum -a 256 "$overlay_bin/libcublas_nvk.dylib" | awk '{print $1}')"
+    fi
+    printf 'fixture_source=base-sm_120-backend-offset-0x19003d0-size-%s\n' \
+        "$(stat -f '%z' "$kit_root/fixtures/failing-image-0x19003d0.cubin")"
+    printf 'fixture_sha256=%s\n' "$fixture_sha"
     printf 'renderer_source_patch_sha256=%s\n' "$(shasum -a 256 "$kit_root/source/nvk-large-cubin-sections.patch" | awk '{print $1}')"
     printf 'hardware_validation=not-performed-by-package-builder\n'
 } > "$kit_root/COMPONENTS.txt"
