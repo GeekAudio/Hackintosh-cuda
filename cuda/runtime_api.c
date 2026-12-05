@@ -1,4 +1,6 @@
 #include "include/cuda_runtime_api.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include "include/cuda_profiler_api.h"
 
 #include "cuda_subset.h"
@@ -84,6 +86,8 @@ static cudaError_t from_driver(CUresult result)
         return cudaErrorHostMemoryNotRegistered;
     case CUDA_ERROR_NOT_READY:
         return cudaErrorNotReady;
+    case CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES:
+        return cudaErrorLaunchOutOfResources;
     case CUDA_ERROR_NOT_PERMITTED:
         return cudaErrorNotPermitted;
     case CUDA_ERROR_NOT_SUPPORTED:
@@ -134,8 +138,35 @@ static cudaError_t query_function_attributes(CUfunction function, void *destinat
          * default; the individual Driver query reports NOT_SUPPORTED. */
         if (attr == CU_FUNC_ATTRIBUTE_CACHE_MODE_CA && result == CUDA_ERROR_NOT_SUPPORTED)
             continue;
-        if (result != CUDA_SUCCESS)
+        /* Kernels built by LLVM can lack the version records the Driver
+         * query reads. CUB asks cudaFuncGetAttributes for ptxVersion to pick
+         * its tuning, and the whole call failed (llama.cpp's large ARGSORT).
+         * The device's compute capability is the version such a kernel was
+         * built for here. */
+        /* The constant-bank size is informational in cudaFuncAttributes;
+         * when the image does not record it, report none rather than fail
+         * the query CUB depends on. */
+        if (attr == CU_FUNC_ATTRIBUTE_CONST_SIZE_BYTES && result == CUDA_ERROR_NOT_SUPPORTED) {
+            values[attr] = 0;
+            continue;
+        }
+        if ((attr == CU_FUNC_ATTRIBUTE_PTX_VERSION || attr == CU_FUNC_ATTRIBUTE_BINARY_VERSION) &&
+            result == CUDA_ERROR_NOT_SUPPORTED) {
+            int major = 0, minor = 0;
+            if (cuDeviceGetAttribute(&major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, 0) ==
+                    CUDA_SUCCESS &&
+                cuDeviceGetAttribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, 0) ==
+                    CUDA_SUCCESS) {
+                values[attr] = major * 10 + minor;
+                continue;
+            }
+        }
+        if (result != CUDA_SUCCESS) {
+            if (getenv("NVK_CUDA_TRACE"))
+                fprintf(stderr, "nvk-cuda: cudaFuncGetAttributes: attribute %d failed (%d)\n",
+                        attr, (int)result);
             return from_driver(result);
+        }
     }
 
     /* GA102 has no thread-block cluster configuration. The unconfigured
@@ -2400,6 +2431,7 @@ const char *CUDARTAPI cudaGetErrorName(cudaError_t error)
     case cudaErrorInvalidResourceHandle: return "cudaErrorInvalidResourceHandle";
     case cudaErrorNotPermitted: return "cudaErrorNotPermitted";
     case cudaErrorNotSupported: return "cudaErrorNotSupported";
+    case cudaErrorLaunchOutOfResources: return "cudaErrorLaunchOutOfResources";
     case cudaErrorIllegalState: return "cudaErrorIllegalState";
     case cudaErrorStreamCaptureUnsupported: return "cudaErrorStreamCaptureUnsupported";
     case cudaErrorStreamCaptureInvalidated: return "cudaErrorStreamCaptureInvalidated";
@@ -2450,6 +2482,7 @@ const char *CUDARTAPI cudaGetErrorString(cudaError_t error)
     case cudaErrorInvalidResourceHandle: return "a CUDA resource handle is invalid";
     case cudaErrorNotPermitted: return "the requested CUDA Runtime API operation is not permitted";
     case cudaErrorNotSupported: return "the requested CUDA Runtime API operation is not supported";
+    case cudaErrorLaunchOutOfResources: return "too many resources requested for launch";
     case cudaErrorIllegalState:
     case cudaErrorStreamCaptureUnsupported:
     case cudaErrorStreamCaptureInvalidated:

@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include "kernel_trace_record.h"
 
 #ifndef VK_NO_PROTOTYPES
@@ -13,6 +14,25 @@
 /* Status-returning operations return zero on success and -1 on error. */
 typedef struct CudaVkContext CudaVkContext;
 typedef struct CudaVkBuffer CudaVkBuffer;
+
+/* Vulkan reports NVK's graphics shared-memory limit (48 KiB); NVK's compute
+ * QMD path programs the SM shared-memory configuration from the card's own
+ * size list, so a CUDA launch can use the hardware opt-in limit (99 KiB on
+ * compute capability 8.6/8.9/12.0). NVK_CUDA_SHARED_OPTIN=<bytes> raises the
+ * per-block launch limit to that value; unset keeps the Vulkan limit. */
+static inline uint32_t nvk_cuda_shared_launch_limit(uint32_t vulkan_limit)
+{
+    const char *text = getenv("NVK_CUDA_SHARED_OPTIN");
+    if (!text || text[0] < '0' || text[0] > '9')
+        return vulkan_limit;
+    char *end;
+    unsigned long value = strtoul(text, &end, 0);
+    if (*end)
+        return vulkan_limit;
+    if (value > 99ul * 1024ul)
+        value = 99ul * 1024ul;
+    return value > vulkan_limit ? (uint32_t)value : vulkan_limit;
+}
 typedef struct CudaVkSparseMemory CudaVkSparseMemory;
 typedef struct CudaVkModule CudaVkModule;
 typedef struct CudaVkFunction CudaVkFunction;
@@ -77,6 +97,7 @@ int cuda_vk_context_sm_count(const CudaVkContext *context,
 int cuda_vk_context_memory_info(const CudaVkContext *context,
                                 size_t *free_bytes,
                                 size_t *total_bytes);
+uint32_t cuda_vk_vram_heap_mask(const VkPhysicalDeviceMemoryProperties *properties);
 int cuda_vk_device_identity(
     const CudaVkContext *context,
     VkPhysicalDeviceIDProperties *id_properties,

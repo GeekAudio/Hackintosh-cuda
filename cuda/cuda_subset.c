@@ -1607,7 +1607,18 @@ static CUresult read_kernel_resources(const uint8_t *image,
         function->resource_values[CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES] = 0;
         function->resource_status[CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES] = CUDA_SUCCESS;
     } else if (section.type == 8 && section.size <= INT_MAX) {
-        function->resource_values[CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES] = (int)section.size;
+        /* nvcc puts a 1 KiB system reservation at the start of every sm_90+
+         * kernel's .nv.shared section (sm_120 softmax: no __shared__ in the
+         * source, 1024 bytes here). CUDA's sharedSizeBytes leaves it out;
+         * counting it made llama.cpp's full 48 KiB opt-in request fail. The
+         * launch still sizes shared memory from the whole section. */
+        uint64_t static_bytes = section.size;
+        const unsigned image_sm = image_size >= 0x34
+            ? (unsigned)((image[0x30] | (image[0x31] << 8) | (image[0x32] << 16)) >> 8) & 0xffu
+            : 0;
+        if (image_sm >= 90 && static_bytes >= 1024)
+            static_bytes -= 1024;
+        function->resource_values[CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES] = (int)static_bytes;
         function->resource_status[CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES] = CUDA_SUCCESS;
     } else if (section.type == 8) {
         return CUDA_ERROR_INVALID_IMAGE;
@@ -1688,8 +1699,10 @@ static CUresult read_kernel_resources(const uint8_t *image,
         int register_limited_threads = 0;
         int compute_major = 0;
         int compute_minor = 0;
-        if (g_device.properties.vendorID != 0x10de ||
-            g_device.properties.deviceID != 0x2206)
+        const unsigned target_sm = nvk_cuda_device_sm_named(
+            g_device.properties.vendorID, g_device.properties.deviceID,
+            g_device.properties.deviceName);
+        if (target_sm != 86 && target_sm != 89 && target_sm != 120)
             result = CUDA_ERROR_NOT_SUPPORTED;
         if (result == CUDA_SUCCESS)
             result = cuDeviceGetAttribute(&compute_major,
@@ -1699,7 +1712,10 @@ static CUresult read_kernel_resources(const uint8_t *image,
             result = cuDeviceGetAttribute(&compute_minor,
                                           CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
                                           0);
-        if (result == CUDA_SUCCESS && (compute_major != 8 || compute_minor != 6))
+        /* 8.6, 8.9 and 12.0 share 64K registers per SM, 255 per thread and
+         * the 256-register warp allocation unit modelled below. */
+        if (result == CUDA_SUCCESS &&
+            compute_major * 10 + compute_minor != (int)target_sm)
             result = CUDA_ERROR_NOT_SUPPORTED;
         if (result == CUDA_SUCCESS)
             result = sm86_register_limited_max_threads(register_count,
@@ -5913,7 +5929,8 @@ unsigned nvk_cuda_module_sm(void)
     if (!atomic_load_explicit(&g_initialized, memory_order_acquire))
         return NVK_CUDA_BUNDLED_SM;
     const unsigned sm =
-        nvk_cuda_device_sm(g_device.properties.vendorID, g_device.properties.deviceID);
+        nvk_cuda_device_sm_named(g_device.properties.vendorID, g_device.properties.deviceID,
+                                 g_device.properties.deviceName);
     return sm ? sm : 86;
 }
 
@@ -6056,6 +6073,25 @@ static CUresult load_cubin_in_context(CUmodule *module, CUcontext context,
                                error, sizeof(error)) != 0) {
         fprintf(stderr, "cuda_subset: cubin load failed: %s\n",
                 error[0] ? error : "unknown NVK backend error");
+        /* NVK_CUDA_DUMP_REJECTED=<dir> keeps every image the renderer
+         * refused, so a report can carry the exact cubin instead of only
+         * the Vulkan error code. */
+        const char *dump_dir = getenv("NVK_CUDA_DUMP_REJECTED");
+        if (dump_dir && dump_dir[0]) {
+            static _Atomic unsigned dump_index;
+            char dump_path[PATH_MAX];
+            const unsigned index = atomic_fetch_add(&dump_index, 1);
+            if (snprintf(dump_path, sizeof(dump_path), "%s/rejected-%d-%u.cubin",
+                         dump_dir, (int)getpid(), index) < (int)sizeof(dump_path)) {
+                FILE *dump = fopen(dump_path, "wb");
+                if (dump) {
+                    fwrite(import_image, 1, image_size, dump);
+                    fclose(dump);
+                    fprintf(stderr, "cuda_subset: rejected image saved to %s\n",
+                            dump_path);
+                }
+            }
+        }
         free(created->import_image);
         free(image_copy);
         free(created);
@@ -6497,8 +6533,14 @@ CUresult cuFuncSetAttribute(CUfunction function, CUfunction_attribute attribute,
                                   0);
     if (result != CUDA_SUCCESS)
         return result;
-    if (static_bytes > device_limit || value > device_limit - static_bytes)
+    if (static_bytes > device_limit || value > device_limit - static_bytes) {
+        /* NVK_CUDA_TRACE=1 names the numbers behind a refused opt-in, which
+         * otherwise surfaces only as cudaErrorInvalidValue in the caller. */
+        if (getenv("NVK_CUDA_TRACE"))
+            fprintf(stderr, "nvk-cuda: dynamic shared %d + static %d exceeds the %d-byte "
+                    "per-block opt-in limit\n", value, static_bytes, device_limit);
         return CUDA_ERROR_INVALID_VALUE;
+    }
     CUfunction live_function = find_live_function(function);
     live_function->resource_values[attribute] = value;
     live_function->resource_status[attribute] = CUDA_SUCCESS;
@@ -6820,6 +6862,56 @@ static CUresult cu_launch_kernel_impl(
             .api_start_ns = cuda_vk_monotonic_time_ns(),
         };
         trace_info_pointer = &trace_info;
+    }
+    {
+        /* An SM on compute capability 8.6, 8.9 and 12.0 configures at most
+         * 100 KiB of shared memory, and NVK's QMD setup aborts the whole
+         * process (a Rust assert) when a launch asks for more. The request is
+         * the kernel's static .nv.shared (plus the sm_90+ system reservation,
+         * kept out of SHARED_SIZE_BYTES) and the dynamic bytes; refuse it here
+         * the way CUDA does instead. */
+        const unsigned launch_sm = nvk_cuda_device_sm_named(
+            g_device.properties.vendorID, g_device.properties.deviceID,
+            g_device.properties.deviceName);
+        const int static_known = live_function->resource_status[CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES] ==
+                                 CUDA_SUCCESS;
+        const uint64_t static_bytes = static_known
+            ? (uint64_t)live_function->resource_values[CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES] : 0;
+        const uint64_t reserved = launch_sm >= 90 ? 1024u : 0u;
+        if (!static_known && getenv("NVK_CUDA_TRACE"))
+            fprintf(stderr, "nvk-cuda: launch of %s with %u dynamic shared bytes, static size unknown\n",
+                    live_function->name, shared_memory_bytes);
+        if ((launch_sm == 86 || launch_sm == 89 || launch_sm == 120) &&
+            static_bytes + reserved + shared_memory_bytes > 100u * 1024u) {
+            if (getenv("NVK_CUDA_TRACE"))
+                fprintf(stderr, "nvk-cuda: launch needs %llu bytes of shared memory "
+                        "(static %llu + reserved %llu + dynamic %u), above the 102400 an SM holds\n",
+                        (unsigned long long)(static_bytes + reserved + shared_memory_bytes),
+                        (unsigned long long)static_bytes, (unsigned long long)reserved,
+                        shared_memory_bytes);
+            return CUDA_ERROR_INVALID_VALUE;
+        }
+    }
+    if (getenv("NVK_CUDA_TRACE_LAUNCH"))
+        fprintf(stderr, "nvk-cuda launch: %.90s grid %ux%ux%u block %ux%ux%u static %d dynamic %u\n",
+                live_function->name, grid_x, grid_y, grid_z, block_x, block_y, block_z,
+                live_function->resource_status[CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES] == CUDA_SUCCESS
+                    ? live_function->resource_values[CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES] : -1,
+                shared_memory_bytes);
+    if (live_function->resource_status[CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK] == CUDA_SUCCESS &&
+        (uint64_t)block_x * block_y * block_z >
+            (uint64_t)live_function->resource_values[CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK]) {
+        /* A block that cannot fit on one SM (its register count times the
+         * thread count exceeds the register file) makes NVK's QMD setup
+         * compute zero resident blocks and abort the process. CUDA reports
+         * CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES for it. */
+        if (getenv("NVK_CUDA_TRACE"))
+            fprintf(stderr, "nvk-cuda: %s: %u threads per block, the kernel fits %d "
+                    "(%d registers per thread)\n", live_function->name,
+                    block_x * block_y * block_z,
+                    live_function->resource_values[CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK],
+                    live_function->resource_values[CU_FUNC_ATTRIBUTE_NUM_REGS]);
+        return CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES;
     }
     if (cuda_vk_launch_async(live_function->vk,
                              grid_x, grid_y, grid_z,
@@ -7239,6 +7331,7 @@ static const char *error_name(CUresult error)
     case CUDA_ERROR_HOST_MEMORY_NOT_REGISTERED: return "CUDA_ERROR_HOST_MEMORY_NOT_REGISTERED";
     case CUDA_ERROR_NOT_PERMITTED: return "CUDA_ERROR_NOT_PERMITTED";
     case CUDA_ERROR_NOT_SUPPORTED: return "CUDA_ERROR_NOT_SUPPORTED";
+    case CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES: return "CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES";
     case CUDA_ERROR_ILLEGAL_STATE: return "CUDA_ERROR_ILLEGAL_STATE";
     case CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED: return "CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED";
     case CUDA_ERROR_STREAM_CAPTURE_INVALIDATED: return "CUDA_ERROR_STREAM_CAPTURE_INVALIDATED";
@@ -7279,6 +7372,7 @@ static const char *error_description(CUresult error)
     case CUDA_ERROR_HOST_MEMORY_NOT_REGISTERED: return "the host pointer is not the base of a registered host range";
     case CUDA_ERROR_NOT_PERMITTED: return "the requested CUDA Driver API operation is not permitted";
     case CUDA_ERROR_NOT_SUPPORTED: return "the requested CUDA Driver API operation is outside the implemented subset";
+    case CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES: return "too many resources requested for launch";
     case CUDA_ERROR_ILLEGAL_STATE: return "the operation is not valid in the current state";
     case CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED: return "the operation is unsupported during stream capture";
     case CUDA_ERROR_STREAM_CAPTURE_INVALIDATED: return "an error invalidated the active stream capture";

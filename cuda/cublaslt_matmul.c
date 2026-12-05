@@ -307,6 +307,9 @@ build_plan(const nvk_cublaslt_matmul_snapshot *snapshot,
   memset(plan, 0, sizeof(*plan));
   plan->snapshot = *snapshot;
 
+  /* No kernel applies A/B scale pointers yet: never compute without them. */
+  if (snapshot->has_scale_pointers)
+    return CUBLAS_STATUS_NOT_SUPPORTED;
   if (snapshot->compute_type != CUBLAS_COMPUTE_32F ||
       snapshot->scale_type != CUDA_R_32F ||
       snapshot->pointer_mode != CUBLASLT_POINTER_MODE_HOST)

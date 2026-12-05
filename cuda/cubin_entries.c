@@ -227,6 +227,79 @@ static size_t nvk_import_section_count(const struct nvk_cubin_section_table *tab
     return has_sass ? count : table->count;
 }
 
+/* Device printf and assert resolve to the CUDA driver's vprintf and
+ * __assertfail, which NVK's cubin linker cannot supply on every target (it
+ * has a trap stand-in for __assertfail on sm_75..sm_90 only, and none for
+ * vprintf). ggml's no_device_code calls vprintf, so every sm_120 llama.cpp
+ * module that contains it was refused with "refers to unplaced section 0".
+ * Dropping the relocation leaves the CALL's absolute target at 0: if the
+ * path ever ran it would fault cleanly, as NVK's own stand-in does, but it
+ * only runs for a kernel built without code for this GPU. */
+static bool undefined_runtime_symbol(const struct nvk_cubin_section_table *table,
+                                     const uint8_t *view, size_t symtab_index,
+                                     uint64_t symbol_index)
+{
+    if (symtab_index >= table->count)
+        return false;
+    const uint8_t *symtab = section_header(table, symtab_index);
+    const uint64_t symtab_offset = read_u64_le(symtab + 0x18);
+    const uint64_t symtab_size = read_u64_le(symtab + 0x20);
+    const uint32_t strtab_index = read_u32_le(symtab + 0x28);
+    if (read_u32_le(symtab + 4) != SHT_SYMTAB || strtab_index >= table->count ||
+        symbol_index >= symtab_size / 24)
+        return false;
+    const uint8_t *symbol = view + (size_t)symtab_offset + (size_t)symbol_index * 24;
+    if (read_u16_le(symbol + 6) != 0 /* SHN_UNDEF */)
+        return false;
+    const uint8_t *strtab = section_header(table, strtab_index);
+    const char *name;
+    if (read_u32_le(strtab + 4) != SHT_STRTAB ||
+        !bounded_string((const char *)table->image + (size_t)read_u64_le(strtab + 0x18),
+                        (size_t)read_u64_le(strtab + 0x20), read_u32_le(symbol),
+                        &name, NULL))
+        return false;
+    return strcmp(name, "vprintf") == 0 || strcmp(name, "__assertfail") == 0;
+}
+
+static CUresult drop_runtime_call_relocations(const struct nvk_cubin_section_table *table,
+                                              const uint8_t *image, size_t size,
+                                              uint8_t **view)
+{
+    for (size_t index = 0; index < table->count; ++index) {
+        const uint8_t *header = section_header(table, index);
+        const uint32_t type = read_u32_le(header + 4);
+        const uint32_t target_index = read_u32_le(header + 0x2c);
+        const uint64_t entry_size = type == SHT_RELA ? 24 : 16;
+        if ((type != SHT_REL && type != SHT_RELA) || target_index >= table->count ||
+            !(read_u64_le(section_header(table, target_index) + 8) & SHF_EXECINSTR))
+            continue;
+        const uint64_t offset = read_u64_le(header + 0x18);
+        uint64_t used = read_u64_le(header + 0x20) / entry_size * entry_size;
+        for (uint64_t entry = 0; entry < used;) {
+            const uint8_t *source = *view ? *view : image;
+            const uint64_t info = read_u64_le(source + offset + entry + 8);
+            if (!undefined_runtime_symbol(table, source, read_u32_le(header + 0x28),
+                                          info >> 32)) {
+                entry += entry_size;
+                continue;
+            }
+            if (!*view) {
+                *view = malloc(size);
+                if (!*view)
+                    return CUDA_ERROR_OUT_OF_MEMORY;
+                memcpy(*view, image, size);
+            }
+            /* Swap the last record into this slot and shorten the section. */
+            used -= entry_size;
+            memmove(*view + offset + entry, *view + offset + used, (size_t)entry_size);
+            memset(*view + offset + used, 0, (size_t)entry_size);
+            const uint64_t new_size = used;
+            memcpy(*view + (size_t)(header - image) + 0x20, &new_size, 8);
+        }
+    }
+    return CUDA_SUCCESS;
+}
+
 CUresult nvk_cuda_cubin_nvk_import_view(const uint8_t *image, size_t size,
                                         uint8_t **view)
 {
@@ -271,7 +344,8 @@ CUresult nvk_cuda_cubin_nvk_import_view(const uint8_t *image, size_t size,
          * image available to the Driver and later debugging consumers. */
         memset(*view + (size_t)(header - image) + 0x20, 0, 8);
     }
-    return CUDA_SUCCESS;
+    table.count = count;
+    return drop_runtime_call_relocations(&table, image, size, view);
 }
 
 static uint64_t hash_name(const char *name, size_t length)

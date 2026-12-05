@@ -87,6 +87,22 @@ struct CudaVkContext {
     void *icd_library;
     PFN_vkGetInstanceProcAddr GetInstanceProcAddr;
     VkInstance instance;
+    VkDebugUtilsMessengerEXT debug_messenger;
+    struct CudaVkBuffer *download_staging;   /* cached system RAM, see download_through_staging */
+    /* Recorded but not yet submitted work, oldest first (flush_pending_submissions). */
+    VkCommandBuffer pending_command_buffers[66];   /* closed buffers + the host release */
+    uint32_t pending_cb_count;
+    struct CudaVkSubmission *pending_submissions[64];
+    uint32_t pending_count;
+    /* Consecutive kernel launches record into one open command buffer; it is
+     * owned (freed at retire) by the last submission recorded into it. */
+    VkCommandBuffer open_command_buffer;
+    struct CudaVkSubmission *open_command_buffer_last;
+    uint32_t poll_tick;
+    int retire_poll_only;
+    /* Reusable 64 KiB upload staging buffers, see acquire_upload_staging. */
+    struct CudaVkBuffer *upload_pool[32];
+    uint32_t upload_pool_count;   /* prepare_submission_slot: retire finished work, do not flush */
     VkPhysicalDevice physical_device;
     VkDevice device;
     VkQueue queue;
@@ -95,6 +111,7 @@ struct CudaVkContext {
     enum nvk_calibrated_clock_extension calibrated_clock_extension;
     struct nvk_calibrated_clock calibrated_clock;
     bool kernel_trace_enabled;
+    bool kernel_profile_requested;   /* enable tracing once the device is ready */
     int sparse_vmm_supported;
     VkCommandPool command_pool;
     VkPhysicalDeviceMemoryProperties memory_properties;
@@ -135,6 +152,7 @@ struct CudaVkBuffer {
     VkMemoryPropertyFlags memory_flags;
     size_t size;
     int host_pinned;
+    int upload_pooled;   /* returns to context->upload_pool instead of being freed */
     bool borrowed;
     uint32_t sparse_memory_types;
 };
@@ -168,11 +186,19 @@ struct CudaVkTimestamp {
     unsigned int references;
 };
 
+/* One fence shared by every command buffer of a batched vkQueueSubmit. */
+struct CudaVkFenceRef {
+    VkFence fence;
+    unsigned int references;
+};
+
 struct CudaVkSubmission {
     struct CudaVkSubmission *next;
     CudaVkFunction *function;
     VkCommandBuffer command_buffer;
     VkFence fence;
+    struct CudaVkFenceRef *fence_ref;   /* NULL: this submission owns fence */
+    VkCommandBuffer release_command_buffer;   /* batch-end host release, see flush */
     size_t wait_pins;
     int retired;
     uint64_t serial;
@@ -601,10 +627,29 @@ select_physical_device(CudaVkContext *context, char *error, size_t capacity)
 }
 
 static int
+choose_memory_type_placed(CudaVkContext *context, uint32_t type_bits,
+                          VkMemoryPropertyFlags required, int prefer_host_cached,
+                          uint32_t *index, VkMemoryPropertyFlags *flags);
+
+static int
 choose_memory_type_with_flags(CudaVkContext *context, uint32_t type_bits,
                               VkMemoryPropertyFlags required,
                               uint32_t *index,
                               VkMemoryPropertyFlags *flags)
+{
+    return choose_memory_type_placed(context, type_bits, required, 0, index, flags);
+}
+
+/* Pinned host memory and download staging belong in cached system RAM, as
+ * CUDA places them. NVK on an RTX 5060 offers DEVICE_LOCAL (VRAM),
+ * DEVICE_LOCAL|HOST_VISIBLE|COHERENT (VRAM through BAR1, write-combined) and
+ * HOST_VISIBLE|COHERENT|CACHED (system RAM). The device-side score picks the
+ * BAR1 type, where CPU reads run at 50-80 MB/s: a 600 KB logits copy took
+ * 7-13 ms per token. prefer_host_cached ranks CACHED, then not DEVICE_LOCAL. */
+static int
+choose_memory_type_placed(CudaVkContext *context, uint32_t type_bits,
+                          VkMemoryPropertyFlags required, int prefer_host_cached,
+                          uint32_t *index, VkMemoryPropertyFlags *flags)
 {
     uint32_t chosen = UINT32_MAX;
     int best_score = -1;
@@ -618,10 +663,19 @@ choose_memory_type_with_flags(CudaVkContext *context, uint32_t type_bits,
             continue;
 
         int score = 1;
-        if ((properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0)
-            score += 4;
-        if ((properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0)
-            score += 2;
+        if (prefer_host_cached) {
+            if ((properties & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0)
+                score += 8;
+            if ((properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) == 0)
+                score += 4;
+            if ((properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0)
+                score += 2;
+        } else {
+            if ((properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0)
+                score += 4;
+            if ((properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0)
+                score += 2;
+        }
         if (score > best_score) {
             chosen = i;
             chosen_flags = properties;
@@ -637,6 +691,154 @@ choose_memory_type_with_flags(CudaVkContext *context, uint32_t type_bits,
 }
 
 static void context_finalize(CudaVkContext *context);
+
+static void
+release_submission_fence(CudaVkContext *context, struct CudaVkSubmission *submission)
+{
+    struct CudaVkFenceRef *shared = submission->fence_ref;
+    submission->fence_ref = NULL;
+    if (!shared) {
+        if (submission->fence)
+            context->vk.DestroyFence(context->device, submission->fence, NULL);
+        return;
+    }
+    if (--shared->references == 0) {
+        context->vk.DestroyFence(context->device, shared->fence, NULL);
+        free(shared);
+    }
+}
+
+/* A kernel launch used to be one vkQueueSubmit with its own new fence:
+ * Qwen3-8B decode made ~750 submits per token on an RTX 5060 and the GPU
+ * idled between tiny kernels (28 ms/token). Launches and copies now queue
+ * here in serial order and go out together under one shared fence. Anything
+ * that waits on, pins or orders after GPU work flushes first, so the GPU sees
+ * exactly the old sequence; only the submit boundaries move.
+ * NVK_CUDA_SUBMIT_BATCH=1 restores one submit per command. */
+/* Kernels order against each other and against copies on the GPU; the CPU
+ * sees results only after a batch's fence, so the host half of the barrier is
+ * recorded once per batch (flush_pending_submissions) rather than around every
+ * kernel, where each one cost a cache flush and a wait for idle.
+ * NVK_CUDA_KERNEL_HOST_BARRIERS=1 restores the per-kernel host barriers. */
+static int
+kernel_host_barriers(void)
+{
+    static int value = -1;
+    if (value < 0) {
+        const char *text = getenv("NVK_CUDA_KERNEL_HOST_BARRIERS");
+        value = text && text[0] && strcmp(text, "0") != 0;
+    }
+    return value;
+}
+
+static int begin_command_buffer(CudaVkContext *context, VkCommandBuffer *out,
+                                char *error, size_t error_capacity);
+
+static uint32_t
+submit_batch_limit(void)
+{
+    static uint32_t limit;
+    if (!limit) {
+        const char *text = getenv("NVK_CUDA_SUBMIT_BATCH");
+        long value = text ? strtol(text, NULL, 10) : 64;
+        limit = value < 1 ? 1 : value > 64 ? 64 : (uint32_t)value;
+    }
+    return limit;
+}
+
+static int
+close_open_command_buffer(CudaVkContext *context, char *error, size_t error_capacity)
+{
+    VkCommandBuffer command_buffer = context->open_command_buffer;
+    struct CudaVkSubmission *owner = context->open_command_buffer_last;
+    if (command_buffer == VK_NULL_HANDLE)
+        return 0;
+    context->open_command_buffer = VK_NULL_HANDLE;
+    context->open_command_buffer_last = NULL;
+    VkResult result = context->vk.EndCommandBuffer(command_buffer);
+    if (result != VK_SUCCESS || !owner) {
+        context->vk.FreeCommandBuffers(context->device, context->command_pool, 1, &command_buffer);
+        if (result == VK_SUCCESS)
+            return 0;   /* nothing was recorded into it */
+        context->poisoned = 1;
+        return vk_error(error, error_capacity, "vkEndCommandBuffer (batched launches)", result);
+    }
+    owner->command_buffer = command_buffer;
+    context->pending_command_buffers[context->pending_cb_count++] = command_buffer;
+    return 0;
+}
+
+static int
+flush_pending_submissions(CudaVkContext *context, char *error, size_t error_capacity)
+{
+    if (close_open_command_buffer(context, error, error_capacity) != 0)
+        return -1;
+    const uint32_t count = context->pending_count;
+    if (count == 0)
+        return 0;
+    context->pending_count = 0;
+    uint32_t buffer_count = context->pending_cb_count;
+    context->pending_cb_count = 0;
+    VkCommandBuffer release = VK_NULL_HANDLE;
+    if (begin_command_buffer(context, &release, NULL, 0) == 0) {
+        VkMemoryBarrier to_host = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT,
+        };
+        context->vk.CmdPipelineBarrier(release, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                       VK_PIPELINE_STAGE_HOST_BIT,
+                                       0, 1, &to_host, 0, NULL, 0, NULL);
+        if (context->vk.EndCommandBuffer(release) == VK_SUCCESS) {
+            context->pending_command_buffers[buffer_count++] = release;
+            context->pending_submissions[count - 1]->release_command_buffer = release;
+        } else {
+            context->vk.FreeCommandBuffers(context->device, context->command_pool, 1, &release);
+            release = VK_NULL_HANDLE;
+        }
+    }
+    if (release == VK_NULL_HANDLE && !kernel_host_barriers()) {
+        context->poisoned = 1;
+        return set_error(error, error_capacity,
+                         "could not record the batch host-release barrier");
+    }
+    struct CudaVkFenceRef *shared = calloc(1, sizeof(*shared));
+    VkResult result = VK_ERROR_OUT_OF_HOST_MEMORY;
+    if (shared) {
+        VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        result = context->vk.CreateFence(context->device, &fence_info, NULL, &shared->fence);
+    }
+    if (result == VK_SUCCESS) {
+        VkSubmitInfo submit = {
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount = buffer_count,
+            .pCommandBuffers = context->pending_command_buffers,
+        };
+        result = context->vk.QueueSubmit(context->queue, 1, &submit, shared->fence);
+        if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
+            context->vk.DestroyFence(context->device, shared->fence, NULL);
+    }
+    if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
+        /* Nothing reached the GPU: the queued submissions can never complete. */
+        free(shared);
+        context->poisoned = 1;
+        return vk_error(error, error_capacity, "vkQueueSubmit (batched)", result);
+    }
+    shared->references = count;
+    for (uint32_t index = 0; index < count; ++index) {
+        context->pending_submissions[index]->fence = shared->fence;
+        context->pending_submissions[index]->fence_ref = shared;
+    }
+    if (result == VK_ERROR_DEVICE_LOST) {
+        context->poisoned = 1;
+        return vk_error(error, error_capacity, "vkQueueSubmit (batched)", result);
+    }
+    return 0;
+}
+
+/* Set only while download staging is created (under download_staging_lock). */
+static int buffer_create_host_staging;
+static pthread_mutex_t download_staging_lock = PTHREAD_MUTEX_INITIALIZER;
 static int wait_for_serial(CudaVkContext *context,
                            uint64_t serial,
                            int wait,
@@ -653,6 +855,12 @@ buffer_finalize(CudaVkBuffer *buffer)
     if (!buffer)
         return;
     CudaVkContext *context = buffer->context;
+    if (buffer->upload_pooled && !context->poisoned && !context->finalizing &&
+        !context->destroy_requested &&
+        context->upload_pool_count < sizeof(context->upload_pool) / sizeof(context->upload_pool[0])) {
+        context->upload_pool[context->upload_pool_count++] = buffer;
+        return;
+    }
     if (!context->poisoned && !buffer->borrowed) {
         if (buffer->mapped)
             context->vk.UnmapMemory(context->device, buffer->memory);
@@ -726,9 +934,17 @@ prepare_submission_slot(CudaVkContext *context,
                          "CUDA submission serial space is exhausted");
     /* Poll completed work without stalling normal submissions, while keeping
      * command buffers, fences, and staging allocations bounded. */
-    if (wait_for_serial(context, context->submitted_serial, 0,
-                        error, error_capacity) != 0)
-        return -1;
+    /* Retiring finished work costs a fence query per submission; once every
+     * 16 submits keeps the bounded lists bounded without paying it each launch. */
+    if ((++context->poll_tick & 15u) == 0 ||
+        context->pending_submission_count >= CUDA_VK_MAX_PENDING_SUBMISSIONS / 2) {
+        context->retire_poll_only = 1;
+        int polled = wait_for_serial(context, context->submitted_serial, 0,
+                                     error, error_capacity);
+        context->retire_poll_only = 0;
+        if (polled != 0)
+            return -1;
+    }
     if (context->pending_submission_count >= CUDA_VK_MAX_PENDING_SUBMISSIONS) {
         uint64_t oldest_serial = context->submission_head->serial;
         if (wait_for_serial(context, oldest_serial, 1,
@@ -961,6 +1177,10 @@ cuda_vk_launch_host(CudaVkContext *context, void (*function)(void *), void *data
             .pWaitDstStageMask = &all_commands,
         },
     };
+    if (flush_pending_submissions(context, NULL, 0) != 0) {
+        result = VK_ERROR_DEVICE_LOST;
+        goto cleanup;
+    }
     result = context->vk.QueueSubmit(context->queue, 2, submits, submission->fence);
     if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
         goto cleanup;
@@ -1074,10 +1294,85 @@ kernel_trace_create(CudaVkContext *context, CudaVkFunction *function,
     return 0;
 }
 
+/* NVK_CUDA_KERNEL_PROFILE=1: GPU time per kernel name, printed at exit. It
+ * reuses the CUPTI timestamp pair around each launch, so it costs a little
+ * speed while on; nothing is collected when it is unset. */
+struct kernel_profile_entry { char name[128]; double ns; unsigned long long count; };
+static struct kernel_profile_entry kernel_profile[1024];
+static unsigned kernel_profile_used;
+static double kernel_profile_total_ns;
+
+static int
+kernel_profile_on(void)
+{
+    static int value = -1;
+    if (value < 0) {
+        const char *text = getenv("NVK_CUDA_KERNEL_PROFILE");
+        value = text && text[0] && strcmp(text, "0") != 0;
+    }
+    return value;
+}
+
+static int
+kernel_profile_compare(const void *left, const void *right)
+{
+    const double a = ((const struct kernel_profile_entry *)left)->ns;
+    const double b = ((const struct kernel_profile_entry *)right)->ns;
+    return a < b ? 1 : a > b ? -1 : 0;
+}
+
+static void
+kernel_profile_print(void)
+{
+    qsort(kernel_profile, kernel_profile_used, sizeof(kernel_profile[0]), kernel_profile_compare);
+    fprintf(stderr, "nvk-cuda profile: %.1f ms GPU kernel time, %u kernel names\n",
+            kernel_profile_total_ns / 1e6, kernel_profile_used);
+    for (unsigned index = 0; index < kernel_profile_used && index < 20; ++index)
+        fprintf(stderr, "nvk-cuda profile: %9.2f ms %8llu x %8.2f us  %.100s\n",
+                kernel_profile[index].ns / 1e6, kernel_profile[index].count,
+                kernel_profile[index].ns / 1e3 / (double)kernel_profile[index].count,
+                kernel_profile[index].name);
+}
+
+static void
+kernel_profile_add(const char *name, double ns)
+{
+    static int registered;
+    if (!registered) {
+        registered = 1;
+        atexit(kernel_profile_print);
+    }
+    kernel_profile_total_ns += ns;
+    if (!name)
+        name = "(unnamed)";
+    unsigned index = 0;
+    while (index < kernel_profile_used && strncmp(kernel_profile[index].name, name, 127) != 0)
+        ++index;
+    if (index == kernel_profile_used) {
+        if (kernel_profile_used == sizeof(kernel_profile) / sizeof(kernel_profile[0]))
+            return;
+        snprintf(kernel_profile[index].name, sizeof(kernel_profile[index].name), "%s", name);
+        ++kernel_profile_used;
+    }
+    kernel_profile[index].ns += ns;
+    kernel_profile[index].count++;
+}
+
 static int
 kernel_trace_complete(CudaVkContext *context,
                       struct CudaVkKernelTrace *trace)
 {
+    if (kernel_profile_on()) {
+        uint64_t ticks[2] = {0, 0};
+        if (context->vk.GetQueryPoolResults(context->device, trace->pool, 0, 2, sizeof(ticks),
+                                            ticks, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) ==
+                VK_SUCCESS && ticks[1] > ticks[0])
+            kernel_profile_add(trace->name,
+                               (double)(ticks[1] - ticks[0]) *
+                                   context->properties.limits.timestampPeriod);
+        (void)kernel_trace_discard(context, trace);
+        return 0;
+    }
     struct nvk_calibrated_clock_sample after = {0};
     uint64_t raw[2] = {0, 0};
     struct nvk_calibrated_clock_map map = {0};
@@ -1160,50 +1455,42 @@ submit_recorded_command(CudaVkContext *context,
                          "out of memory tracking GPU submission");
     }
 
-    VkFence fence = VK_NULL_HANDLE;
-    VkFenceCreateInfo fence_info = {
-        .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-    };
-    VkResult result = context->vk.CreateFence(context->device, &fence_info,
-                                               NULL, &fence);
-    if (result != VK_SUCCESS) {
+    if (context->pending_count == submit_batch_limit() &&
+        flush_pending_submissions(context, error, error_capacity) != 0) {
         context->vk.FreeCommandBuffers(context->device, context->command_pool,
                                        1, &command_buffer);
         free(submission);
         buffer_finalize(retained_buffer);
         cuda_vk_timestamp_release(retained_timestamp);
         kernel_trace_discard(context, kernel_trace);
-        return vk_error(error, error_capacity, "vkCreateFence", result);
+        return -1;
     }
-
-    VkSubmitInfo submit = {
-        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .commandBufferCount = 1,
-        .pCommandBuffers = &command_buffer,
-    };
-    result = context->vk.QueueSubmit(context->queue, 1, &submit, fence);
-    if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
-        context->vk.DestroyFence(context->device, fence, NULL);
+    if (command_buffer != VK_NULL_HANDLE &&
+        close_open_command_buffer(context, error, error_capacity) != 0) {
         context->vk.FreeCommandBuffers(context->device, context->command_pool,
                                        1, &command_buffer);
         free(submission);
         buffer_finalize(retained_buffer);
         cuda_vk_timestamp_release(retained_timestamp);
         kernel_trace_discard(context, kernel_trace);
-        return vk_error(error, error_capacity, "vkQueueSubmit", result);
+        return -1;
     }
-
     submission->function = function;
-    submission->command_buffer = command_buffer;
-    submission->fence = fence;
+    submission->command_buffer = command_buffer;   /* NULL: recorded into the open buffer */
+    submission->fence = VK_NULL_HANDLE;   /* set by flush_pending_submissions */
     submission->retained_buffer = retained_buffer;
     submission->retained_timestamp = retained_timestamp;
     submission->kernel_trace = kernel_trace;
     append_submission(context, submission, function);
-    if (result == VK_ERROR_DEVICE_LOST) {
-        context->poisoned = 1;
-        return vk_error(error, error_capacity, "vkQueueSubmit", result);
-    }
+    if (command_buffer != VK_NULL_HANDLE)
+        context->pending_command_buffers[context->pending_cb_count++] = command_buffer;
+    else
+        context->open_command_buffer_last = submission;
+    context->pending_submissions[context->pending_count] = submission;
+    context->pending_count++;
+    if (context->pending_count == submit_batch_limit() &&
+        flush_pending_submissions(context, error, error_capacity) != 0)
+        return -1;
     if (submission_serial)
         *submission_serial = submission->serial;
     return 0;
@@ -1423,6 +1710,12 @@ context_finalize(CudaVkContext *context)
                             NULL, 0) != 0)
             context->poisoned = 1;
     }
+    if (context->download_staging) {
+        buffer_finalize(context->download_staging);
+        context->download_staging = NULL;
+    }
+    while (context->upload_pool_count)
+        buffer_finalize(context->upload_pool[--context->upload_pool_count]);
     close_host_queue(context);
     while (context->submission_head) {
         struct CudaVkSubmission *submission = context->submission_head;
@@ -1438,6 +1731,13 @@ context_finalize(CudaVkContext *context)
             context->vk.DestroyCommandPool(context->device, context->command_pool, NULL);
         if (context->device != VK_NULL_HANDLE && context->vk.DestroyDevice)
             context->vk.DestroyDevice(context->device, NULL);
+        if (context->instance != VK_NULL_HANDLE && context->debug_messenger != VK_NULL_HANDLE) {
+            PFN_vkDestroyDebugUtilsMessengerEXT destroy_messenger =
+                (PFN_vkDestroyDebugUtilsMessengerEXT)context->GetInstanceProcAddr(
+                    context->instance, "vkDestroyDebugUtilsMessengerEXT");
+            if (destroy_messenger)
+                destroy_messenger(context->instance, context->debug_messenger, NULL);
+        }
         if (context->instance != VK_NULL_HANDLE && context->vk.DestroyInstance)
             context->vk.DestroyInstance(context->instance, NULL);
         if (context->icd_library)
@@ -1497,10 +1797,14 @@ retire_submission(CudaVkContext *context)
         (void)kernel_trace_complete(context, trace);
     }
     if (submission->wait_pins == 0)
-        context->vk.DestroyFence(context->device, submission->fence, NULL);
+        release_submission_fence(context, submission);
     if (submission->command_buffer)
         context->vk.FreeCommandBuffers(context->device, context->command_pool, 1,
                                        &submission->command_buffer);
+    if (submission->release_command_buffer)
+        context->vk.FreeCommandBuffers(context->device, context->command_pool, 1,
+                                       &submission->release_command_buffer);
+    submission->release_command_buffer = VK_NULL_HANDLE;
     if (submission->host_task) {
         pthread_mutex_lock(&context->host_queue->lock);
         context->vk.DestroySemaphore(context->device, submission->host_task->timeline, NULL);
@@ -1575,6 +1879,11 @@ wait_for_serial(CudaVkContext *context,
                 char *error,
                 size_t error_capacity)
 {
+    /* The per-submit housekeeping poll must not flush, or every launch would
+     * become its own vkQueueSubmit again; every other wait or query does. */
+    if (serial > context->completed_serial && !context->retire_poll_only &&
+        flush_pending_submissions(context, error, error_capacity) != 0)
+        return -1;
     if (serial > context->submitted_serial)
         return set_error(error, error_capacity,
                          "submission serial %llu has not been submitted",
@@ -1587,6 +1896,8 @@ wait_for_serial(CudaVkContext *context,
            context->submission_head->serial <= serial) {
         struct CudaVkSubmission *submission = context->submission_head;
         VkResult result;
+        if (submission->fence == VK_NULL_HANDLE)
+            break;   /* still queued in pending_submissions: not complete */
         if (wait) {
             result = wait_for_fence(context, submission->fence,
                                     context->wait_mode);
@@ -1646,6 +1957,25 @@ default_icd_library(char path[PATH_MAX])
     return path;
 }
 
+/* NVK_CUDA_VK_DEBUG=1 prints the renderer's own validation and error text.
+ * vkCreateCuModuleNVX, for one, returns only VK_ERROR_INITIALIZATION_FAILED;
+ * the reason (an unsupported relocation, a section the cubin linker cannot
+ * place) reaches the application only through VK_EXT_debug_utils. */
+static VKAPI_ATTR VkBool32 VKAPI_CALL
+renderer_debug_message(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+                       VkDebugUtilsMessageTypeFlagsEXT types,
+                       const VkDebugUtilsMessengerCallbackDataEXT *data,
+                       void *user_data)
+{
+    (void)types;
+    (void)user_data;
+    fprintf(stderr, "nvk-cuda renderer %s: %s\n",
+            severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT ? "error" :
+            severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT ? "warning" : "info",
+            data && data->pMessage ? data->pMessage : "(no message)");
+    return VK_FALSE;
+}
+
 int
 cuda_vk_context_create(CudaVkContext **out,
                        const char *icd_library_path,
@@ -1657,6 +1987,12 @@ cuda_vk_context_create(CudaVkContext **out,
     if (!out)
         return set_error(error, error_capacity, "context output pointer is null");
 
+    /* The NullMoth NVK keeps DEVICE_LOCAL|HOST_VISIBLE memory in system RAM
+     * unless told otherwise, a default chosen for WindowServer. Every CUDA
+     * allocation here uses that type, so model weights were partly read over
+     * PCIe: Qwen3-8B decode 34.5 -> 42.5 tokens/s on an RTX 5060 with VRAM
+     * placement. Set for this process only, and never over a user's choice. */
+    setenv("NVK_LOCAL_MAP_SYSMEM", "0", 0);
     const char *override_path = getenv("CUDA_VK_ICD_LIBRARY");
     char packaged_path[PATH_MAX];
     const char *library_path = icd_library_path;
@@ -1726,6 +2062,25 @@ cuda_vk_context_create(CudaVkContext **out,
         .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &application,
     };
+    const char *debug_env = getenv("NVK_CUDA_VK_DEBUG");
+    static const char *const debug_extensions[] = {VK_EXT_DEBUG_UTILS_EXTENSION_NAME};
+    VkDebugUtilsMessengerCreateInfoEXT debug_messenger = {
+        .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+        .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+                           VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+        .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+                       VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                       VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
+        .pfnUserCallback = renderer_debug_message,
+    };
+    if (debug_env && debug_env[0] && strcmp(debug_env, "0") != 0) {
+        if (debug_env[0] == '2')
+            debug_messenger.messageSeverity |= VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT |
+                                               VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT;
+        instance_info.pNext = &debug_messenger;
+        instance_info.enabledExtensionCount = 1;
+        instance_info.ppEnabledExtensionNames = debug_extensions;
+    }
     VkResult result = create_instance(&instance_info, NULL, &context->instance);
     if (result != VK_SUCCESS) {
         vk_error(error, error_capacity, "vkCreateInstance", result);
@@ -1733,10 +2088,20 @@ cuda_vk_context_create(CudaVkContext **out,
         return -1;
     }
 
+    if (instance_info.pNext) {
+        PFN_vkCreateDebugUtilsMessengerEXT create_messenger =
+            (PFN_vkCreateDebugUtilsMessengerEXT)context->GetInstanceProcAddr(
+                context->instance, "vkCreateDebugUtilsMessengerEXT");
+        if (!create_messenger ||
+            create_messenger(context->instance, &debug_messenger, NULL,
+                             &context->debug_messenger) != VK_SUCCESS)
+            fprintf(stderr, "nvk-cuda: renderer debug messenger unavailable\n");
+    }
     if (load_instance_dispatch(context, error, error_capacity) != 0)
         goto fail;
     if (select_physical_device(context, error, error_capacity) != 0)
         goto fail;
+    context->kernel_profile_requested = kernel_profile_on();
 
     float priority = 1.0f;
     VkDeviceQueueCreateInfo queue_info = {
@@ -1827,6 +2192,11 @@ cuda_vk_context_create(CudaVkContext **out,
         goto fail;
     }
 
+    if (context->kernel_profile_requested) {
+        char trace_error[256] = {0};
+        if (cuda_vk_kernel_trace_enable(context, 1, trace_error, sizeof(trace_error)) != 0)
+            fprintf(stderr, "nvk-cuda profile: unavailable: %s\n", trace_error);
+    }
     *out = context;
     return 0;
 
@@ -1948,6 +2318,28 @@ cuda_vk_context_sm_count(const CudaVkContext *context, uint32_t *sm_count)
     return 0;
 }
 
+uint32_t
+cuda_vk_vram_heap_mask(const VkPhysicalDeviceMemoryProperties *properties)
+{
+    uint32_t device_local = 0;
+    uint32_t unmapped_vram = 0;
+    for (uint32_t index = 0; index < properties->memoryHeapCount; ++index) {
+        if (properties->memoryHeaps[index].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            device_local |= 1u << index;
+    }
+    for (uint32_t index = 0; index < properties->memoryTypeCount; ++index) {
+        const VkMemoryType *type = &properties->memoryTypes[index];
+        if ((type->propertyFlags & (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) ==
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+            unmapped_vram |= 1u << type->heapIndex;
+    }
+    /* NVK may expose a separate CPU-mappable BAR heap backed by the same
+     * physical VRAM. Count the dedicated heaps when NVK exposes them. */
+    unmapped_vram &= device_local;
+    return unmapped_vram ? unmapped_vram : device_local;
+}
+
 int
 cuda_vk_context_memory_info(const CudaVkContext *context,
                             size_t *free_bytes,
@@ -1973,10 +2365,11 @@ cuda_vk_context_memory_info(const CudaVkContext *context,
 
     uint64_t total = 0;
     uint64_t available = 0;
+    const uint32_t vram_heaps = cuda_vk_vram_heap_mask(&properties.memoryProperties);
     for (uint32_t index = 0;
          index < properties.memoryProperties.memoryHeapCount; ++index) {
         const VkMemoryHeap *heap = &properties.memoryProperties.memoryHeaps[index];
-        if ((heap->flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0)
+        if ((vram_heaps & (1u << index)) == 0)
             continue;
         if (heap->size == 0 || budget.heapBudget[index] == 0 ||
             heap->size > SIZE_MAX - total)
@@ -2030,7 +2423,22 @@ cuda_vk_context_destroy(CudaVkContext *context)
     if (!context)
         return;
     context->destroy_requested = 1;
-    if (context->child_count == 0)
+    /* The persistent staging buffers are context children too; without this
+     * a destroy request would wait on them forever. In-flight users return a
+     * pooled buffer through buffer_finalize, which frees it now. */
+    const int was_retiring = context->retiring_submissions;
+    context->retiring_submissions = 1;   /* context_release_child must not finalize mid-drain */
+    pthread_mutex_lock(&download_staging_lock);
+    if (context->download_staging) {
+        CudaVkBuffer *staging = context->download_staging;
+        context->download_staging = NULL;
+        buffer_finalize(staging);
+    }
+    pthread_mutex_unlock(&download_staging_lock);
+    while (context->upload_pool_count)
+        buffer_finalize(context->upload_pool[--context->upload_pool_count]);
+    context->retiring_submissions = was_retiring;
+    if (context->child_count == 0 && !context->retiring_submissions && !context->finalizing)
         context_finalize(context);
 }
 
@@ -2133,6 +2541,8 @@ cuda_vk_wait_ticket_prepare(CudaVkContext *context,
     *ticket = NULL;
     if (!context)
         return set_error(error, error_capacity, "Vulkan context is null");
+    if (flush_pending_submissions(context, error, error_capacity) != 0)
+        return -1;
     if (context->poisoned || context->destroy_requested)
         return context_unavailable_error(context, error, error_capacity);
     if (submission_serial > context->submitted_serial)
@@ -2239,8 +2649,7 @@ cuda_vk_wait_ticket_finish(CudaVkWaitTicket **ticket,
         submission->wait_pins--;
         if (submission->retired && submission->wait_pins == 0) {
             if (!context->poisoned)
-                context->vk.DestroyFence(context->device,
-                                         submission->fence, NULL);
+                release_submission_fence(context, submission);
             free(submission);
         }
     }
@@ -2451,9 +2860,10 @@ buffer_create_internal(CudaVkContext *context,
     VkMemoryPropertyFlags required_memory = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
     if (require_coherent)
         required_memory |= VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    if (choose_memory_type_with_flags(context, requirements.memoryTypeBits,
-                                      required_memory,
-                                      &memory_type_index, &memory_flags) != 0) {
+    if (choose_memory_type_placed(context, requirements.memoryTypeBits,
+                                  required_memory,
+                                  host_pinned || buffer_create_host_staging,
+                                  &memory_type_index, &memory_flags) != 0) {
         context->vk.DestroyBuffer(context->device, buffer->buffer, NULL);
         free(buffer);
         return set_error(error, error_capacity,
@@ -2782,6 +3192,34 @@ async_copy_buffers(CudaVkBuffer *destination,
                                submission_serial, error, error_capacity);
 }
 
+/* llama.cpp uploads token ids, positions and masks with cuMemcpyHtoDAsync
+ * every decode step. Each upload allocated and freed its own staging memory:
+ * 446 uploads cost 1546 ms in a 100-token Qwen3-8B run, half of every token.
+ * Small uploads now reuse 64 KiB buffers from cached system RAM; a buffer
+ * returns to the pool when the copy that reads it retires. */
+#define UPLOAD_POOL_BUFFER_SIZE ((size_t)64 * 1024)
+
+static int
+acquire_upload_staging(CudaVkContext *context, size_t size, CudaVkBuffer **out,
+                       char *error, size_t error_capacity)
+{
+    if (size > UPLOAD_POOL_BUFFER_SIZE)
+        return buffer_create_internal(context, size, 0, 0, out, error, error_capacity);
+    if (context->upload_pool_count) {
+        *out = context->upload_pool[--context->upload_pool_count];
+        return 0;
+    }
+    pthread_mutex_lock(&download_staging_lock);
+    buffer_create_host_staging = 1;
+    int result = buffer_create_internal(context, UPLOAD_POOL_BUFFER_SIZE, 0, 0, out,
+                                        error, error_capacity);
+    buffer_create_host_staging = 0;
+    pthread_mutex_unlock(&download_staging_lock);
+    if (result == 0)
+        (*out)->upload_pooled = 1;
+    return result;
+}
+
 int
 cuda_vk_buffer_upload_async(CudaVkBuffer *destination,
                             size_t destination_offset,
@@ -2804,9 +3242,33 @@ cuda_vk_buffer_upload_async(CudaVkBuffer *destination,
     if (context->poisoned || context->destroy_requested)
         return context_unavailable_error(context, error, error_capacity);
 
+    /* llama.cpp sets each decode input (token ids, positions, mask) with
+     * cudaMemcpyAsync + cudaStreamSynchronize while the GPU is idle between
+     * tokens. A staged copy made each of those a submit-and-fence round trip:
+     * ~4 per token of pure GPU idle on an RTX 5060. When nothing is queued or
+     * in flight, nothing can read or write the destination out of order, so a
+     * small upload is written straight into the mapping and is complete at
+     * once (serial 0, as for an empty copy). */
+    if (size <= UPLOAD_POOL_BUFFER_SIZE && destination->mapped &&
+        !destination->sparse_memory_types && !destination->borrowed &&
+        context->pending_count == 0 && !getenv("NVK_CUDA_STAGED_SMALL_UPLOADS")) {
+        context->retire_poll_only = 1;
+        int polled = wait_for_serial(context, context->submitted_serial, 0,
+                                     error, error_capacity);
+        context->retire_poll_only = 0;
+        if (polled != 0)
+            return -1;
+        if (context->pending_submission_count == 0) {
+            memcpy((uint8_t *)destination->mapped + destination_offset, source, size);
+            if (buffer_cache_operation(destination, 1, destination_offset, size,
+                                       error, error_capacity) != 0)
+                return -1;
+            *submission_serial = 0;
+            return 0;
+        }
+    }
     CudaVkBuffer *staging = NULL;
-    if (buffer_create_internal(context, size, 0, 0, &staging,
-                               error, error_capacity) != 0)
+    if (acquire_upload_staging(context, size, &staging, error, error_capacity) != 0)
         return -1;
     memcpy(staging->mapped, source, size);
     if (buffer_cache_operation(staging, 1, 0, size,
@@ -3094,7 +3556,7 @@ validate_launch_limits(const CudaVkContext *context,
                          (unsigned long long)block_threads,
                          limits->maxComputeWorkGroupInvocations);
 
-    if (shared_memory_bytes > limits->maxComputeSharedMemorySize)
+    if (shared_memory_bytes > nvk_cuda_shared_launch_limit(limits->maxComputeSharedMemorySize))
         return set_error(error, error_capacity,
                          "dynamic shared memory request %u exceeds NVK limit %u bytes",
                          shared_memory_bytes, limits->maxComputeSharedMemorySize);
@@ -3144,6 +3606,58 @@ cuda_vk_buffer_upload(CudaVkBuffer *buffer,
     return 0;
 }
 
+/* A CPU read of BAR1-mapped VRAM is write-combined and uncached: 50-80 MB/s
+ * on the RTX 5060, so every llama.cpp token spent 7-13 ms copying 600 KB of
+ * logits. Above this size the GPU copies into cached system RAM first and the
+ * CPU reads that at memory speed; below it the submit and fence cost more
+ * than the slow read they replace. */
+#define DOWNLOAD_STAGING_MIN ((size_t)16 * 1024)
+#define DOWNLOAD_STAGING_CHUNK ((size_t)8 * 1024 * 1024)
+
+static int
+download_through_staging(CudaVkBuffer *buffer, size_t offset, void *destination,
+                         size_t size, char *error, size_t error_capacity)
+{
+    CudaVkContext *context = buffer->context;
+    const size_t want = size < DOWNLOAD_STAGING_CHUNK ? size : DOWNLOAD_STAGING_CHUNK;
+    int result = 0;
+    pthread_mutex_lock(&download_staging_lock);
+    if (!context->download_staging || context->download_staging->size < want) {
+        if (context->download_staging)
+            buffer_finalize(context->download_staging);
+        context->download_staging = NULL;
+        size_t allocation = (size_t)1024 * 1024;
+        while (allocation < want)
+            allocation *= 2;
+        buffer_create_host_staging = 1;
+        result = buffer_create_internal(context, allocation, 0, 0,
+                                        &context->download_staging,
+                                        error, error_capacity);
+        buffer_create_host_staging = 0;
+    }
+    CudaVkBuffer *staging = context->download_staging;
+    for (size_t done = 0; result == 0 && done < size;) {
+        const size_t count = size - done < staging->size ? size - done : staging->size;
+        uint64_t serial = 0;
+        result = async_copy_buffers(staging, 0, buffer, offset + done, count, NULL,
+                                    &serial, error, error_capacity);
+        if (result == 0)
+            result = wait_for_serial(context, serial, 1, error, error_capacity);
+        if (result == 0)
+            result = buffer_cache_operation(staging, 0, 0, count, error, error_capacity);
+        if (result != 0) {
+            /* A failed fence leaves the still-referenced Vulkan storage quarantined. */
+            if (serial > context->completed_serial)
+                context->poisoned = 1;
+            break;
+        }
+        memcpy((uint8_t *)destination + done, staging->mapped, count);
+        done += count;
+    }
+    pthread_mutex_unlock(&download_staging_lock);
+    return result;
+}
+
 int
 cuda_vk_buffer_download(CudaVkBuffer *buffer,
                         size_t offset,
@@ -3167,6 +3681,11 @@ cuda_vk_buffer_download(CudaVkBuffer *buffer,
     if (size != 0 &&
         cuda_vk_synchronize(buffer->context, error, error_capacity) != 0)
         return -1;
+    if (size >= DOWNLOAD_STAGING_MIN && !buffer->host_pinned &&
+        (buffer->memory_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+        !getenv("NVK_CUDA_DIRECT_DOWNLOAD"))
+        return download_through_staging(buffer, offset, destination, size,
+                                        error, error_capacity);
     if ((buffer->memory_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
         VkMappedMemoryRange range = {
             .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
@@ -3225,6 +3744,19 @@ cuda_vk_buffer_copy(CudaVkBuffer *destination,
                            : result;
     }
 
+    /* A CPU memmove between BAR1 mappings reads write-combined VRAM at ~50 MB/s:
+     * a 256 MiB cuMemcpyDtoD took 5.2 s on an RTX 5060. The GPU copies it in
+     * stream order instead; small copies keep the direct path. */
+    if (size >= DOWNLOAD_STAGING_MIN &&
+        ((source->memory_flags | destination->memory_flags) & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+        !getenv("NVK_CUDA_DIRECT_DOWNLOAD")) {
+        uint64_t gpu_copy_serial;
+        int gpu_copy = cuda_vk_buffer_copy_async(destination, destination_offset, source,
+                                                source_offset, size, &gpu_copy_serial,
+                                                error, error_capacity);
+        return gpu_copy == 0 ? cuda_vk_wait_serial(context, gpu_copy_serial, error, error_capacity)
+                             : gpu_copy;
+    }
     if (cuda_vk_synchronize(context, error, error_capacity) != 0)
         return -1;
 
@@ -3520,26 +4052,42 @@ cuda_vk_launch_async(CudaVkFunction *function,
             nvk_kernel_trace_queue_note_drop();
         }
     }
-    VkCommandBuffer command_buffer = VK_NULL_HANDLE;
-    if (begin_command_buffer(context, &command_buffer,
+    if (context->open_command_buffer == VK_NULL_HANDLE &&
+        begin_command_buffer(context, &context->open_command_buffer,
                              error, error_capacity) != 0) {
+        context->open_command_buffer = VK_NULL_HANDLE;
         kernel_trace_discard(context, kernel_trace);
         return -1;
     }
+    VkCommandBuffer command_buffer = context->open_command_buffer;
 
+    const int host_barriers = kernel_host_barriers();
     VkMemoryBarrier host_to_device = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-        .srcAccessMask = VK_ACCESS_HOST_WRITE_BIT |
+        .srcAccessMask = (host_barriers ? VK_ACCESS_HOST_WRITE_BIT : 0) |
                          VK_ACCESS_SHADER_WRITE_BIT |
                          VK_ACCESS_TRANSFER_WRITE_BIT,
         .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
     };
-    context->vk.CmdPipelineBarrier(command_buffer,
-                                   VK_PIPELINE_STAGE_HOST_BIT |
-                                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-                                       VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                   0, 1, &host_to_device, 0, NULL, 0, NULL);
+    /* Every recorded command already ends with a barrier that orders later
+     * compute and transfer work (a kernel's own post barrier below, copies and
+     * fills through transfer_barrier), and host writes made before
+     * vkQueueSubmit are ordered by the submission. A second wait-for-idle in
+     * front of every kernel only widened the gap between them.
+     * NVK_CUDA_KERNEL_PRE_BARRIER=1 restores it. */
+    static int pre_barrier = -1;
+    if (pre_barrier < 0) {
+        const char *text = getenv("NVK_CUDA_KERNEL_PRE_BARRIER");
+        pre_barrier = text && text[0] && strcmp(text, "0") != 0;
+    }
+    if (pre_barrier || host_barriers)
+        context->vk.CmdPipelineBarrier(command_buffer,
+                                       (host_barriers ? VK_PIPELINE_STAGE_HOST_BIT : 0) |
+                                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                                           VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                       0, 1, &host_to_device, 0, NULL, 0, NULL);
+
 
     if (kernel_trace) {
         context->vk.CmdResetQueryPool(command_buffer, kernel_trace->pool, 0, 2);
@@ -3567,20 +4115,28 @@ cuda_vk_launch_async(CudaVkFunction *function,
                                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                       kernel_trace->pool, 1);
 
-    VkMemoryBarrier device_to_host = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-        .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
-        .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
-    };
-    context->vk.CmdPipelineBarrier(command_buffer,
-                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                   VK_PIPELINE_STAGE_HOST_BIT,
-                                   0, 1, &device_to_host, 0, NULL, 0, NULL);
-    VkResult result = context->vk.EndCommandBuffer(command_buffer);
-    if (result != VK_SUCCESS) {
-        context->vk.FreeCommandBuffers(context->device, context->command_pool, 1, &command_buffer);
-        kernel_trace_discard(context, kernel_trace);
-        return vk_error(error, error_capacity, "vkEndCommandBuffer", result);
+    /* NVK_CUDA_DEBUG_NO_KERNEL_BARRIER=1 is a measurement switch only: it drops
+     * the ordering barrier after each kernel, which is WRONG for dependent
+     * kernels. It exists to time what the barrier costs on the GPU. */
+    static int no_kernel_barrier = -1;
+    if (no_kernel_barrier < 0) {
+        const char *text = getenv("NVK_CUDA_DEBUG_NO_KERNEL_BARRIER");
+        no_kernel_barrier = text && text[0] && strcmp(text, "0") != 0;
+    }
+    if (!no_kernel_barrier || host_barriers) {
+        VkMemoryBarrier device_to_host = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = host_barriers ? VK_ACCESS_HOST_READ_BIT
+                                           : VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                                                 VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+        };
+        context->vk.CmdPipelineBarrier(command_buffer,
+                                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                       host_barriers ? VK_PIPELINE_STAGE_HOST_BIT
+                                                     : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                                                           VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                       0, 1, &device_to_host, 0, NULL, 0, NULL);
     }
     if (kernel_trace) {
         kernel_trace->before_submit_valid =
@@ -3588,7 +4144,7 @@ cuda_vk_launch_async(CudaVkFunction *function,
                 &context->calibrated_clock, context->device,
                 &kernel_trace->before_submit) == NVK_CALIBRATED_CLOCK_READY;
     }
-    return submit_recorded_command(context, command_buffer, function,
+    return submit_recorded_command(context, VK_NULL_HANDLE, function,
                                    NULL, NULL,
                                    kernel_trace,
                                    submission_serial, error, error_capacity);

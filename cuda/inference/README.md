@@ -4,9 +4,9 @@
 
 This package runs local GGUF models through the llama.cpp CUDA backend and
 NVK on Intel x86-64 macOS. The installer and launcher select a backend and
-kernel set for the detected GPU. v0.2.4 uses packaged NVK for RTX 3080 and
-RTX 4060 Ti. RTX 5080 and both RTX 5060 IDs (`10de:2d05` and `10de:2f06`)
-share the Blackwell `sm_120` profile with the original NullMoth v3.2 NVK.
+kernel set for the detected GPU. RTX 3080, RTX 5080, and both RTX 5060 IDs
+use the author’s CUDA patch for NullMoth v3.2 NVK. RTX 5080 and RTX 5060
+(`10de:2d05` and `10de:2f06`) share the Blackwell `sm_120` preview.
 [NullMoth driver](https://github.com/nullmoth/nvidia-macos-driver) ·
 [GPU and workload compatibility](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md)
 
@@ -45,6 +45,39 @@ run `bash ./install.sh --rollback vX.Y.Z` with its actual version. The ZIP
 contains the installer, the payload's checksum manifest, and
 `tools/extract-cubin.py` for GPU compatibility diagnostics.
 
+## Ampere and Blackwell options
+
+The Ampere and Blackwell profiles batch CUDA submits, stage downloads in cached host
+memory, and enable the renderer's dependent launch chain. These options
+apply to the renderer and runtime bundled for `sm_86` and `sm_120`.
+
+| Setting | Effect |
+| --- | --- |
+| `NVK_CUDA_SHARED_OPTIN=101376` | Expose up to 99 KiB of opt-in shared memory per block with the bundled renderer. |
+| `NVK_CUDA_VK_DEBUG=1` or `2` | Print Vulkan renderer diagnostics. Use `2` for informational messages. |
+| `NVK_CUDA_DUMP_REJECTED=<directory>` | Save rejected cubins in an existing directory. |
+| `NVK_CUDA_TRACE=1`, `NVK_CUDA_KERNEL_PROFILE=1` | Log rejected launch requests or report per-kernel GPU timing at exit, respectively. |
+| `NVK_CUBIN_GDQ=0` | Use the renderer's previous launch path. |
+| `NVK_HUGEPAGE=1` | Opt in to 2 MiB pages for eligible VRAM buffers. |
+
+For a performance comparison, set one of these switches at a time.
+`NVK_CUDA_SUBMIT_BATCH=1`, `NVK_CUDA_KERNEL_HOST_BARRIERS=1`,
+`NVK_CUDA_KERNEL_PRE_BARRIER=1`, `NVK_CUDA_STAGED_SMALL_UPLOADS=1`,
+`NVK_CUDA_DIRECT_DOWNLOAD=1`, `NVK_CUBLAS_BATCHED_UNTILED=1`, and
+`NVK_LOCAL_MAP_SYSMEM=1` restore the corresponding earlier behavior.
+`NVK_CUDA_DEFAULT_MAXNTID=0` is a build-time option.
+`NVK_CUDA_NC_ENTRIES` is an experimental build-time regex for applying
+non-coherent read-only loads to selected kernels. The release leaves it unset.
+Leave
+`NVK_CUDA_DEBUG_NO_KERNEL_BARRIER` unset for inference because it disables
+ordering between dependent kernels.
+
+The launcher also accepts speculative decoding flags through the bundled
+llama.cpp CLI. A compatible draft GGUF is required for DFlash or DSpark.
+Pass `--spec-type draft-dspark -md /path/to/drafter.gguf -fa on` with the main
+model. The Blackwell build enables flash attention. Draft generation on
+Blackwell requires hardware verification with the chosen model pair.
+
 ## Use the original NullMoth NVK
 
 Set `CUDA_VK_ICD_LIBRARY` when calling `llama-infer` to use a specific NVK
@@ -66,9 +99,9 @@ See the RTX 3080 comparison using the official NullMoth v3.2 renderer.
 ## 简体中文
 
 本包在 Intel x86-64 macOS 上通过 llama.cpp CUDA 后端和 NVK 运行本地 GGUF
-模型。安装器和启动器会按 GPU 选择后端与内核。v0.2.4 中，RTX 3080 和
-RTX 4060 Ti 使用随包 NVK。RTX 5080 与两种 RTX 5060（`10de:2d05` 和
-`10de:2f06`）共用 Blackwell `sm_120` 配置，使用 NullMoth v3.2 原版 NVK。
+模型。安装器和启动器会按 GPU 选择后端与内核。RTX 3080、RTX 5080 和 RTX 5060
+使用带作者 CUDA 补丁的 NullMoth v3.2 NVK。RTX 5080 与两种 RTX 5060
+（`10de:2d05` 和 `10de:2f06`）共用 Blackwell `sm_120` 预览配置。
 [NullMoth 驱动](https://github.com/nullmoth/nvidia-macos-driver) ·
 [显卡与工作负载兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md#简体中文)
 请自行准备 GGUF 模型。模型训练、微调和训练框架不在支持范围内。
@@ -99,6 +132,34 @@ runner="$HOME/Library/Application Support/GeekAudio/Hackintosh-cuda-Inference/cu
 查看日志中的 `CUDA0` 和 GPU 卸载层数。用 `bash ./install.sh --check` 可以复查当前版本，
 用 `bash ./install.sh --rollback vX.Y.Z` 可以激活已安装的旧版本，需填写实际版本号。
 ZIP 包内包含安装脚本、文件校验清单和用于显卡兼容检查的 `tools/extract-cubin.py`。
+
+### Ampere 和 Blackwell 运行选项
+
+Ampere 和 Blackwell 配置会合批提交 CUDA 操作，使用可缓存主机内存暂存 GPU 下载，
+并通过 NVK 串接有依赖的内核。以下选项适用于随包的 `sm_86` 和 `sm_120` 运行库与渲染器。
+
+| 设置 | 作用 |
+| --- | --- |
+| `NVK_CUDA_SHARED_OPTIN=101376` | 使用随包渲染器时，允许每个线程块申请最多 99 KiB 共享内存。 |
+| `NVK_CUDA_VK_DEBUG=1` 或 `2` | 输出 Vulkan 渲染器诊断信息。设为 `2` 时也输出提示信息。 |
+| `NVK_CUDA_DUMP_REJECTED=<目录>` | 将被拒绝的 cubin 保存到已有目录。 |
+| `NVK_CUDA_TRACE=1`、`NVK_CUDA_KERNEL_PROFILE=1` | 分别记录被拒绝的启动请求、在退出时汇总各内核的 GPU 用时。 |
+| `NVK_CUBIN_GDQ=0` | 切换回渲染器先前的内核启动方式。 |
+| `NVK_HUGEPAGE=1` | 为符合条件的显存缓冲区启用 2 MiB 大页。 |
+
+做性能对照时可逐项设置 `NVK_CUDA_SUBMIT_BATCH=1`、
+`NVK_CUDA_KERNEL_HOST_BARRIERS=1`、`NVK_CUDA_KERNEL_PRE_BARRIER=1`、
+`NVK_CUDA_STAGED_SMALL_UPLOADS=1`、`NVK_CUDA_DIRECT_DOWNLOAD=1`、
+`NVK_CUBLAS_BATCHED_UNTILED=1` 和 `NVK_LOCAL_MAP_SYSMEM=1`。
+`NVK_CUDA_DEFAULT_MAXNTID=0` 是编译开关。`NVK_CUDA_NC_ENTRIES` 是实验性
+编译选项，用正则表达式选取内核并启用非一致性只读加载。发布包默认关闭此项。
+运行推理时请保持
+`NVK_CUDA_DEBUG_NO_KERNEL_BARRIER` 未设置，它会关闭依赖内核之间的顺序保证。
+
+启动器通过随包的 llama.cpp CLI 接收投机解码选项。使用 DFlash 或 DSpark 时，
+需提供匹配的草稿 GGUF。以 DSpark 为例，在主模型参数后加入
+`--spec-type draft-dspark -md /path/to/drafter.gguf -fa on`。
+Blackwell 后端已启用 flash attention，实际生成需用对应模型组合在显卡上验证。
 
 ### 使用 NullMoth 原版 NVK
 

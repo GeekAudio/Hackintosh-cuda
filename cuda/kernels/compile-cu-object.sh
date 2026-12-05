@@ -440,6 +440,84 @@ if ((HAS_DEVICE_ENTRY)); then
     [[ -x "$PTXJIT" ]] || fail "device entries require executable PTXJIT: $PTXJIT"
     [[ -x "$MAKE_NVFATBIN" ]] || fail "device entries require executable MAKE_NVFATBIN: $MAKE_NVFATBIN"
 
+    # A kernel without __launch_bounds__ must still launch with 1024 threads, as
+    # CUDA code assumes. NVIDIA's compiler stays within 64 registers for those;
+    # this LLVM path did not (rms_norm_mul_rope_f32<1024> used 70, so only 896
+    # threads fit and NVK aborted the launch). Each entry without its own
+    # .maxntid/.reqntid/.maxnreg gets ".maxntid 1024, 1, 1", which bounds only
+    # that kernel; tuned kernels keep their declared bounds.
+    # NVK_CUDA_DEFAULT_MAXNTID=0 leaves the PTX unchanged.
+    if [[ "${NVK_CUDA_DEFAULT_MAXNTID:-1024}" != 0 ]]; then
+        python3 - "$WORK_DIR/device.ptx" "${NVK_CUDA_DEFAULT_MAXNTID:-1024}" <<'PY'
+import os
+import sys
+
+path, threads = sys.argv[1], int(sys.argv[2])
+lines = open(path, encoding="utf-8").read().split("\n")
+out = []
+in_entry_header = False
+after_params = False
+has_bounds = False
+added = 0
+for line in lines:
+    stripped = line.strip()
+    if not in_entry_header and (stripped.startswith(".entry ") or " .entry " in f" {stripped}"):
+        in_entry_header, after_params, has_bounds = True, False, False
+    elif in_entry_header:
+        if stripped.startswith(")"):
+            after_params = True
+        elif after_params and stripped.startswith((".maxntid", ".reqntid", ".maxnreg")):
+            has_bounds = True
+        elif after_params and stripped == "{":
+            if not has_bounds:
+                out.append(f".maxntid {threads}, 1, 1")
+                added += 1
+            in_entry_header = False
+    out.append(line)
+temporary = path + ".maxntid"
+with open(temporary, "w", encoding="utf-8") as handle:
+    handle.write("\n".join(out))
+os.replace(temporary, path)
+print(f"Bounded {added} kernel entries without launch bounds to {threads} threads")
+PY
+    fi
+    # Read-only weight loads. NVIDIA's compiler sends loads through a
+    # const __restrict__ pointer down the non-coherent read-only path
+    # (ld.global.nc); this LLVM path emitted plain ld.global for the
+    # quantized matrix-vector kernels. Entries whose mangled name matches
+    # NVK_CUDA_NC_ENTRIES (a Python regex) get every global load marked .nc.
+    # Only name kernels that never write memory they read in the same launch.
+    if [[ -n "${NVK_CUDA_NC_ENTRIES:-}" ]]; then
+        python3 - "$WORK_DIR/device.ptx" "$NVK_CUDA_NC_ENTRIES" <<'PY'
+import os
+import re
+import sys
+
+path, pattern = sys.argv[1], re.compile(sys.argv[2])
+lines = open(path, encoding="utf-8").read().split("\n")
+load = re.compile(r"\bld\.global\.(?!nc\.)")
+inside = False
+entries = changed = 0
+for index, line in enumerate(lines):
+    stripped = line.strip()
+    if stripped.startswith(".entry ") or " .entry " in f" {stripped}":
+        name = stripped.split(".entry ", 1)[1].split("(")[0].strip()
+        inside = bool(pattern.search(name))
+        entries += inside
+    elif inside and stripped == "}" and not line.startswith((" ", "\t")):
+        inside = False
+    elif inside:
+        new, count = load.subn("ld.global.nc.", line)
+        if count:
+            lines[index] = new
+            changed += count
+temporary = path + ".nc"
+with open(temporary, "w", encoding="utf-8") as handle:
+    handle.write("\n".join(lines))
+os.replace(temporary, path)
+print(f"Read-only loads: {changed} in {entries} entries matching {pattern.pattern}")
+PY
+    fi
     "$PTXJIT" "${PTXJIT_ARCH_FLAGS[@]}" \
         "$NVJITLINK" "$WORK_DIR/device.ptx" "$WORK_DIR/$DEVICE_CUBIN_NAME"
     MODULE_NAME="$(basename -- "${SOURCE_PATH%.cu}")"

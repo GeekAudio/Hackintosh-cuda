@@ -36,6 +36,10 @@ struct LtMatmulDescState {
   const void *bias_pointer;
   int64_t bias_batch_stride;
   int32_t bias_data_type;
+  /* Per-tensor scale pointers (FP8 GEMM). Stored so callers that set them
+   * succeed; a plan that carries one is refused until a kernel applies them. */
+  const void *a_scale_pointer;
+  const void *b_scale_pointer;
   struct LtMatmulDescState *next;
 };
 
@@ -743,6 +747,8 @@ cublasLtMatmulDescCreate(cublasLtMatmulDesc_t *desc_out,
   desc->fill_mode = CUBLAS_FILL_MODE_FULL;
   desc->epilogue = CUBLASLT_EPILOGUE_DEFAULT;
   desc->bias_pointer = NULL;
+  desc->a_scale_pointer = NULL;
+  desc->b_scale_pointer = NULL;
   desc->bias_batch_stride = 0;
   desc->bias_data_type = -1;
   desc->next = g_matmul_descs;
@@ -867,6 +873,19 @@ cublasLtMatmulDescSetAttribute(cublasLtMatmulDesc_t candidate,
     const void *value = NULL;
     memcpy(&value, buf, sizeof(value));
     desc->bias_pointer = value;
+    return CUBLAS_STATUS_SUCCESS;
+  }
+  case CUBLASLT_MATMUL_DESC_A_SCALE_POINTER:
+  case CUBLASLT_MATMUL_DESC_B_SCALE_POINTER: {
+    /* llama.cpp sets these for FP8 weights and asks the heuristic for an
+     * algorithm; with none it falls back to its own path. Refusing the
+     * setter instead aborted the whole process (CUBLAS_CHECK). */
+    const void *value = NULL;
+    memcpy(&value, buf, sizeof(value));
+    if (attr == CUBLASLT_MATMUL_DESC_A_SCALE_POINTER)
+      desc->a_scale_pointer = value;
+    else
+      desc->b_scale_pointer = value;
     return CUBLAS_STATUS_SUCCESS;
   }
   case CUBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE: {
@@ -1206,6 +1225,7 @@ cublasStatus_t nvk_cublaslt_snapshot_matmul(
   local.transb = desc->transb;
   local.epilogue = desc->epilogue;
   local.bias_pointer = desc->bias_pointer;
+  local.has_scale_pointers = desc->a_scale_pointer != NULL || desc->b_scale_pointer != NULL;
   local.bias_batch_stride = desc->bias_batch_stride;
   local.bias_data_type = desc->bias_data_type;
   snapshot_layout(a, &local.a);

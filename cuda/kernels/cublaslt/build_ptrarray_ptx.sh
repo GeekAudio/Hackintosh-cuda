@@ -15,6 +15,7 @@ trap 'rm -rf "$TEMP_DIR"' EXIT HUP INT TERM
 mkdir -p "$(dirname -- "$OUTPUT")"
 
 "$CLANG" --cuda-device-only --cuda-gpu-arch=sm_86 -nocudainc -nocudalib \
+    -Xclang -target-feature -Xclang +ptx80 \
     '-D__global__=__attribute__((global))' \
     -include __clang_cuda_builtin_vars.h -I "$SCRIPT_DIR" \
     -O2 -S -emit-llvm "$SCRIPT_DIR/gemm_batched_ptrarray.cu" \

@@ -95,6 +95,7 @@ struct cublasContext {
     CUfunction gemm_c64;
     CUmodule batched_module;
     CUfunction batched_gemm;
+    CUfunction batched_gemm_tiled;   /* optional: absent from older kernel images */
     CUmodule strsm_module;
     CUfunction strsm_batched;
     CUmodule lu_batched_module;
@@ -994,6 +995,12 @@ ensure_batched_gemm_kernel(cublasHandle_t handle)
 
     handle->batched_module = module;
     handle->batched_gemm = function;
+    /* The tiled entry is ~10x faster on attention-sized products; an older
+     * kernel image without it keeps the per-element kernel. */
+    CUfunction tiled = NULL;
+    if (!getenv("NVK_CUBLAS_BATCHED_UNTILED") &&
+        cuModuleGetFunction(&tiled, module, CUBLAS_BATCHED_GEMM_KERNEL_NAME "_tiled") == CUDA_SUCCESS)
+        handle->batched_gemm_tiled = tiled;
     return CUBLAS_STATUS_SUCCESS;
 }
 
@@ -1669,6 +1676,7 @@ cublasDestroy_v2(cublasHandle_t candidate)
         }
         handle->batched_module = NULL;
         handle->batched_gemm = NULL;
+        handle->batched_gemm_tiled = NULL;
     }
 
     if (handle->strsm_module) {
@@ -2055,11 +2063,15 @@ prepare_gemm(cublasHandle_t candidate,
         return CUBLAS_STATUS_NOT_SUPPORTED;
     if (!known_compute_type(compute_type) || !known_gemm_algorithm(algorithm))
         return CUBLAS_STATUS_INVALID_VALUE;
-    const bool half_compute = compute_type == CUBLAS_COMPUTE_16F &&
-                              a_type == CUDA_R_16F && c_type == CUDA_R_16F;
-    if ((compute_type != CUBLAS_COMPUTE_32F && !half_compute) ||
-        (algorithm != CUBLAS_GEMM_DEFAULT &&
-         algorithm != CUBLAS_GEMM_DEFAULT_TENSOR_OP))
+    /* The inference kernels accept the standard and fast GEMM modes and
+     * accumulate in FP32. The half modes use binary16 host scales. */
+    const bool half_scalars = compute_type == CUBLAS_COMPUTE_16F ||
+                              compute_type == CUBLAS_COMPUTE_16F_PEDANTIC;
+    if (compute_type != CUBLAS_COMPUTE_32F &&
+        compute_type != CUBLAS_COMPUTE_32F_FAST_16F &&
+        compute_type != CUBLAS_COMPUTE_32F_FAST_16BF &&
+        compute_type != CUBLAS_COMPUTE_32F_FAST_TF32 &&
+        !(half_scalars && a_type == CUDA_R_16F && c_type == CUDA_R_16F))
         return CUBLAS_STATUS_NOT_SUPPORTED;
     if (handle->pointer_mode != CUBLAS_POINTER_MODE_HOST)
         return CUBLAS_STATUS_NOT_SUPPORTED;
@@ -2076,12 +2088,8 @@ prepare_gemm(cublasHandle_t candidate,
     plan->lda = lda;
     plan->ldb = ldb;
     plan->ldc = ldc;
-    /* Non-pedantic FP16 GEMM takes binary16 scales. The kernel can
-     * accumulate in FP32 and convert the result to FP16 on store. */
-    plan->alpha = half_compute ? read_half_gemm_scale(alpha)
-                               : *(const float *)alpha;
-    plan->beta = half_compute ? read_half_gemm_scale(beta)
-                              : *(const float *)beta;
+    plan->alpha = half_scalars ? read_half_gemm_scale(alpha) : *(const float *)alpha;
+    plan->beta = half_scalars ? read_half_gemm_scale(beta) : *(const float *)beta;
     plan->no_op = m == 0 || n == 0;
     plan->use_inputs = !plan->no_op && plan->alpha != 0.0f && k != 0;
     plan->op_a = transa == CUBLAS_OP_N ? 0 : 1;
@@ -2177,12 +2185,41 @@ submit_gemm(const struct gemm_plan *plan,
         &kernel_alpha, &kernel_beta,
         &op_a, &op_b, &input_dtype, &output_dtype
     };
-    CUresult result;
-
-    result = cuLaunchKernel(plan->handle->gemm,
-                            plan->grid_x, plan->grid_y, 1,
-                            16, 16, 1,
-                            0, (CUstream)plan->handle->stream, parameters, NULL);
+    /* One 16x16 tile per block puts N/16 blocks on grid Y, which Vulkan
+     * caps at 65535: llama.cpp's large batched products (N = 2,105,344)
+     * failed to launch. Wide products run as column slices instead, each
+     * with B and C advanced to its first column. */
+    const int max_columns = 65535 * 16;
+    CUresult result = CUDA_SUCCESS;
+    if (plan->n <= max_columns) {
+        result = cuLaunchKernel(plan->handle->gemm,
+                                plan->grid_x, plan->grid_y, 1,
+                                16, 16, 1,
+                                0, (CUstream)plan->handle->stream, parameters, NULL);
+        return map_driver_error(result);
+    }
+    for (int column = 0; column < plan->n;) {
+        int slice_n = plan->n - column < max_columns ? plan->n - column : max_columns;
+        CUdeviceptr slice_b = device_b +
+            (CUdeviceptr)((uint64_t)column * (op_b == 0 ? (uint64_t)kernel_ldb : 1u) *
+                          plan->b_element_size);
+        CUdeviceptr slice_c = device_c +
+            (CUdeviceptr)((uint64_t)column * (uint64_t)kernel_ldc * plan->c_element_size);
+        void *slice_parameters[] = {
+            &device_a, &slice_b, &slice_c,
+            &kernel_m, &slice_n, &kernel_k,
+            &kernel_lda, &kernel_ldb, &kernel_ldc,
+            &kernel_alpha, &kernel_beta,
+            &op_a, &op_b, &input_dtype, &output_dtype
+        };
+        result = cuLaunchKernel(plan->handle->gemm,
+                                plan->grid_x, ((unsigned int)slice_n + 15u) / 16u, 1,
+                                16, 16, 1,
+                                0, (CUstream)plan->handle->stream, slice_parameters, NULL);
+        if (result != CUDA_SUCCESS)
+            break;
+        column += slice_n;
+    }
     return map_driver_error(result);
 }
 
@@ -5196,6 +5233,17 @@ cublasGemmBatchedEx(cublasHandle_t candidate,
     parameters.beta = plan.beta;
     kernel_parameters[0] = &parameters;
 
+    const unsigned int tiled_grid_y = ((unsigned int)n + 63u) / 64u;
+    if (handle->batched_gemm_tiled && batch_count <= 65535 && tiled_grid_y <= 65535u) {
+        driver_result = cuLaunchKernel(handle->batched_gemm_tiled,
+                                       ((unsigned int)m + 63u) / 64u,
+                                       tiled_grid_y,
+                                       (unsigned int)batch_count,
+                                       256, 1, 1, 0,
+                                       (CUstream)handle->stream,
+                                       kernel_parameters, NULL);
+        return map_driver_error(driver_result);
+    }
     driver_result = cuLaunchKernel(handle->batched_gemm,
                                    (unsigned int)grid_blocks, 1, 1,
                                    128, 1, 1, 0,

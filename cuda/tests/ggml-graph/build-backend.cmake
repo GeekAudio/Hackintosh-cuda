@@ -74,9 +74,18 @@ endif()
 
 get_directory_property(defs COMPILE_DEFINITIONS)
 list(TRANSFORM defs PREPEND "-D")
-set(compile_flags -O2 -DNDEBUG -DGGML_BACKEND_DL -DGGML_CUDA_NO_VMM -DGGML_CUDA_NO_FA
+# Keep build-machine paths out of the binary (assert and __FILE__ strings).
+set(compile_flags -O2 -DNDEBUG -DGGML_BACKEND_DL -DGGML_CUDA_NO_VMM
+    "-ffile-prefix-map=${GGML_SOURCE_DIR}=ggml" "-ffile-prefix-map=${CMAKE_BINARY_DIR}=build"
     -DGGML_CUDA_NO_PEER_COPY ${defs} -I "${GGML_SOURCE_DIR}/include" -I "${GGML_SOURCE_DIR}/src"
     -I "${cuda_src}" -I "${NVML_INCLUDE}" -I "${CUBLAS_INCLUDE}")
+# The flash-attention instances above are always compiled; this only decides
+# whether ggml may select them. They are what speculative block drafters such
+# as DFlash require (-fa on).
+option(GGML_CUDA_FA "Let ggml select the compiled flash-attention kernels" OFF)
+if(NOT GGML_CUDA_FA)
+    list(APPEND compile_flags -DGGML_CUDA_NO_FA)
+endif()
 option(GGML_CUDA_GRAPHS "Enable the upstream CUDA Graph execution path" OFF)
 if(GGML_CUDA_GRAPHS)
     list(APPEND compile_flags -DGGML_CUDA_USE_GRAPHS)

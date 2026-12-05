@@ -66,12 +66,24 @@ CUresult cuDeviceGetUuid_v2(CUuuid *uuid, CUdevice device)
     return cuDeviceGetUuid(uuid, device);
 }
 
+/* Consumer compute capability (8.6, 8.9 or 12.0) for the limits below,
+ * or 0 for any device these tables do not describe. */
+static unsigned
+geforce_sm(const VkPhysicalDeviceProperties *properties)
+{
+    const unsigned sm = nvk_cuda_device_sm_named(properties->vendorID,
+                                                 properties->deviceID,
+                                                 properties->deviceName);
+    return sm == 86 || sm == 89 || sm == 120 ? sm : 0;
+}
+
 static CUresult
 compute_capability(const VkPhysicalDeviceProperties *properties,
                    int *major,
                    int *minor)
 {
-    const unsigned sm = nvk_cuda_device_sm(properties->vendorID, properties->deviceID);
+    const unsigned sm = nvk_cuda_device_sm_named(properties->vendorID, properties->deviceID,
+                                 properties->deviceName);
     if (!sm)
         return CUDA_ERROR_NOT_SUPPORTED;
 
@@ -207,9 +219,10 @@ cuDeviceGetAttribute(int *value, CUdevice_attribute attribute, CUdevice device)
         *value = 0;
         return CUDA_SUCCESS;
     case CU_DEVICE_ATTRIBUTE_SINGLE_TO_DOUBLE_PRECISION_PERF_RATIO:
-        if (properties.vendorID != 0x10de || properties.deviceID != 0x2206)
+        if (!geforce_sm(&properties))
             return CUDA_ERROR_NOT_SUPPORTED;
-        /* GA102's official whitepaper specifies FP64 at 1/64 of FP32. */
+        /* The GA10x, AD10x and GB20x whitepapers all specify GeForce FP64 at
+         * 1/64 of FP32. */
         *value = 64;
         return CUDA_SUCCESS;
     case CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK:
@@ -237,9 +250,10 @@ cuDeviceGetAttribute(int *value, CUdevice_attribute attribute, CUdevice device)
         *value = minimum_u32(limits->maxComputeSharedMemorySize, 48u * 1024u);
         return CUDA_SUCCESS;
     case CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN: {
-        const unsigned sm = nvk_cuda_device_sm(properties.vendorID, properties.deviceID);
+        const unsigned sm = geforce_sm(&properties);
         const uint32_t optin_limit =
-            nvk_cuda_device_optin_shared_limit(sm, limits->maxComputeSharedMemorySize);
+            nvk_cuda_device_optin_shared_limit(
+                sm, nvk_cuda_shared_launch_limit(limits->maxComputeSharedMemorySize));
         if (!optin_limit)
             return CUDA_ERROR_NOT_SUPPORTED;
         *value = (int)optin_limit;
@@ -285,6 +299,23 @@ cuDeviceComputeCapability(int *major, int *minor, CUdevice device)
     return CUDA_SUCCESS;
 }
 
+static CUresult vram_total(size_t *bytes, const VkPhysicalDeviceMemoryProperties *memory)
+{
+    const uint32_t vram_heaps = cuda_vk_vram_heap_mask(memory);
+    size_t total = 0;
+    for (uint32_t index = 0; index < memory->memoryHeapCount; ++index) {
+        if ((vram_heaps & (1u << index)) == 0)
+            continue;
+        if (memory->memoryHeaps[index].size > SIZE_MAX - total)
+            return CUDA_ERROR_UNKNOWN;
+        total += (size_t)memory->memoryHeaps[index].size;
+    }
+    if (!total)
+        return CUDA_ERROR_NOT_SUPPORTED;
+    *bytes = total;
+    return CUDA_SUCCESS;
+}
+
 CUresult
 cuDeviceTotalMem_v2(size_t *bytes, CUdevice device)
 {
@@ -296,20 +327,7 @@ cuDeviceTotalMem_v2(size_t *bytes, CUdevice device)
     if (result != CUDA_SUCCESS)
         return result;
 
-    uint64_t total = 0;
-    for (uint32_t index = 0; index < memory_properties.memoryHeapCount; index++) {
-        const VkMemoryHeap *heap = &memory_properties.memoryHeaps[index];
-        if (heap->flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
-            if (heap->size > SIZE_MAX - total)
-                return CUDA_ERROR_UNKNOWN;
-            total += heap->size;
-        }
-    }
-    if (total == 0)
-        return CUDA_ERROR_NOT_SUPPORTED;
-
-    *bytes = (size_t)total;
-    return CUDA_SUCCESS;
+    return vram_total(bytes, &memory_properties);
 }
 
 CUresult
@@ -358,18 +376,11 @@ nvkCuDeviceGetRuntimeProperties(struct cudaDeviceProp *output, int device)
     snprintf(properties.name, sizeof(properties.name), "%s",
              vk_properties.deviceName);
 
-    uint64_t total_memory = 0;
-    for (uint32_t index = 0; index < memory_properties.memoryHeapCount; ++index) {
-        const VkMemoryHeap *heap = &memory_properties.memoryHeaps[index];
-        if ((heap->flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0)
-            continue;
-        if (heap->size > SIZE_MAX - total_memory)
-            return cudaErrorUnknown;
-        total_memory += heap->size;
-    }
-    if (total_memory == 0)
+    result = vram_total(&properties.totalGlobalMem, &memory_properties);
+    if (result == CUDA_ERROR_NOT_SUPPORTED)
         return cudaErrorNotSupported;
-    properties.totalGlobalMem = (size_t)total_memory;
+    if (result != CUDA_SUCCESS)
+        return cudaErrorUnknown;
 
     int major = 0;
     int minor = 0;
@@ -460,12 +471,17 @@ nvkCuDeviceGetRuntimeProperties(struct cudaDeviceProp *output, int device)
      * shared with cudaDevAttrCooperativeLaunch. */
     properties.cooperativeLaunch = 0;
     properties.memoryPoolsSupported = 1;
-    if (vk_properties.deviceID == 0x2206) {
+    const unsigned geforce = geforce_sm(&vk_properties);
+    if (geforce) {
+        /* CUDA Programming Guide, compute capability table: 8.6, 8.9 and
+         * 12.0 share the register file, thread and shared-memory limits per
+         * SM and differ only in resident blocks per SM (16, 24, 32). */
         properties.regsPerBlock = 65536;
         properties.regsPerMultiprocessor = 65536;
         properties.maxThreadsPerMultiProcessor = 1536;
         properties.sharedMemPerMultiprocessor = 100u * 1024u;
-        properties.maxBlocksPerMultiProcessor = 16;
+        properties.maxBlocksPerMultiProcessor =
+            geforce == 86 ? 16 : geforce == 89 ? 24 : 32;
         /* NVK exposes no extra per-block shared-memory reservation to the
          * Runtime. Per-block opt-in remains capped by this backend's current
          * launch limit, reported in sharedMemPerBlock. */

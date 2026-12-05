@@ -164,7 +164,13 @@ static cudaError_t compute_occupancy(CUfunction function, void *opaque)
     result = nvkCuDeviceGetRuntimeProperties(&device, 0);
     if (result != CUDA_SUCCESS)
         return nvkCudaRuntimeFromDriver(result);
-    if (device.major != 8 || device.minor != 6 ||
+    /* The register, warp and shared-memory carve-out rules modelled here are
+     * the same for compute capability 8.6, 8.9 and 12.0 (CUDA Programming
+     * Guide, compute capability table); only the resident block limit differs
+     * and comes from the device (16, 24, 32). llama.cpp's flash-attention
+     * launch asks for occupancy and failed on every RTX 5060 without this. */
+    const int compute = device.major * 10 + device.minor;
+    if ((compute != 86 && compute != 89 && compute != 120) ||
         device.maxThreadsPerBlock <= 0 ||
         device.maxThreadsPerMultiProcessor != NVK_SM86_MAX_WARPS * NVK_SM86_WARP_SIZE ||
         device.regsPerBlock <= 0 || device.regsPerMultiprocessor != 65536 ||
@@ -220,8 +226,10 @@ static cudaError_t compute_occupancy(CUfunction function, void *opaque)
         active_blocks = shared_limit;
     if (warp_limit < active_blocks)
         active_blocks = warp_limit;
-    if (NVK_SM86_MAX_BLOCKS < active_blocks)
-        active_blocks = NVK_SM86_MAX_BLOCKS;
+    const int max_blocks = device.maxBlocksPerMultiProcessor > 0
+        ? device.maxBlocksPerMultiProcessor : NVK_SM86_MAX_BLOCKS;
+    if (max_blocks < active_blocks)
+        active_blocks = max_blocks;
     request->active_blocks = active_blocks;
     return cudaSuccess;
 }

@@ -888,7 +888,7 @@ int main(void)
                               CUBLAS_STATUS_NOT_SUPPORTED) ||
         !expect_config_status(handle, CUDA_R_32F, CUDA_R_32F, CUDA_R_32F,
                               CUBLAS_COMPUTE_32F, CUBLAS_GEMM_ALGO0,
-                              CUBLAS_STATUS_NOT_SUPPORTED) ||
+                              CUBLAS_STATUS_INVALID_VALUE) ||
         !expect_config_status(handle, CUDA_R_32F, CUDA_R_32F, CUDA_R_32F,
                               (cublasComputeType_t)999, CUBLAS_GEMM_DEFAULT,
                               CUBLAS_STATUS_INVALID_VALUE) ||

@@ -142,6 +142,14 @@ try:
 except FileNotFoundError:
     pass
 os.symlink(target, temporary)
+# Ninja creates an output's parent directory before running the rule, so the
+# first build finds `current` as an empty real directory, which a symlink
+# cannot replace. An empty directory carries nothing to lose.
+if destination.is_dir() and not destination.is_symlink():
+    try:
+        destination.rmdir()
+    except OSError:
+        pass
 os.replace(temporary, destination)
 PY
 

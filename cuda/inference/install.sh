@@ -34,6 +34,9 @@ verify_files() (
     done < SYMLINKS
     shopt -s nullglob
     binaries=(bin/llama-completion bin/*.dylib bin/*.so)
+    if [[ -d bin/speculative ]]; then
+        binaries+=(bin/speculative/llama-cli bin/speculative/*.dylib)
+    fi
     if [[ -d targets ]]; then
         binaries+=(targets/*/bin/vector_add targets/*/bin/*.dylib targets/*/bin/*.so
             targets/*/renderer/libvulkan_nouveau.dylib)
