@@ -150,6 +150,13 @@ static cudaError_t query_function_attributes(CUfunction function, void *destinat
             values[attr] = 0;
             continue;
         }
+        /* Some cubins have call relocations whose stack size the Driver
+         * cannot resolve. Leave this informational field at zero so callers
+         * can still query the kernel's launch limits. */
+        if (attr == CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES && result == CUDA_ERROR_NOT_SUPPORTED) {
+            values[attr] = 0;
+            continue;
+        }
         if ((attr == CU_FUNC_ATTRIBUTE_PTX_VERSION || attr == CU_FUNC_ATTRIBUTE_BINARY_VERSION) &&
             result == CUDA_ERROR_NOT_SUPPORTED) {
             int major = 0, minor = 0;
