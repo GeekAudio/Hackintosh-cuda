@@ -5,7 +5,7 @@
 <h1 align="center">Hackintosh-cuda</h1>
 
 <p align="center">
-  <a href="#install-and-run">Install</a> · <a href="#gpu-support">GPU support</a> · <a href="#cuda-version-in-system-information">CUDA version display</a> · <a href="#training-and-fine-tuning">Training</a> · <a href="#简体中文">简体中文</a>
+  <a href="https://github.com/GeekAudio/Hackintosh-cuda/releases/latest">Latest release</a> · <a href="#install-and-run">Install</a> · <a href="#gpu-support">GPU support</a> · <a href="#cuda-version-in-system-information">CUDA version display</a> · <a href="#training-and-fine-tuning">Training</a> · <a href="#简体中文">简体中文</a>
 </p>
 
 Hackintosh-cuda runs local large language models on NVIDIA GPUs under Intel
@@ -18,8 +18,8 @@ inference, GPU compatibility, and performance.
 | GPU | PCI ID | CUDA target | Inference support |
 | --- | --- | --- | --- |
 | GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | Supported in the release. On x86-64 macOS 26.7.4, llama.cpp b12921 ran Qwen3-8B Q4_K_M with all 37 layers on the GPU. [NullMoth v3.2 NVK comparison](cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-renderer) |
-| GeForce RTX 4060 Ti 8 GB | `10de:2803` | `sm_89` | Supported with bundled NVK. Community testing passed 97 diagnostics and Qwen3-8B Q4_K_M at `-ub 1/2/8/64`. All 37 layers ran on the GPU. [Hardware results](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) · [Address-space validation](https://github.com/GeekAudio/Hackintosh-cuda/issues/3#issuecomment-7430003506) |
-| GeForce RTX 4060 Laptop 8 GB (AD107) | `10de:28a0` | `sm_89` | Community source build passed vector checks and Qwen3-8B inference. [Build and test guide](cuda/GPU-PORTING.md#example-rtx-4060-laptop-sm_89-10de28a0) |
+| GeForce RTX 4060 Ti 8 GB | `10de:2803` | `sm_89` | Supported with bundled NVK. An earlier community build passed 97 diagnostics and ran all 37 Qwen3-8B Q4_K_M layers on the GPU at `-ub 1/2/8/64`. The updated v0.2.8 Ada libraries await a hardware rerun. [Hardware results](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) · [Address-space validation](https://github.com/GeekAudio/Hackintosh-cuda/issues/3#issuecomment-7430003506) |
+| GeForce RTX 4060 Laptop 8 GB (AD107) | `10de:28a0` | `sm_89` | Inference preview in v0.2.8. A community build passed vector checks and Qwen3-8B inference. The packaged build awaits a hardware rerun. [Build and test guide](cuda/GPU-PORTING.md#example-rtx-4060-laptop-sm_89-10de28a0) |
 | GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | Blackwell preview with the CUDA renderer patch for NullMoth v3.2. The community reported vector, matrix and model inference passes on earlier builds. [Compatibility details](cuda/INFERENCE-COMPATIBILITY.md) |
 | GeForce RTX 5060 8 GB | `10de:2d05`, `10de:2f06` | `sm_120` | Blackwell preview. Native vector tests passed on `2f06`. NullMoth reported Qwen3-8B inference on `2d05` with a patched build. [Evidence](cuda/GPU-EVIDENCE.md#rtx-5060-blackwell-kernel-results) |
 
@@ -30,8 +30,9 @@ separate CUDA backend validation. See the [compatibility details](cuda/INFERENCE
 ## Install and run
 
 With the [NVIDIA macOS driver](https://github.com/GeekAudio/nvidia-macos-driver)
-working, download the [combined inference package](https://github.com/GeekAudio/Hackintosh-cuda/releases).
-Verify the ZIP's SHA-256, extract it, and run `bash ./install.sh`. The installer
+working, download [Hackintosh-cuda v0.2.8](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.8/Hackintosh-cuda-v0.2.8.zip).
+Verify the ZIP against the SHA-256 in the [v0.2.8 release notes](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.8),
+extract it, and run `bash ./install.sh`. The installer
 selects the CUDA profile for the detected GPU. Bring your own GGUF model. The
 [installation guide](cuda/inference/README.md) includes the full commands,
 device check and rollback. The package also provides a shared DSpark and
@@ -40,27 +41,20 @@ n-gram launcher for the packaged GPU profiles, plus a checksummed model download
 
 ## CUDA version in System Information
 
-The optional CUDASlotInfo kext shows the installed NVK CUDA compatibility
-version in **System Information → Graphics/Displays**. It adds the version to
-the GPU's slot value. A matching NVIDIA Metal plugin places the line below
-**Metal Support**.
+CUDASlotInfo 1.2.0 displays the NVK CUDA compatibility version below
+**Metal Support** in **System Information → Graphics/Displays**. The original
+PCI slot name is preserved. [Download CUDASlotInfo 1.2.0](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.8/CUDASlotInfo-1.2.0.zip)
 
-[Download CUDASlotInfo 1.1.0](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.6/CUDASlotInfo-1.1.0.zip)
-
-**Supported setup.** Intel x86-64 macOS with OpenCore, a working NVIDIA macOS
-driver, and the NVK CUDA SDK installed at
-`~/Library/Application Support/GeekAudio/NVK-CUDA-SDK/`. The sync helper
-matches the CUDA device to an NVIDIA display controller by PCI address,
-regardless of GPU model. It displays the version for one unambiguous match on
-PCI segment 0. The OpenCore entry covers Darwin 25.5.0–25.99.99.
-The current NVK CUDA SDK enumerates a single CUDA device, so a dual-GPU
-system shows the version on the GPU matched to that device's PCI address.
-Version 1.1.0 was verified on an RTX 3080 with macOS 26.7.4 and OpenCore 1.0.8.
+**Supported setup.** Use Intel x86-64 macOS with OpenCore, the NVK CUDA SDK
+installed at `~/Library/Application Support/GeekAudio/NVK-CUDA-SDK/`, and
+a GeekAudio NVIDIA Metal plugin that reads `CUDASlotInfoReport`. The helper
+reports one unambiguous CUDA-to-NVIDIA PCI match on segment 0, including on
+systems with multiple GPUs. The OpenCore entry covers Darwin 25.5.0–25.99.99.
 
 When upgrading, replace both the kext and the login helper with the files
 from this ZIP.
 
-1. Verify the ZIP against the SHA-256 on the [release page](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.6) and extract it.
+1. Verify the ZIP against the SHA-256 on the [release page](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.8) and extract it.
 2. Back up OpenCore's `config.plist` and any existing CUDASlotInfo files. Copy
    `OpenCore/CUDASlotInfo.kext` to `EFI/OC/Kexts/` and merge the entry from
    `OpenCore/Kernel-Add.plist` into `Kernel → Add`. Validate the full
@@ -70,7 +64,7 @@ from this ZIP.
    directory, run `bash User/make-agent.command` as the login user and copy the
    generated `User/org.geekaudio.CUDASlotInfo.plist` to `~/Library/LaunchAgents/`.
 4. Reboot, log in, and refresh **System Information → Graphics/Displays**.
-   See the [verification and rollback guide](cuda/CUDASlotInfo/README.md#verify-and-roll-back).
+   See the [verification and rollback guide](https://github.com/GeekAudio/Hackintosh-cuda/blob/fd888b694223a60df775b04739f36f4a5263877f/cuda/CUDASlotInfo/README.md#verify-and-roll-back).
 
 ## Training and fine-tuning
 
@@ -97,8 +91,8 @@ GGUF 模型推理、显卡兼容和推理性能。
 | 显卡 | PCI ID | CUDA 目标 | 推理支持 |
 | --- | --- | --- | --- |
 | GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | 正式支持。x86-64 macOS 26.7.4 上，llama.cpp b12921 运行 Qwen3-8B Q4_K_M，37 层全部卸载到 GPU。[NullMoth v3.2 原版 NVK 对照](cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-原版渲染库) |
-| GeForce RTX 4060 Ti 8 GB | `10de:2803` | `sm_89` | 使用随包 NVK。社区真机通过 97 项检查，Qwen3-8B Q4_K_M 在 `-ub 1/2/8/64` 下均完成推理，37 层全部卸载到 GPU。[真机结果](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) · [地址空间实测](https://github.com/GeekAudio/Hackintosh-cuda/issues/3#issuecomment-7430003506) |
-| GeForce RTX 4060 Laptop 8 GB（AD107） | `10de:28a0` | `sm_89` | 社区源码构建通过向量检查和 Qwen3-8B 推理。[构建与测试](cuda/GPU-PORTING.md#示例rtx-4060-laptopsm_8910de28a0) |
+| GeForce RTX 4060 Ti 8 GB | `10de:2803` | `sm_89` | 使用随包 NVK。社区早期构建通过 97 项真机检查，在 `-ub 1/2/8/64` 下完成 Qwen3-8B Q4_K_M 推理，37 层全部在 GPU 上。v0.2.8 更新后的 Ada 库待真机复测。[真机结果](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) · [地址空间实测](https://github.com/GeekAudio/Hackintosh-cuda/issues/3#issuecomment-7430003506) |
+| GeForce RTX 4060 Laptop 8 GB（AD107） | `10de:28a0` | `sm_89` | v0.2.8 推理预览。社区源码构建通过向量检查和 Qwen3-8B 推理，发布整包待真机复测。[构建与测试](cuda/GPU-PORTING.md#示例rtx-4060-laptopsm_8910de28a0) |
 | GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | Blackwell 预览，随包提供带 CUDA 补丁的 NullMoth v3.2 NVK。社区报告早期构建通过向量、矩阵和模型推理测试。[兼容详情](cuda/INFERENCE-COMPATIBILITY.md#简体中文) |
 | GeForce RTX 5060 8 GB | `10de:2d05`、`10de:2f06` | `sm_120` | Blackwell 预览支持。`2f06` 已通过原生向量测试。NullMoth 报告补丁构建在 `2d05` 上完成 Qwen3-8B 推理。[测试记录](cuda/GPU-EVIDENCE.md#rtx-5060-blackwell-内核实测) |
 
@@ -108,32 +102,28 @@ Ollama 需要单独验证 CUDA 后端。详见[兼容性说明](cuda/INFERENCE-C
 ### 安装与运行
 
 确认已有工作的 [NVIDIA macOS 驱动](https://github.com/GeekAudio/nvidia-macos-driver)，
-并按[显卡支持表](#显卡支持)核对显卡。下载[统一推理安装包](https://github.com/GeekAudio/Hackintosh-cuda/releases)，
-核对发布说明中的 SHA-256，解压后运行 `bash ./install.sh`。安装器会自动选择显卡对应的 CUDA 配置。准备自己的
+并按[显卡支持表](#显卡支持)核对显卡。下载 [Hackintosh-cuda v0.2.8](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.8/Hackintosh-cuda-v0.2.8.zip)，
+对照[v0.2.8 发布说明](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.8)核对 SHA-256，解压后运行 `bash ./install.sh`。
+安装器会自动选择显卡对应的 CUDA 配置。准备自己的
 GGUF 模型。[安装指南](cuda/inference/README.md)提供完整命令、显卡检查和回滚方法。
 各配置使用同一套 DSpark 和 n-gram 快速推理入口，随包提供带校验的模型下载工具。
 [快速推理与模型下载](cuda/inference/README.md#快速推理与模型下载)
 
 ### 在系统信息中显示 CUDA 版本
 
-可选的 CUDASlotInfo kext 会在「**系统信息 → 图形卡/显示器**」的显卡插槽值中
-显示当前 NVK CUDA 兼容接口版本。配套的 NVIDIA Metal 插件可将 CUDA 版本一行
-排在「**Metal 支持**」下方。
+CUDASlotInfo 1.2.0 在「**系统信息 → 图形卡/显示器**」的「**Metal 支持**」
+下方显示 NVK CUDA 兼容接口版本，并保留原始 PCI 插槽名。
+[下载 CUDASlotInfo 1.2.0](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.8/CUDASlotInfo-1.2.0.zip)
 
-[下载 CUDASlotInfo 1.1.0](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.6/CUDASlotInfo-1.1.0.zip)
-
-**支持范围。** 需要 Intel x86-64 macOS、OpenCore、正常工作的 NVIDIA macOS 驱动，
-以及安装在 `~/Library/Application Support/GeekAudio/NVK-CUDA-SDK/` 的
-NVK CUDA SDK。同步程序按 PCI 地址匹配 CUDA 能识别的 NVIDIA 显卡，型号不限。
-它为 PCI 域 0 内唯一匹配的显卡显示版本。OpenCore 条目适用于
-Darwin 25.5.0–25.99.99。
-当前 NVK CUDA SDK 只枚举一个 CUDA 设备，双显卡机器会在 PCI 地址匹配到
-该设备的显卡上显示版本。1.1.0 已在 RTX 3080、macOS 26.7.4 和 OpenCore 1.0.8
-的组合上实机验证。
+**支持范围。** 需要 Intel x86-64 macOS、OpenCore、安装在
+`~/Library/Application Support/GeekAudio/NVK-CUDA-SDK/` 的 NVK CUDA SDK，
+以及支持读取 `CUDASlotInfoReport` 的 GeekAudio NVIDIA Metal 插件。
+同步程序按 PCI 地址匹配 PCI 域 0 上唯一对应的 NVIDIA CUDA 设备，多显卡机器也只显示匹配到的一张。
+OpenCore 条目适用于 Darwin 25.5.0–25.99.99。
 
 升级时请同时用 ZIP 中的文件替换 kext 和登录同步程序。
 
-1. 按[发布页](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.6)上的 SHA-256 校验 ZIP 后解压。
+1. 按[发布页](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.8)上的 SHA-256 校验 ZIP 后解压。
 2. 备份 OpenCore 的 `config.plist` 和已有的 CUDASlotInfo 文件。将
    `OpenCore/CUDASlotInfo.kext` 复制到 `EFI/OC/Kexts/`，把
    `OpenCore/Kernel-Add.plist` 中的条目合并到 `Kernel → Add`，用同版本的
@@ -143,7 +133,7 @@ Darwin 25.5.0–25.99.99。
    运行 `bash User/make-agent.command`，再将生成的
    `User/org.geekaudio.CUDASlotInfo.plist` 复制到 `~/Library/LaunchAgents/`。
 4. 重启并登录，刷新「**系统信息 → 图形卡/显示器**」。详见
-   [验证与回退](cuda/CUDASlotInfo/README.md#验证与回退)。
+   [验证与回退](https://github.com/GeekAudio/Hackintosh-cuda/blob/fd888b694223a60df775b04739f36f4a5263877f/cuda/CUDASlotInfo/README.md#验证与回退)。
 
 ### 训练与微调
 
