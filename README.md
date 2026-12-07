@@ -19,6 +19,7 @@ inference, GPU compatibility, and performance.
 | --- | --- | --- | --- |
 | GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | Supported in the release. On x86-64 macOS 26.7.4, llama.cpp b12921 ran Qwen3-8B Q4_K_M with all 37 layers on the GPU. [NullMoth v3.2 NVK comparison](cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-renderer) |
 | GeForce RTX 4060 Ti 8 GB | `10de:2803` | `sm_89` | Supported with bundled NVK. Community testing passed 97 diagnostics and Qwen3-8B Q4_K_M at `-ub 1/2/8/64`. All 37 layers ran on the GPU. [Hardware results](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) · [Address-space validation](https://github.com/GeekAudio/Hackintosh-cuda/issues/3#issuecomment-7430003506) |
+| GeForce RTX 4060 Laptop 8 GB (AD107) | `10de:28a0` | `sm_89` | Community source build passed vector checks and Qwen3-8B inference. [Build and test guide](cuda/GPU-PORTING.md#example-rtx-4060-laptop-sm_89-10de28a0) |
 | GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | Blackwell preview with the CUDA renderer patch for NullMoth v3.2. The community reported vector, matrix and model inference passes on earlier builds. [Compatibility details](cuda/INFERENCE-COMPATIBILITY.md) |
 | GeForce RTX 5060 8 GB | `10de:2d05`, `10de:2f06` | `sm_120` | Blackwell preview. Native vector tests passed on `2f06`. NullMoth reported Qwen3-8B inference on `2d05` with a patched build. [Evidence](cuda/GPU-EVIDENCE.md#rtx-5060-blackwell-kernel-results) |
 
@@ -97,6 +98,7 @@ GGUF 模型推理、显卡兼容和推理性能。
 | --- | --- | --- | --- |
 | GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | 正式支持。x86-64 macOS 26.7.4 上，llama.cpp b12921 运行 Qwen3-8B Q4_K_M，37 层全部卸载到 GPU。[NullMoth v3.2 原版 NVK 对照](cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-原版渲染库) |
 | GeForce RTX 4060 Ti 8 GB | `10de:2803` | `sm_89` | 使用随包 NVK。社区真机通过 97 项检查，Qwen3-8B Q4_K_M 在 `-ub 1/2/8/64` 下均完成推理，37 层全部卸载到 GPU。[真机结果](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) · [地址空间实测](https://github.com/GeekAudio/Hackintosh-cuda/issues/3#issuecomment-7430003506) |
+| GeForce RTX 4060 Laptop 8 GB（AD107） | `10de:28a0` | `sm_89` | 社区源码构建通过向量检查和 Qwen3-8B 推理。[构建与测试](cuda/GPU-PORTING.md#示例rtx-4060-laptopsm_8910de28a0) |
 | GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | Blackwell 预览，随包提供带 CUDA 补丁的 NullMoth v3.2 NVK。社区报告早期构建通过向量、矩阵和模型推理测试。[兼容详情](cuda/INFERENCE-COMPATIBILITY.md#简体中文) |
 | GeForce RTX 5060 8 GB | `10de:2d05`、`10de:2f06` | `sm_120` | Blackwell 预览支持。`2f06` 已通过原生向量测试。NullMoth 报告补丁构建在 `2d05` 上完成 Qwen3-8B 推理。[测试记录](cuda/GPU-EVIDENCE.md#rtx-5060-blackwell-内核实测) |
 

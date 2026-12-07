@@ -88,11 +88,13 @@ FATBIN="$out/kernels/vector_add.$TARGET.nvfatbin"
 ```
 
 `KERNEL_SM` selects packaged cuBLAS and cuBLASLt filenames and the
-Runtime registration target before device initialization. After the
-Driver identifies the GPU, its mapped SM selects native images and the JIT
-target. Use a fresh output directory for each architecture. The current
-Makefile accepts 86, 89 and 120. Its general `make test` target uses many
-`sm_86` fixtures, so use the named diagnostics for new GPUs.
+Runtime registration target before device initialization. The Driver then
+uses the detected SM for native images and JIT. `KERNEL_CUBIN_SM` selects
+the Makefile's test fixtures and defaults to `KERNEL_SM`. Both accept 86,
+89 and 120. Use the corresponding physical SM for hardware tests. The
+checkout contains mostly sm_86 library fixtures, and the full `make test`
+suite still includes fixed Ampere cases. Use named diagnostics and supply
+matching images when porting a different target.
 
 ## Build a test image
 
@@ -551,6 +553,57 @@ cover import only. Use the bundled renderer for the numerical and model
 acceptance runs, and keep the system renderer as the explicit control.
 [Community report](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7410227230)
 
+## Example: RTX 4060 Laptop (sm_89, 10de:28a0)
+
+The SDK maps PCI ID `10de:28a0` (AD107) directly to compute capability
+8.9. Build the four inference libraries and the vector probe from the
+repository root:
+
+```bash
+build_rel=build/port-sm_89
+make -C cuda KERNEL_SM=89 OUT="$build_rel" \
+  "$build_rel/libcuda_nvk.dylib" "$build_rel/libcudart_nvk.dylib" \
+  "$build_rel/libcublas_nvk.dylib" "$build_rel/libcublasLt_nvk.dylib" \
+  "$build_rel/vector_add" && (
+  set -e
+  cd "cuda/$build_rel"
+  for file in libcuda_nvk.dylib libcudart_nvk.dylib libcublas_nvk.dylib libcublasLt_nvk.dylib vector_add; do
+    codesign --force --sign - "$file"
+    codesign --verify --strict "$file"
+  done
+)
+```
+
+Use matching sm_89 cubins and a CUDA backend built for sm_89 in the test
+stage. Keep the SDK images under `targets/sm_89/cuda/kernels`, and validate
+the physical SM with `extract-cubin.py --sm sm_89`. If you edit a Mach-O
+load command during staging, ad-hoc sign that file again and run
+`codesign --verify --strict` after the last edit.
+
+With `CUDA_VK_ICD_LIBRARY` set to the absolute path of the staged NVK
+renderer, run these checks from the repository root:
+
+```bash
+probe="cuda/$build_rel/vector_add"
+image=cuda/kernels/vector_add.sm_89.cubin
+"$probe" --probe
+"$probe" --import-only "$image" vector_add
+"$probe" "$image"
+```
+
+The contributor tested an 8 GB laptop GPU on macOS 26.7.2 (25G332) with
+NVK 3.2 and the bundled renderer. The probe reported 8.9, and vector
+addition passed module import, numerical checks, and guard checks for
+1, 64, 65 and 4099 elements. The supplied llama.cpp log shows Qwen3-8B
+Q4_K_M generation at a 1024-token context, with Flash Attention disabled.
+The contributor also reported running DSpark with its draft model on the
+CPU after GPU allocation failed for the draft.
+
+This evidence covers the contributor's staged build. The released Ada
+profile was validated separately on the RTX 4060 Ti. Use the laptop
+probe, import and model checks on the final package before listing it as
+a verified installer target.
+
 ## Example: RTX 5060 (`sm_120`)
 
 The RTX 5060 (`10de:2d05` or `10de:2f06`) uses `sm_120`, `compute_120`, and `KERNEL_SM=120`.
@@ -603,10 +656,12 @@ PTX 镜像。记录完整编译参数，包括架构或家族后缀。
 `VIRTUAL_TARGET`，执行同一节的 `make` 命令生成探针。后续命令使用同一个 Bash
 会话中的 `out`、`CUBIN` 和 `FATBIN`。每种架构使用独立输出目录。
 
-`KERNEL_SM` 指定 cuBLAS/cuBLASLt 查找的内核文件名，以及 Driver 初始化前 Runtime
-注册所用的目标。Driver 初始化后按识别到的 PCI 设备选择镜像和 JIT 目标。当前
-Makefile 接受 86、89、120。通用 `make test` 含多项 `sm_86` 预编译测试，新卡先用
-指南里的独立诊断命令。
+`KERNEL_SM` 指定 cuBLAS/cuBLASLt 的打包内核文件名和 Driver 初始化前 Runtime
+注册所用的目标。初始化后由 Driver 按识别到的显卡选择镜像和 JIT 目标。
+`KERNEL_CUBIN_SM` 指定 Makefile 使用的测试镜像架构，默认跟随 `KERNEL_SM`。
+两个参数均接受 86、89、120，真机测试应使用对应的物理 SM。仓库里的库测试镜像
+以 sm_86 为主，通用 `make test` 仍有固定的 Ampere 专用用例。移植到其他架构时，
+用独立诊断命令并提供对应镜像。
 
 ### 构建测试镜像
 
@@ -755,6 +810,24 @@ Qwen3-8B Q4_K_M 为例，`--verbose` 会打印模型加载和卸载记录。完�
 这组计数只覆盖导入。矩阵、地址空间和整模型优先用包内渲染器按上文验收。
 [Issue #1 对照记录](GPU-EVIDENCE.md#使用包内渲染器复测-issue-1) ·
 [社区镜像实测](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7410227230)
+
+### 示例：RTX 4060 Laptop（sm_89，10de:28a0）
+
+SDK 按 AD107 笔记本显卡的 PCI ID `10de:28a0` 直接识别计算能力 8.9。
+按[上方命令](#example-rtx-4060-laptop-sm_89-10de28a0)构建四个推理库和向量探针。
+测试目录需配套 sm_89 cubin、sm_89 llama.cpp 后端和可用的 NVK 渲染器。
+将库内核放在 `targets/sm_89/cuda/kernels`，用 `extract-cubin.py --sm sm_89`
+检查镜像。打包时如果修改了 Mach-O 加载命令，完成修改后重新签名，再运行
+`codesign --verify --strict` 校验。
+
+社区提交者用 8 GB 显卡、macOS 26.7.2（25G332）、NVK 3.2 和随包渲染器
+完成了 8.9 探测、向量模块导入，以及 1、64、65、4099 个元素的数值和保护区检查。
+提交的 llama.cpp 日志记录了 Qwen3-8B Q4_K_M 在 1024 token 上下文中的生成，
+Flash Attention 已关闭。提交者另报告，草稿模型在 GPU 上分配失败后，
+改在 CPU 上运行 DSpark。
+
+这些记录来自社区单独构建的测试包。已发布的 Ada 配置另在 RTX 4060 Ti 上验证过。
+将 RTX 4060 Laptop 列为安装包已验证机型前，还需用最终包复测探测、导入和整模型推理。
 
 ### 示例：RTX 5060（`sm_120`）
 

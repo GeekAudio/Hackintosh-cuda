@@ -12,6 +12,15 @@ ifneq ($(filter 86 89 120,$(KERNEL_SM)),$(KERNEL_SM))
 $(error KERNEL_SM must be 86, 89 or 120)
 endif
 CPPFLAGS += -DNVK_CUDA_BUNDLED_SM=$(KERNEL_SM)
+
+# Select the physical SM of the cubin fixtures used by GPU diagnostics.
+KERNEL_CUBIN_SM ?= $(KERNEL_SM)
+ifneq ($(words $(KERNEL_CUBIN_SM)),1)
+$(error KERNEL_CUBIN_SM must be 86, 89 or 120)
+endif
+ifneq ($(filter 86 89 120,$(KERNEL_CUBIN_SM)),$(KERNEL_CUBIN_SM))
+$(error KERNEL_CUBIN_SM must be 86, 89 or 120)
+endif
 NUMBA_CUDA_INCLUDE_PATH ?= $(abspath include)
 NVK_CUDA_NVJITLINK ?= $(HOME)/Library/Caches/GeekAudio/NVK-CUDA/nvJitLink-12.9.86/libnvJitLink.so.12
 LIB = $(OUT)/libcuda_nvk.dylib
@@ -21,36 +30,36 @@ BLASLT = $(OUT)/libcublasLt_nvk.dylib
 DNN = $(OUT)/libcudnn_nvk.dylib
 FFT = $(OUT)/libcufft_nvk.dylib
 CURAND = $(OUT)/libcurand_nvk.dylib
-CURAND_KERNEL = kernels/curand/curand_philox.sm_86.cubin
+CURAND_KERNEL = kernels/curand/curand_philox.sm_$(KERNEL_CUBIN_SM).cubin
 SPARSE = $(OUT)/libcusparse_nvk.dylib
-SPGEMM_KERNEL = kernels/cusparse/spgemm.sm_86.cubin
-SPSV_KERNEL = kernels/cusparse/spsv.sm_86.cubin
-SPARSE_LEGACY_KERNEL = kernels/cusparse/legacy.sm_86.cubin
-SPARSE_SDDMM_KERNEL = kernels/cusparse/sddmm.sm_86.cubin
-SPARSE_SORT_KERNEL = kernels/cusparse/legacy_sort.sm_86.cubin
-SPARSE_BSRSV2_KERNEL = kernels/cusparse/bsrsv2.sm_86.cubin
-SPARSE_BSRSV2_COMPLEX_KERNEL = kernels/cusparse/bsrsv2_complex.sm_86.cubin
-SPARSE_BSRSM2_KERNEL = kernels/cusparse/bsrsm2.sm_86.cubin
-SPMV_COO_KERNEL = kernels/cusparse/spmv_coo.sm_86.cubin
-SPMM_COO_KERNEL = kernels/cusparse/spmm_coo.sm_86.cubin
+SPGEMM_KERNEL = kernels/cusparse/spgemm.sm_$(KERNEL_CUBIN_SM).cubin
+SPSV_KERNEL = kernels/cusparse/spsv.sm_$(KERNEL_CUBIN_SM).cubin
+SPARSE_LEGACY_KERNEL = kernels/cusparse/legacy.sm_$(KERNEL_CUBIN_SM).cubin
+SPARSE_SDDMM_KERNEL = kernels/cusparse/sddmm.sm_$(KERNEL_CUBIN_SM).cubin
+SPARSE_SORT_KERNEL = kernels/cusparse/legacy_sort.sm_$(KERNEL_CUBIN_SM).cubin
+SPARSE_BSRSV2_KERNEL = kernels/cusparse/bsrsv2.sm_$(KERNEL_CUBIN_SM).cubin
+SPARSE_BSRSV2_COMPLEX_KERNEL = kernels/cusparse/bsrsv2_complex.sm_$(KERNEL_CUBIN_SM).cubin
+SPARSE_BSRSM2_KERNEL = kernels/cusparse/bsrsm2.sm_$(KERNEL_CUBIN_SM).cubin
+SPMV_COO_KERNEL = kernels/cusparse/spmv_coo.sm_$(KERNEL_CUBIN_SM).cubin
+SPMM_COO_KERNEL = kernels/cusparse/spmm_coo.sm_$(KERNEL_CUBIN_SM).cubin
 SOLVER = $(OUT)/libcusolver_nvk.dylib
-SOLVER_KERNEL = kernels/cusolver/cholesky.sm_86.cubin
-SOLVER_COMPLEX_KERNEL = kernels/cusolver/complex_cholesky.sm_86.cubin
-SOLVER_POTRI_KERNEL = kernels/cusolver/potri.sm_86.cubin
-SOLVER_LU_KERNEL = kernels/cusolver/lu.sm_86.cubin
-SOLVER_ORMQR_KERNEL = kernels/cusolver/ormqr.sm_86.cubin
-SOLVER_ORGQR_KERNEL = kernels/cusolver/orgqr.sm_86.cubin
-SOLVER_QR_KERNEL = kernels/cusolver/geqrf.sm_86.cubin
-SOLVER_COMPLEX_QR_KERNEL = kernels/cusolver/complex_geqrf.sm_86.cubin
-SOLVER_COMPLEX_UNGQR_KERNEL = kernels/cusolver/complex_ungqr.sm_86.cubin
-SOLVER_COMPLEX_UNMQR_KERNEL = kernels/cusolver/complex_unmqr.sm_86.cubin
-SOLVER_EIGEN_KERNEL = kernels/cusolver/eigen.sm_86.cubin
-SOLVER_GESVD_KERNEL = kernels/cusolver/gesvd.sm_86.cubin
-SOLVER_COMPLEX_GESVD_KERNEL = kernels/cusolver/complex_gesvd.sm_86.cubin
-SOLVER_GESVDA_KERNEL = kernels/cusolver/gesvda.sm_86.cubin
-SOLVER_SYTRS_KERNEL = kernels/cusolver/sytrs.sm_86.cubin
-SOLVER_SYTRF_KERNEL = kernels/cusolver/sytrf.sm_86.cubin
-SOLVER_GESVDJ_KERNEL = kernels/cusolver/gesvdj.sm_86.cubin
+SOLVER_KERNEL = kernels/cusolver/cholesky.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_COMPLEX_KERNEL = kernels/cusolver/complex_cholesky.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_POTRI_KERNEL = kernels/cusolver/potri.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_LU_KERNEL = kernels/cusolver/lu.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_ORMQR_KERNEL = kernels/cusolver/ormqr.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_ORGQR_KERNEL = kernels/cusolver/orgqr.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_QR_KERNEL = kernels/cusolver/geqrf.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_COMPLEX_QR_KERNEL = kernels/cusolver/complex_geqrf.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_COMPLEX_UNGQR_KERNEL = kernels/cusolver/complex_ungqr.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_COMPLEX_UNMQR_KERNEL = kernels/cusolver/complex_unmqr.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_EIGEN_KERNEL = kernels/cusolver/eigen.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_GESVD_KERNEL = kernels/cusolver/gesvd.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_COMPLEX_GESVD_KERNEL = kernels/cusolver/complex_gesvd.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_GESVDA_KERNEL = kernels/cusolver/gesvda.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_SYTRS_KERNEL = kernels/cusolver/sytrs.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_SYTRF_KERNEL = kernels/cusolver/sytrf.sm_$(KERNEL_CUBIN_SM).cubin
+SOLVER_GESVDJ_KERNEL = kernels/cusolver/gesvdj.sm_$(KERNEL_CUBIN_SM).cubin
 NVVM = $(OUT)/libnvvm_nvk.dylib
 NVVM_HEADERS = nvvm_compile_internal.h nvvm_wire.h include/nvvm.h
 NVRTC = $(OUT)/libnvrtc_nvk.dylib
@@ -68,66 +77,68 @@ VECTOR = $(OUT)/vector_add
 GEMM = $(OUT)/matmul
 CLANG_HOST_STUB = $(OUT)/clang_host_stub.o
 CLANG_HOST_TEST = $(OUT)/clang_host_vector_add
-KERNEL = kernels/vector_add.sm_86.cubin
+KERNEL = kernels/vector_add.sm_$(KERNEL_CUBIN_SM).cubin
 CLANG_HOST_FATBIN = kernels/vector_add.sm_86.nvfatbin
-BLAS_KERNEL = kernels/macuda/gemm.sm_86.cubin
-BLASLT_KERNEL = kernels/cublaslt/gemm.sm_86.cubin
-BLAS_BATCHED_KERNEL = kernels/cublaslt/gemm_batched_ptrarray.sm_86.cubin
-BLAS_REDUCTIONS_DOUBLE_KERNEL = kernels/cublas/reductions_double.sm_86.cubin
-BLAS_REDUCTIONS_COMPLEX_KERNEL = kernels/cublas/reductions_complex.sm_86.cubin
-BLAS_REDUCTIONS_KERNEL = kernels/cublas/reductions.sm_86.cubin
-BLAS_VECTORS_DOUBLE_KERNEL = kernels/cublas/vectors_double.sm_86.cubin
-BLAS_VECTORS_KERNEL = kernels/cublas/vectors.sm_86.cubin
-BLAS_STRSM_BATCHED_KERNEL = kernels/cublas/strsm_batched.sm_86.cubin
-BLAS_GEQRF_BATCHED_KERNEL = kernels/cublas/geqrf_batched.sm_86.cubin
-BLAS_GELS_BATCHED_KERNEL = kernels/cublas/gels_batched.sm_86.cubin
-BLAS_GEMM_DOUBLE_KERNEL = kernels/cublas/gemm_double.sm_86.cubin
-BLAS_GEMM_COMPLEX_KERNEL = kernels/cublas/gemm_complex.sm_86.cubin
-BLAS_GEMV_COMPLEX_KERNEL = kernels/cublas/gemv_complex.sm_86.cubin
-DNN_KERNEL = kernels/cudnn/conv2d_f32.sm_86.cubin
-DNN_BACKWARD_KERNEL = kernels/cudnn/conv2d_backward_f32.sm_86.cubin
-DNN_BACKWARD_FFT_KERNEL = kernels/cudnn/conv2d_backward_fft_f32.sm_86.cubin
-DNN_CONV3D_KERNEL = kernels/cudnn/conv3d.sm_86.cubin
-DNN_BIAS_KERNEL = kernels/cudnn/conv_bias.sm_86.cubin
-DNN_POINTWISE_KERNEL = kernels/cudnn/pointwise_f32.sm_86.cubin
-DNN_SOFTMAX_KERNEL = kernels/cudnn/softmax_f32.sm_86.cubin
-DNN_ACTIVATION_KERNEL = kernels/cudnn/activation_f32.sm_86.cubin
-DNN_BATCHNORM_KERNEL = kernels/cudnn/batchnorm_inference_f32.sm_86.cubin
-DNN_BATCHNORM_GRAPH_KERNEL = kernels/cudnn/batchnorm_graph_f32.sm_86.cubin
-DNN_BATCHNORM_TRAINING_KERNEL = kernels/cudnn/batchnorm_training_f32.sm_86.cubin
-DNN_OP_TENSOR_KERNEL = kernels/cudnn/op_tensor_f32.sm_86.cubin
-DNN_TRANSFORM_TENSOR_KERNEL = kernels/cudnn/transform_tensor_f32.sm_86.cubin
-DNN_IM2COL_KERNEL = kernels/cudnn/im2col_f32.sm_86.cubin
-DNN_SPATIAL_KERNEL = kernels/cudnn/spatial_transformer_f32.sm_86.cubin
-DNN_GNN_AGG_KERNEL = kernels/cudnn/gnn_agg_simple_f32.sm_86.cubin
-DNN_GNN_GAT_KERNEL = kernels/cudnn/gnn_mha_gat_f32.sm_86.cubin
-DNN_GNN_GAT_BACKWARD_KERNEL = kernels/cudnn/gnn_mha_gat_backward_f32.sm_86.cubin
-DNN_GNN_GAT_V2_KERNEL = kernels/cudnn/gnn_mha_gat_v2_f32.sm_86.cubin
-DNN_GNN_GAT_V2_BACKWARD_KERNEL = kernels/cudnn/gnn_mha_gat_v2_backward_f32.sm_86.cubin
-DNN_ATTN_KERNEL = kernels/cudnn/multihead_attn_f32.sm_86.cubin
-DNN_ATTN_TRAINING_KERNEL = kernels/cudnn/mha_training_f32.sm_86.cubin
-DNN_B2B_CAUSAL_KERNEL = kernels/cudnn/b2b_causal_conv1d_f32.sm_86.cubin
-DNN_FFT_CAUSAL_KERNEL = kernels/cudnn/fft_causal_conv1d_f32.sm_86.cubin
-DNN_FFT_CAUSAL_BWD_KERNEL = kernels/cudnn/fft_causal_conv1d_backward_f32.sm_86.cubin
-DNN_LONGFFT_CAUSAL_KERNEL = kernels/cudnn/longfft_causal_conv1d_f32.sm_86.cubin
-DNN_BN_FINALIZE_KERNEL = kernels/cudnn/bn_finalize_f32.sm_86.cubin
-DNN_CTC_KERNEL = kernels/cudnn/ctc_f32.sm_86.cubin
-DNN_RNN_LSTM_KERNEL = kernels/cudnn/rnn_lstm_f32.sm_86.cubin
-DNN_RNN_TANH_KERNEL = kernels/cudnn/rnn_tanh_f32.sm_86.cubin
-DNN_RNN_LSTM_BACKWARD_KERNEL = kernels/cudnn/rnn_lstm_backward_f32.sm_86.cubin
-DNN_CAUSAL_CONV_KERNEL = kernels/cudnn/causal_conv1d_f32.sm_86.cubin
-DNN_CAUSAL_CONV_NWH_KERNEL = kernels/cudnn/causal_conv1d_nwh_f32.sm_86.cubin
-DNN_LRN_KERNEL = kernels/cudnn/lrn_f32.sm_86.cubin
-DNN_DIVNORM_KERNEL = kernels/cudnn/divnorm_f32.sm_86.cubin
-DNN_REDUCE_KERNEL = kernels/cudnn/reduce_f32.sm_86.cubin
-DNN_DROPOUT_KERNEL = kernels/cudnn/dropout_f32.sm_86.cubin
-DNN_SDPA_KERNEL = kernels/cudnn/sdpa_forward.sm_86.cubin
-DNN_SDPA_BACKWARD_KERNEL = kernels/cudnn/sdpa_backward.sm_86.cubin
-DNN_NORM_KERNEL = kernels/cudnn/norm_forward.sm_86.cubin
-DNN_NORM_BACKWARD_KERNEL = kernels/cudnn/norm_backward.sm_86.cubin
-DNN_POOLING_KERNEL = kernels/cudnn/pooling_f32.sm_86.cubin
-DNN_RESAMPLE_KERNEL = kernels/cudnn/resample_f32.sm_86.cubin
-DNN_RESAMPLE3D_KERNEL = kernels/cudnn/resample3d_f32.sm_86.cubin
+BLAS_KERNEL = kernels/macuda/gemm.sm_$(KERNEL_CUBIN_SM).cubin
+BLASLT_KERNEL = kernels/cublaslt/gemm.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_BATCHED_KERNEL = kernels/cublaslt/gemm_batched_ptrarray.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_REDUCTIONS_DOUBLE_KERNEL = kernels/cublas/reductions_double.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_REDUCTIONS_COMPLEX_KERNEL = kernels/cublas/reductions_complex.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_REDUCTIONS_KERNEL = kernels/cublas/reductions.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_VECTORS_DOUBLE_KERNEL = kernels/cublas/vectors_double.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_VECTORS_KERNEL = kernels/cublas/vectors.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_STRSM_BATCHED_KERNEL = kernels/cublas/strsm_batched.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_TRSM_TYPED_KERNEL = kernels/cublas/trsm_typed.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_LU_BATCHED_KERNEL = kernels/cublas/lu_batched.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_GEQRF_BATCHED_KERNEL = kernels/cublas/geqrf_batched.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_GELS_BATCHED_KERNEL = kernels/cublas/gels_batched.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_GEMM_DOUBLE_KERNEL = kernels/cublas/gemm_double.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_GEMM_COMPLEX_KERNEL = kernels/cublas/gemm_complex.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_GEMV_COMPLEX_KERNEL = kernels/cublas/gemv_complex.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_KERNEL = kernels/cudnn/conv2d_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_BACKWARD_KERNEL = kernels/cudnn/conv2d_backward_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_BACKWARD_FFT_KERNEL = kernels/cudnn/conv2d_backward_fft_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_CONV3D_KERNEL = kernels/cudnn/conv3d.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_BIAS_KERNEL = kernels/cudnn/conv_bias.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_POINTWISE_KERNEL = kernels/cudnn/pointwise_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_SOFTMAX_KERNEL = kernels/cudnn/softmax_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_ACTIVATION_KERNEL = kernels/cudnn/activation_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_BATCHNORM_KERNEL = kernels/cudnn/batchnorm_inference_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_BATCHNORM_GRAPH_KERNEL = kernels/cudnn/batchnorm_graph_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_BATCHNORM_TRAINING_KERNEL = kernels/cudnn/batchnorm_training_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_OP_TENSOR_KERNEL = kernels/cudnn/op_tensor_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_TRANSFORM_TENSOR_KERNEL = kernels/cudnn/transform_tensor_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_IM2COL_KERNEL = kernels/cudnn/im2col_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_SPATIAL_KERNEL = kernels/cudnn/spatial_transformer_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_GNN_AGG_KERNEL = kernels/cudnn/gnn_agg_simple_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_GNN_GAT_KERNEL = kernels/cudnn/gnn_mha_gat_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_GNN_GAT_BACKWARD_KERNEL = kernels/cudnn/gnn_mha_gat_backward_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_GNN_GAT_V2_KERNEL = kernels/cudnn/gnn_mha_gat_v2_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_GNN_GAT_V2_BACKWARD_KERNEL = kernels/cudnn/gnn_mha_gat_v2_backward_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_ATTN_KERNEL = kernels/cudnn/multihead_attn_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_ATTN_TRAINING_KERNEL = kernels/cudnn/mha_training_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_B2B_CAUSAL_KERNEL = kernels/cudnn/b2b_causal_conv1d_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_FFT_CAUSAL_KERNEL = kernels/cudnn/fft_causal_conv1d_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_FFT_CAUSAL_BWD_KERNEL = kernels/cudnn/fft_causal_conv1d_backward_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_LONGFFT_CAUSAL_KERNEL = kernels/cudnn/longfft_causal_conv1d_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_BN_FINALIZE_KERNEL = kernels/cudnn/bn_finalize_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_CTC_KERNEL = kernels/cudnn/ctc_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_RNN_LSTM_KERNEL = kernels/cudnn/rnn_lstm_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_RNN_TANH_KERNEL = kernels/cudnn/rnn_tanh_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_RNN_LSTM_BACKWARD_KERNEL = kernels/cudnn/rnn_lstm_backward_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_CAUSAL_CONV_KERNEL = kernels/cudnn/causal_conv1d_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_CAUSAL_CONV_NWH_KERNEL = kernels/cudnn/causal_conv1d_nwh_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_LRN_KERNEL = kernels/cudnn/lrn_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_DIVNORM_KERNEL = kernels/cudnn/divnorm_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_REDUCE_KERNEL = kernels/cudnn/reduce_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_DROPOUT_KERNEL = kernels/cudnn/dropout_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_SDPA_KERNEL = kernels/cudnn/sdpa_forward.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_SDPA_BACKWARD_KERNEL = kernels/cudnn/sdpa_backward.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_NORM_KERNEL = kernels/cudnn/norm_forward.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_NORM_BACKWARD_KERNEL = kernels/cudnn/norm_backward.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_POOLING_KERNEL = kernels/cudnn/pooling_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_RESAMPLE_KERNEL = kernels/cudnn/resample_f32.sm_$(KERNEL_CUBIN_SM).cubin
+DNN_RESAMPLE3D_KERNEL = kernels/cudnn/resample3d_f32.sm_$(KERNEL_CUBIN_SM).cubin
 DNN_SOURCES = cudnn_api.c cudnn_error.c cudnn_backend.c cudnn_graph_plan.c cudnn_graph_execute.c cudnn_pointwise.c cudnn_pooling.c
 DNN_SOURCES += cudnn_lrn.c cudnn_divisive_normalization.c cudnn_reduce.c cudnn_dropout.c
 DNN_SOURCES += cudnn_seq_data.c cudnn_transform_ex.c cudnn_im2col.c cudnn_normalization.c cudnn_rnn_descriptor.c
@@ -313,7 +324,7 @@ $(RUNTIME): Makefile $(RUNTIME_SOURCES) runtime_internal.h fatbin_image.h includ
 	    '-Wl,-exported_symbol,_cuda[A-Z]*' '-Wl,-exported_symbol,___cuda*' \
 	    $(RUNTIME_SOURCES) $(LOCAL_LINK) -lcuda_nvk $(LDFLAGS) -o "$@"
 
-$(BLAS): Makefile cublas_api.c include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h cuda_subset.h kernels/cublas/reductions_abi.h $(BLAS_REDUCTIONS_KERNEL) kernels/cublas/reductions_double_abi.h $(BLAS_REDUCTIONS_DOUBLE_KERNEL) kernels/cublas/vectors_abi.h $(BLAS_VECTORS_KERNEL) kernels/cublas/vectors_double_abi.h $(BLAS_VECTORS_DOUBLE_KERNEL) kernels/cublas/strsm_batched_abi.h kernels/cublas/geqrf_batched_abi.h $(BLAS_GEQRF_BATCHED_KERNEL) kernels/cublas/gels_batched_abi.h $(BLAS_GELS_BATCHED_KERNEL) kernels/cublaslt/gemm_batched_ptrarray_abi.h kernels/cublaslt/gemm_type_codes.h $(BLAS_BATCHED_KERNEL) $(BLAS_STRSM_BATCHED_KERNEL) $(RUNTIME) $(LIB)
+$(BLAS): Makefile cublas_api.c include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h cuda_subset.h kernels/cublas/reductions_abi.h kernels/cublas/reductions_double_abi.h kernels/cublas/vectors_abi.h kernels/cublas/vectors_double_abi.h kernels/cublas/strsm_batched_abi.h kernels/cublas/geqrf_batched_abi.h kernels/cublas/gels_batched_abi.h kernels/cublaslt/gemm_batched_ptrarray_abi.h kernels/cublaslt/gemm_type_codes.h $(RUNTIME) $(LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) -dynamiclib \
 	    -Wl,-install_name,@rpath/libcublas_nvk.dylib '-Wl,-exported_symbol,_cublas*' \
 	    cublas_api.c $(LOCAL_LINK) -lcudart_nvk -lcuda_nvk $(LDFLAGS) -o "$@"
@@ -367,18 +378,18 @@ $(SPARSE): Makefile cusparse_api.c cusparse_threading.c cusparse_legacy.c cuspar
 
 $(SPARSE): cusparse_legacy_sort.c kernels/cusparse/legacy_sort_abi.h $(SPARSE_SORT_KERNEL)
 $(SPARSE): cusparse_spsm.c
-$(SPARSE): cusparse_bsrmm.c kernels/cusparse/bsrmm_expand.sm_86.cubin kernels/cusparse/bsr_product_abi.h
+$(SPARSE): cusparse_bsrmm.c kernels/cusparse/bsrmm_expand.sm_$(KERNEL_CUBIN_SM).cubin kernels/cusparse/bsr_product_abi.h
 $(SPARSE): cusparse_bsrsv2.c kernels/cusparse/bsrsv2_abi.h $(SPARSE_BSRSV2_KERNEL)
 $(SPARSE): kernels/cusparse/bsrsv2_complex.cu kernels/cusparse/bsrsv2_complex_abi.h kernels/cusparse/rebuild-bsrsv2-complex.sh $(SPARSE_BSRSV2_COMPLEX_KERNEL)
 
-$(SPARSE_BSRSV2_COMPLEX_KERNEL): kernels/cusparse/bsrsv2_complex.cu kernels/cusparse/bsrsv2_complex_abi.h kernels/cusparse/rebuild-bsrsv2-complex.sh | $(OUT)/ptxjit
+kernels/cusparse/bsrsv2_complex.sm_86.cubin: kernels/cusparse/bsrsv2_complex.cu kernels/cusparse/bsrsv2_complex_abi.h kernels/cusparse/rebuild-bsrsv2-complex.sh | $(OUT)/ptxjit
 	PTXJIT="$(PTXJIT)" NVJITLINK="$(NVK_CUDA_NVJITLINK)" LLC="$(LLC)" \
 	    CUDA_LLVM_TOOLCHAIN_BIN="$(CUDA_LLVM_TOOLCHAIN_BIN)" \
 	    ./kernels/cusparse/rebuild-bsrsv2-complex.sh kernels/cusparse
 
 $(SPARSE): cusparse_bsrsm2.c kernels/cusparse/bsrsm2_abi.h $(SPARSE_BSRSM2_KERNEL)
 
-$(SPARSE_BSRSM2_KERNEL): kernels/cusparse/bsrsm2.cu kernels/cusparse/bsrsm2_abi.h kernels/cusparse/rebuild-bsrsm2.sh | $(OUT)/ptxjit
+kernels/cusparse/bsrsm2.sm_86.cubin: kernels/cusparse/bsrsm2.cu kernels/cusparse/bsrsm2_abi.h kernels/cusparse/rebuild-bsrsm2.sh | $(OUT)/ptxjit
 	PTXJIT="$(PTXJIT)" NVJITLINK="$(NVK_CUDA_NVJITLINK)" LLC="$(LLC)" \
 	    CUDA_LLVM_TOOLCHAIN_BIN="$(CUDA_LLVM_TOOLCHAIN_BIN)" \
 	    ./kernels/cusparse/rebuild-bsrsm2.sh kernels/cusparse
@@ -390,8 +401,8 @@ $(OUT)/cusparse_spmv $(OUT)/cusparse_spmm $(OUT)/cusparse_coo $(OUT)/cusparse_sp
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" \
 	    $(LOCAL_LINK) -lcusparse -lcudart $(LDFLAGS) -o "$@"
 
-$(OUT)/cusparse_spmv: kernels/cusparse/spmv.sm_86.cubin
-$(OUT)/cusparse_spmm: kernels/cusparse/spmm.sm_86.cubin
+$(OUT)/cusparse_spmv: kernels/cusparse/spmv.sm_$(KERNEL_CUBIN_SM).cubin
+$(OUT)/cusparse_spmm: kernels/cusparse/spmm.sm_$(KERNEL_CUBIN_SM).cubin
 $(OUT)/cusparse_coo: $(SPMV_COO_KERNEL) $(SPMM_COO_KERNEL)
 $(OUT)/cusparse_spsv: $(SPSV_KERNEL)
 $(OUT)/cusparse_spgemm: $(SPGEMM_KERNEL)
@@ -401,7 +412,7 @@ $(OUT)/cusparse_csrgeam2_gpu: tests/cusparse_csrgeam2_gpu.c tests/cusparse_csrge
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" tests/cusparse_csrgeam2_oracle.c \
 	    $(LOCAL_LINK) -lcusparse -lcudart $(LDFLAGS) -o "$@"
 
-$(OUT)/cusparse_bsrmm_gpu: tests/cusparse_bsrmm_gpu.c tests/cusparse_bsrmm_oracle.c tests/cusparse_bsrmm_oracle.h tests/cusparse_test_util.h include/cusparse.h $(OUT)/libcusparse.dylib $(OUT)/libcudart.dylib kernels/cusparse/bsrmm_expand.sm_86.cubin
+$(OUT)/cusparse_bsrmm_gpu: tests/cusparse_bsrmm_gpu.c tests/cusparse_bsrmm_oracle.c tests/cusparse_bsrmm_oracle.h tests/cusparse_test_util.h include/cusparse.h $(OUT)/libcusparse.dylib $(OUT)/libcudart.dylib kernels/cusparse/bsrmm_expand.sm_$(KERNEL_CUBIN_SM).cubin
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" tests/cusparse_bsrmm_oracle.c \
 	    $(LOCAL_LINK) -lcusparse -lcudart $(LDFLAGS) -o "$@"
 
@@ -425,7 +436,7 @@ $(OUT)/cusparse_spsm_gpu: tests/cusparse_spsm_gpu.c tests/cusparse_spsm_oracle.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" tests/cusparse_spsm_oracle.c \
 	    $(LOCAL_LINK) -lcusparse -lcudart $(LDFLAGS) -o "$@"
 
-$(SOLVER): Makefile cusolver_api.c cusolver_gesvdj_impl.inc kernels/cusolver/cholesky_abi.h kernels/cusolver/cholesky.sm_86.cubin kernels/cusolver/lu_abi.h kernels/cusolver/lu.sm_86.cubin kernels/cusolver/geqrf_abi.h $(SOLVER_QR_KERNEL) kernels/cusolver/orgqr_abi.h $(SOLVER_ORGQR_KERNEL) kernels/cusolver/ormqr_abi.h $(SOLVER_ORMQR_KERNEL) kernels/cusolver/potri_abi.h $(SOLVER_POTRI_KERNEL) kernels/cusolver/gesvd_abi.h $(SOLVER_GESVD_KERNEL) include/cusolver_common.h include/cusolverDn.h include/cuda_runtime_api.h cuda_subset.h $(RUNTIME) $(LIB) kernels/cusolver/sytrf_abi.h $(SOLVER_SYTRF_KERNEL) kernels/cusolver/sytrs_abi.h $(SOLVER_SYTRS_KERNEL)
+$(SOLVER): Makefile cusolver_api.c cusolver_gesvdj_impl.inc kernels/cusolver/cholesky_abi.h kernels/cusolver/cholesky.sm_$(KERNEL_CUBIN_SM).cubin kernels/cusolver/lu_abi.h kernels/cusolver/lu.sm_$(KERNEL_CUBIN_SM).cubin kernels/cusolver/geqrf_abi.h $(SOLVER_QR_KERNEL) kernels/cusolver/orgqr_abi.h $(SOLVER_ORGQR_KERNEL) kernels/cusolver/ormqr_abi.h $(SOLVER_ORMQR_KERNEL) kernels/cusolver/potri_abi.h $(SOLVER_POTRI_KERNEL) kernels/cusolver/gesvd_abi.h $(SOLVER_GESVD_KERNEL) include/cusolver_common.h include/cusolverDn.h include/cuda_runtime_api.h cuda_subset.h $(RUNTIME) $(LIB) kernels/cusolver/sytrf_abi.h $(SOLVER_SYTRF_KERNEL) kernels/cusolver/sytrs_abi.h $(SOLVER_SYTRS_KERNEL)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) -dynamiclib \
 	    -Wl,-install_name,@rpath/libcusolver_nvk.dylib '-Wl,-exported_symbol,_cusolver*' \
 	    cusolver_api.c $(LOCAL_LINK) -lcudart_nvk -lcuda_nvk $(LDFLAGS) -o "$@"
@@ -463,15 +474,15 @@ test-cusolver-sytrf-cpu: $(OUT)/cusolver_sytrf_cpu_test $(OUT)/cusolver_sytrf_ke
 	"$(OUT)/cusolver_sytrf_cpu_test"
 	"$(OUT)/cusolver_sytrf_kernel_oracle"
 
-$(SOLVER_SYTRS_KERNEL) kernels/cusolver/sytrs.ptx: kernels/cusolver/sytrs.cu kernels/cusolver/sytrs_abi.h kernels/cusolver/rebuild-sytrs.sh | $(OUT)/ptxjit
+kernels/cusolver/sytrs.sm_86.cubin kernels/cusolver/sytrs.ptx: kernels/cusolver/sytrs.cu kernels/cusolver/sytrs_abi.h kernels/cusolver/rebuild-sytrs.sh | $(OUT)/ptxjit
 	PTXJIT="$(abspath $(OUT)/ptxjit)" NVJITLINK="$(NVK_CUDA_NVJITLINK)" \
 	    ./kernels/cusolver/rebuild-sytrs.sh
-	@test -s "$(SOLVER_SYTRS_KERNEL)" && test -s kernels/cusolver/sytrs.ptx || { echo 'sytrs fixture rebuild did not create the expected PTX and cubin' >&2; exit 1; }
+	@test -s "kernels/cusolver/sytrs.sm_86.cubin" && test -s kernels/cusolver/sytrs.ptx || { echo 'sytrs fixture rebuild did not create the expected PTX and cubin' >&2; exit 1; }
 
-$(SOLVER_SYTRF_KERNEL) kernels/cusolver/sytrf.ptx: kernels/cusolver/sytrf.cu kernels/cusolver/sytrf_abi.h kernels/cusolver/rebuild-sytrf.sh | $(OUT)/ptxjit
+kernels/cusolver/sytrf.sm_86.cubin kernels/cusolver/sytrf.ptx: kernels/cusolver/sytrf.cu kernels/cusolver/sytrf_abi.h kernels/cusolver/rebuild-sytrf.sh | $(OUT)/ptxjit
 	PTXJIT="$(abspath $(OUT)/ptxjit)" NVJITLINK="$(NVK_CUDA_NVJITLINK)" \
 	    ./kernels/cusolver/rebuild-sytrf.sh
-	@test -s "$(SOLVER_SYTRF_KERNEL)" && test -s kernels/cusolver/sytrf.ptx || { echo 'sytrf fixture rebuild did not create the expected PTX and cubin' >&2; exit 1; }
+	@test -s "kernels/cusolver/sytrf.sm_86.cubin" && test -s kernels/cusolver/sytrf.ptx || { echo 'sytrf fixture rebuild did not create the expected PTX and cubin' >&2; exit 1; }
 
 $(OUT)/cusolver_sytrs_gpu: tests/cusolver_sytrs_gpu.c kernels/cusolver/sytrf_host.c kernels/cusolver/sytrf_host.h kernels/cusolver/sytrs_abi.h include/cusolverDn.h include/cuda_runtime_api.h $(OUT)/libcusolver.dylib $(OUT)/libcudart.dylib
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" \
@@ -503,25 +514,25 @@ $(SOLVER): kernels/cusolver/complex_gesvd_abi.h $(SOLVER_COMPLEX_GESVD_KERNEL) k
 $(SOLVER): kernels/cusolver/gesvda_abi.h $(SOLVER_GESVDA_KERNEL) kernels/cusolver/gesvda.ptx
 $(SOLVER): kernels/cusolver/gesvdj_abi.h $(SOLVER_GESVDJ_KERNEL) kernels/cusolver/gesvdj.ptx
 
-$(SOLVER_GESVDJ_KERNEL) kernels/cusolver/gesvdj.ptx: kernels/cusolver/gesvdj.cu kernels/cusolver/gesvdj_abi.h kernels/cusolver/rebuild-gesvdj.sh include/cuComplex.h | $(OUT)/ptxjit
+kernels/cusolver/gesvdj.sm_86.cubin kernels/cusolver/gesvdj.ptx: kernels/cusolver/gesvdj.cu kernels/cusolver/gesvdj_abi.h kernels/cusolver/rebuild-gesvdj.sh include/cuComplex.h | $(OUT)/ptxjit
 	PTXJIT="$(abspath $(OUT)/ptxjit)" NVJITLINK="$(NVK_CUDA_NVJITLINK)" ./kernels/cusolver/rebuild-gesvdj.sh
-	@test -s "$(SOLVER_GESVDJ_KERNEL)" && test -s kernels/cusolver/gesvdj.ptx || { echo 'gesvdj fixture rebuild did not create the expected PTX and cubin' >&2; exit 1; }
+	@test -s "kernels/cusolver/gesvdj.sm_86.cubin" && test -s kernels/cusolver/gesvdj.ptx || { echo 'gesvdj fixture rebuild did not create the expected PTX and cubin' >&2; exit 1; }
 
-$(SOLVER_EIGEN_KERNEL) kernels/cusolver/eigen.ptx: kernels/cusolver/eigen.cu kernels/cusolver/eigen_abi.h kernels/cusolver/rebuild-eigen.sh | $(OUT)/ptxjit
+kernels/cusolver/eigen.sm_86.cubin kernels/cusolver/eigen.ptx: kernels/cusolver/eigen.cu kernels/cusolver/eigen_abi.h kernels/cusolver/rebuild-eigen.sh | $(OUT)/ptxjit
 	PTXJIT="$(abspath $(OUT)/ptxjit)" NVJITLINK="$(NVK_CUDA_NVJITLINK)" ./kernels/cusolver/rebuild-eigen.sh
-	@test -s "$(SOLVER_EIGEN_KERNEL)" && test -s kernels/cusolver/eigen.ptx || { echo 'eigen fixture rebuild did not create the expected PTX and cubin' >&2; exit 1; }
+	@test -s "kernels/cusolver/eigen.sm_86.cubin" && test -s kernels/cusolver/eigen.ptx || { echo 'eigen fixture rebuild did not create the expected PTX and cubin' >&2; exit 1; }
 
-$(SOLVER_COMPLEX_GESVD_KERNEL) kernels/cusolver/complex_gesvd.ptx: kernels/cusolver/complex_gesvd.cu kernels/cusolver/complex_gesvd_abi.h kernels/cusolver/rebuild-complex-gesvd.sh | $(OUT)/ptxjit
+kernels/cusolver/complex_gesvd.sm_86.cubin kernels/cusolver/complex_gesvd.ptx: kernels/cusolver/complex_gesvd.cu kernels/cusolver/complex_gesvd_abi.h kernels/cusolver/rebuild-complex-gesvd.sh | $(OUT)/ptxjit
 	PTXJIT="$(abspath $(OUT)/ptxjit)" NVJITLINK="$(NVK_CUDA_NVJITLINK)" ./kernels/cusolver/rebuild-complex-gesvd.sh
-	@test -s "$(SOLVER_COMPLEX_GESVD_KERNEL)" && test -s kernels/cusolver/complex_gesvd.ptx || { echo 'complex GESVD rebuild did not create the expected PTX and cubin' >&2; exit 1; }
+	@test -s "kernels/cusolver/complex_gesvd.sm_86.cubin" && test -s kernels/cusolver/complex_gesvd.ptx || { echo 'complex GESVD rebuild did not create the expected PTX and cubin' >&2; exit 1; }
 
 $(OUT)/cusolver_complex_gesvd_gpu: tests/cusolver_complex_gesvd_gpu.c include/cusolverDn.h include/cuda_runtime_api.h $(OUT)/libcusolver.dylib $(OUT)/libcudart.dylib $(SOLVER_COMPLEX_GESVD_KERNEL)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" \
 	    $(LOCAL_LINK) -lcusolver -lcudart -lm $(LDFLAGS) -o "$@"
 
-$(SOLVER_GESVDA_KERNEL) kernels/cusolver/gesvda.ptx: kernels/cusolver/gesvda.cu kernels/cusolver/gesvda_abi.h kernels/cusolver/rebuild-gesvda.sh | $(OUT)/ptxjit
+kernels/cusolver/gesvda.sm_86.cubin kernels/cusolver/gesvda.ptx: kernels/cusolver/gesvda.cu kernels/cusolver/gesvda_abi.h kernels/cusolver/rebuild-gesvda.sh | $(OUT)/ptxjit
 	PTXJIT="$(abspath $(OUT)/ptxjit)" NVJITLINK="$(NVK_CUDA_NVJITLINK)" ./kernels/cusolver/rebuild-gesvda.sh
-	@test -s "$(SOLVER_GESVDA_KERNEL)" && test -s kernels/cusolver/gesvda.ptx || { echo 'gesvda fixture rebuild did not create the expected PTX and cubin' >&2; exit 1; }
+	@test -s "kernels/cusolver/gesvda.sm_86.cubin" && test -s kernels/cusolver/gesvda.ptx || { echo 'gesvda fixture rebuild did not create the expected PTX and cubin' >&2; exit 1; }
 
 $(OUT)/cusolver_eigen_oracle_test: tests/cusolver_eigen_oracle_test.c tests/cusolver_eigen_oracle.c tests/cusolver_eigen_oracle.h tests/cusolver_eigen_fixture.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" tests/cusolver_eigen_oracle.c -lm $(LDFLAGS) -o "$@"
@@ -545,7 +556,7 @@ $(OUT)/cusolver_gesvda_gpu: tests/cusolver_gesvda_gpu.c include/cusolverDn.h inc
 
 $(SOLVER): kernels/cusolver/gesvd_abi.h $(SOLVER_GESVD_KERNEL)
 
-$(SOLVER_GESVD_KERNEL): kernels/cusolver/gesvd.cu kernels/cusolver/gesvd_abi.h kernels/cusolver/rebuild-gesvd.sh
+kernels/cusolver/gesvd.sm_86.cubin: kernels/cusolver/gesvd.cu kernels/cusolver/gesvd_abi.h kernels/cusolver/rebuild-gesvd.sh
 	./kernels/cusolver/rebuild-gesvd.sh
 
 $(OUT)/cusolver_gesvdj_gpu: tests/cusolver_gesvdj_gpu.c include/cusolverDn.h include/cuda_runtime_api.h $(OUT)/libcusolver.dylib $(OUT)/libcudart.dylib $(SOLVER_GESVDJ_KERNEL)
@@ -876,8 +887,9 @@ $(OUT)/generic_address_spaces: tests/generic_address_spaces.c cuda_subset.h $(OU
 	    $(LOCAL_LINK) -lcuda $(LDFLAGS) -o "$@"
 
 .PHONY: test-generic-address-spaces
-test-generic-address-spaces: $(OUT)/generic_address_spaces
-	"$(OUT)/generic_address_spaces" kernels/generic_address_spaces.sm_86.cubin
+GENERIC_ADDRESS_KERNEL = kernels/generic_address_spaces.sm_$(KERNEL_CUBIN_SM).cubin
+test-generic-address-spaces: $(OUT)/generic_address_spaces $(GENERIC_ADDRESS_KERNEL)
+	"$(OUT)/generic_address_spaces" "$(GENERIC_ADDRESS_KERNEL)"
 
 test-driver-proc-address: $(OUT)/driver_proc_address
 	"$(OUT)/driver_proc_address" "$(KERNEL)"
@@ -933,7 +945,7 @@ test-cufft-rank3-real-cpu: $(OUT)/cufft_rank3_real_cpu
 	"$(OUT)/cufft_rank3_real_cpu"
 
 test-cufft-rank3-real-gpu: $(OUT)/cufft_plan3d_real_gpu
-	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$<"
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$<"
 
 $(OUT)/cufft_rank3_real64_cpu: tests/cufft_rank3_real64_cpu.c cufft_rank3_internal.c cufft_rank3_internal.h cufft_estimate_internal.c cufft_estimate_internal.h include/cufft.h | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude -I. \
@@ -950,7 +962,7 @@ test-cufft-rank3-real64-cpu: $(OUT)/cufft_rank3_real64_cpu
 test-cufft-rank3-real64-abi: $(OUT)/cufft_rank3_real64_abi.o
 
 test-cufft-rank3-real64-gpu: $(OUT)/cufft_plan3d_real64_gpu
-	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$<"
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$<"
 
 test-cufft-estimate-cpu: $(OUT)/cufft_estimate_cpu
 	"$(OUT)/cufft_estimate_cpu"
@@ -1068,20 +1080,20 @@ $(OUT)/runtime_matmul $(OUT)/gemm_ex $(OUT)/blas_handle $(OUT)/cublas_dgemm_doub
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcudart -lcublas $(LDFLAGS) -o "$@"
 
-$(BLAS): kernels/cublas/gemm_double_abi.h $(BLAS_GEMM_DOUBLE_KERNEL)
-$(BLAS): include/cuComplex.h kernels/cublas/gemm_complex_abi.h $(BLAS_GEMM_COMPLEX_KERNEL)
-$(BLAS): kernels/cublas/reductions_complex_abi.h $(BLAS_REDUCTIONS_COMPLEX_KERNEL)
-$(BLAS): kernels/cublas/gemv_complex_abi.h $(BLAS_GEMV_COMPLEX_KERNEL)
+$(BLAS): kernels/cublas/gemm_double_abi.h
+$(BLAS): include/cuComplex.h kernels/cublas/gemm_complex_abi.h
+$(BLAS): kernels/cublas/reductions_complex_abi.h
+$(BLAS): kernels/cublas/gemv_complex_abi.h
 $(OUT)/cublas_dgemm_double_gpu: $(BLAS_GEMM_DOUBLE_KERNEL)
 $(OUT)/cublas_complex_gemm_gpu: $(BLAS_GEMM_COMPLEX_KERNEL)
 $(OUT)/cublas_complex_dot_gpu: $(BLAS_REDUCTIONS_COMPLEX_KERNEL)
 $(OUT)/cublas_complex_gemv_gpu: $(BLAS_GEMV_COMPLEX_KERNEL)
 $(OUT)/cublas_gemv_strided_batched_gpu: $(BLAS_KERNEL) $(BLAS_VECTORS_KERNEL) $(BLAS_VECTORS_DOUBLE_KERNEL) $(BLAS_GEMV_COMPLEX_KERNEL)
-$(BLAS): kernels/cublas/trsm_typed_abi.h kernels/cublas/trsm_typed.sm_86.cubin
-$(OUT)/cublas_trsm_typed_gpu: tests/cublas_trsm_typed_oracle.h kernels/cublas/trsm_typed.sm_86.cubin
+$(BLAS): kernels/cublas/trsm_typed_abi.h
+$(OUT)/cublas_trsm_typed_gpu: tests/cublas_trsm_typed_oracle.h $(BLAS_TRSM_TYPED_KERNEL)
 
-$(BLAS): kernels/cublas/lu_batched_abi.h kernels/cublas/lu_batched.sm_86.cubin
-$(OUT)/cublas_lu_batched_gpu: tests/cublas_lu_batched_gpu.c include/cublas_v2.h include/cuComplex.h include/cuda_runtime_api.h $(OUT)/libcublas.dylib $(OUT)/libcudart.dylib kernels/cublas/lu_batched.sm_86.cubin
+$(BLAS): kernels/cublas/lu_batched_abi.h
+$(OUT)/cublas_lu_batched_gpu: tests/cublas_lu_batched_gpu.c include/cublas_v2.h include/cuComplex.h include/cuda_runtime_api.h $(OUT)/libcublas.dylib $(OUT)/libcudart.dylib $(BLAS_LU_BATCHED_KERNEL)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcudart -lcublas $(LDFLAGS) -o "$@"
 
@@ -1184,10 +1196,10 @@ $(OUT)/cudnn_legacy_fusedops_bn_finalize_gpu: tests/cudnn_legacy_fusedops_bn_fin
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Wno-deprecated-declarations -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcudart -lcudnn $(LDFLAGS) -o "$@"
 
-$(DNN_POOLING_KERNEL): POOLING_FIXTURE = pooling
-$(DNN_RESAMPLE_KERNEL): POOLING_FIXTURE = resample
-$(DNN_RESAMPLE3D_KERNEL): POOLING_FIXTURE = resample3d
-$(DNN_POOLING_KERNEL) $(DNN_RESAMPLE_KERNEL) $(DNN_RESAMPLE3D_KERNEL): kernels/cudnn/rebuild-pooling-f32.sh kernels/cudnn/pooling_f32.cu kernels/cudnn/pooling_f32_abi.h kernels/cublaslt/gemm_device_helpers.h kernels/cublaslt/gemm_type_codes.h | $(OUT)/ptxjit
+kernels/cudnn/pooling_f32.sm_86.cubin: POOLING_FIXTURE = pooling
+kernels/cudnn/resample_f32.sm_86.cubin: POOLING_FIXTURE = resample
+kernels/cudnn/resample3d_f32.sm_86.cubin: POOLING_FIXTURE = resample3d
+kernels/cudnn/pooling_f32.sm_86.cubin kernels/cudnn/resample_f32.sm_86.cubin kernels/cudnn/resample3d_f32.sm_86.cubin: kernels/cudnn/rebuild-pooling-f32.sh kernels/cudnn/pooling_f32.cu kernels/cudnn/pooling_f32_abi.h kernels/cublaslt/gemm_device_helpers.h kernels/cublaslt/gemm_type_codes.h | $(OUT)/ptxjit
 	PTXJIT="$(abspath $(OUT)/ptxjit)" NVJITLINK="$(NVK_CUDA_NVJITLINK)" ./kernels/cudnn/rebuild-pooling-f32.sh $(POOLING_FIXTURE)
 	@test -s "$@" || { echo 'pooling fixture rebuild did not create the expected cubin' >&2; exit 1; }
 
@@ -1202,7 +1214,7 @@ $(OUT)/cudnn_activation: $(DNN_ACTIVATION_KERNEL)
 $(OUT)/cudnn_transform_tensor: tests/cudnn_test_float16.h $(DNN_TRANSFORM_TENSOR_KERNEL)
 $(OUT)/cudnn_transform_tensor_ex: $(DNN_TRANSFORM_TENSOR_KERNEL)
 
-$(DNN_BACKWARD_FFT_KERNEL): kernels/cudnn/conv2d_backward_fft_f32.cu kernels/cudnn/conv2d_backward_fft_f32_abi.h kernels/cudnn/rebuild-conv2d-backward-fft-f32.sh kernels/cublaslt/verify_cubin.py | $(OUT)/ptxjit
+kernels/cudnn/conv2d_backward_fft_f32.sm_86.cubin: kernels/cudnn/conv2d_backward_fft_f32.cu kernels/cudnn/conv2d_backward_fft_f32_abi.h kernels/cudnn/rebuild-conv2d-backward-fft-f32.sh kernels/cublaslt/verify_cubin.py | $(OUT)/ptxjit
 	PTXJIT="$(abspath $(OUT)/ptxjit)" NVJITLINK="$(NVK_CUDA_NVJITLINK)" sh kernels/cudnn/rebuild-conv2d-backward-fft-f32.sh
 
 $(OUT)/cudnn_conv2d_backward_fft_gpu: tests/cudnn_conv2d_backward_fft_gpu.c $(DNN_HEADERS) include/cuda_runtime_api.h $(OUT)/libcudnn.dylib $(OUT)/libcudart.dylib $(DNN_BACKWARD_KERNEL) $(DNN_BACKWARD_FFT_KERNEL)
@@ -1553,6 +1565,7 @@ test: all $(OUT)/cubin_elf_test $(OUT)/cublaslt_overlap test-init-coordinator-ho
 test: test-cusolver-host-registry-threads test-cusparse-host-threads test-cublaslt-registry-host test-cublas-threading-host
 test: test-stream-metadata-host test-stream-capture-dependencies-host test-cufft-rank3-cpu test-cufft-rank3-real-cpu test-cufft-rank3-real64-cpu test-cufft-rank3-real64-abi
 test: test-graph-user-object-host test-graph-add-kernel-runtime-host test-graph-runtime-kernel-node-params-host
+test: $(KERNEL) $(BLAS_KERNEL) $(BLASLT_KERNEL) $(BLAS_BATCHED_KERNEL) $(BLAS_STRSM_BATCHED_KERNEL) $(BLAS_TRSM_TYPED_KERNEL) $(BLAS_LU_BATCHED_KERNEL)
 test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlation-public-launch-cpu
 	"$(OUT)/device_reset" "$(KERNEL)"
 	"$(OUT)/driver_proc_address" "$(KERNEL)"
@@ -1617,8 +1630,8 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	"$(OUT)/cublas_gemv_strided_batched_gpu"
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEQRF_BATCHED_CUBIN="$(abspath $(BLAS_GEQRF_BATCHED_KERNEL))" "$(OUT)/cublas_geqrf_batched_gpu"
 	NVK_CUBLAS_GELS_BATCHED_CUBIN="$(abspath $(BLAS_GELS_BATCHED_KERNEL))" "$(OUT)/cublas_gels_batched_gpu"
-	NVK_CUBLAS_TRSM_TYPED_CUBIN="$(abspath kernels/cublas/trsm_typed.sm_86.cubin)" "$(OUT)/cublas_trsm_typed_gpu"
-	NVK_CUBLAS_LU_BATCHED_CUBIN="$(abspath kernels/cublas/lu_batched.sm_86.cubin)" "$(OUT)/cublas_lu_batched_gpu"
+	NVK_CUBLAS_TRSM_TYPED_CUBIN="$(abspath $(BLAS_TRSM_TYPED_KERNEL))" "$(OUT)/cublas_trsm_typed_gpu"
+	NVK_CUBLAS_LU_BATCHED_CUBIN="$(abspath $(BLAS_LU_BATCHED_KERNEL))" "$(OUT)/cublas_lu_batched_gpu"
 	NVK_CUBLASLT_GEMM_CUBIN="$(abspath $(BLASLT_KERNEL))" "$(OUT)/cublaslt_matmul"
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" "$(OUT)/cudnn_forward"
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_SOFTMAX_CUBIN="$(abspath $(DNN_SOFTMAX_KERNEL))" "$(OUT)/cudnn_softmax"
@@ -1659,10 +1672,10 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	NVK_CUDNN_ATTN_F32_CUBIN="$(abspath $(DNN_ATTN_KERNEL))" NVK_CUDNN_MHA_TRAINING_F32_CUBIN="$(abspath $(DNN_ATTN_TRAINING_KERNEL))" "$(OUT)/cudnn_mha_training_f32_gpu_regression"
 	NVK_CUDNN_ATTN_F32_CUBIN="$(abspath $(DNN_ATTN_KERNEL))" NVK_CUDNN_MHA_TRAINING_F32_CUBIN="$(abspath $(DNN_ATTN_TRAINING_KERNEL))" "$(OUT)/cudnn_mha_training_projected_f32_gpu_regression"
 	NVK_CUDNN_B2B_CAUSAL_CONV1D_CUBIN="$(abspath $(DNN_B2B_CAUSAL_KERNEL))" "$(OUT)/cudnn_b2b_causal_conv1d_gpu"
-	NVK_CUDNN_FFT_CAUSAL_CONV1D_CUBIN="$(abspath $(DNN_FFT_CAUSAL_KERNEL))" NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/cudnn_fft_causal_conv1d_gpu"
-	NVK_CUDNN_FFT_CAUSAL_CONV1D_BWD_CUBIN="$(abspath $(DNN_FFT_CAUSAL_BWD_KERNEL))" NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/cudnn_fft_causal_conv1d_backward_gpu"
+	NVK_CUDNN_FFT_CAUSAL_CONV1D_CUBIN="$(abspath $(DNN_FFT_CAUSAL_KERNEL))" NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cudnn_fft_causal_conv1d_gpu"
+	NVK_CUDNN_FFT_CAUSAL_CONV1D_BWD_CUBIN="$(abspath $(DNN_FFT_CAUSAL_BWD_KERNEL))" NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cudnn_fft_causal_conv1d_backward_gpu"
 	"$(OUT)/cudnn_longfft_causal_conv1d_size_query"
-	NVK_CUDNN_LONGFFT_CAUSAL_CONV1D_CUBIN="$(abspath $(DNN_LONGFFT_CAUSAL_KERNEL))" NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/cudnn_longfft_causal_conv1d_gpu"
+	NVK_CUDNN_LONGFFT_CAUSAL_CONV1D_CUBIN="$(abspath $(DNN_LONGFFT_CAUSAL_KERNEL))" NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cudnn_longfft_causal_conv1d_gpu"
 	NVK_CUDNN_BN_FINALIZE_CUBIN="$(abspath $(DNN_BN_FINALIZE_KERNEL))" "$(OUT)/cudnn_legacy_fusedops_bn_finalize_gpu"
 	NVK_CUDNN_CTC_CUBIN="$(abspath $(DNN_CTC_KERNEL))" "$(OUT)/cudnn_ctc_gpu_regression"
 	NVK_CUDNN_CAUSAL_CONV1D_CUBIN="$(abspath $(DNN_CAUSAL_CONV_KERNEL))" "$(OUT)/cudnn_causal_conv1d_gpu_regression"
@@ -1696,13 +1709,13 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	"$(OUT)/async_memory"
 	"$(OUT)/memory_pools"
 	"$(OUT)/graph_memory"
-	NVK_CUSPARSE_SPMV_CUBIN="$(abspath kernels/cusparse/spmv.sm_86.cubin)" "$(OUT)/cusparse_spmv"
-	NVK_CUSPARSE_SPMM_CUBIN="$(abspath kernels/cusparse/spmm.sm_86.cubin)" "$(OUT)/cusparse_spmm"
+	NVK_CUSPARSE_SPMV_CUBIN="$(abspath kernels/cusparse/spmv.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cusparse_spmv"
+	NVK_CUSPARSE_SPMM_CUBIN="$(abspath kernels/cusparse/spmm.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cusparse_spmm"
 	NVK_CUSPARSE_SPMV_COO_CUBIN="$(abspath $(SPMV_COO_KERNEL))" NVK_CUSPARSE_SPMM_COO_CUBIN="$(abspath $(SPMM_COO_KERNEL))" "$(OUT)/cusparse_coo"
 	NVK_CUSPARSE_SPSV_CUBIN="$(abspath $(SPSV_KERNEL))" "$(OUT)/cusparse_spsv"
 	NVK_CUSPARSE_LEGACY_CUBIN="$(abspath $(SPARSE_LEGACY_KERNEL))" "$(OUT)/cusparse_legacy_gpu"
 	NVK_CUSPARSE_LEGACY_CUBIN="$(abspath $(SPARSE_LEGACY_KERNEL))" "$(OUT)/cusparse_csrgeam2_gpu"
-	NVK_CUSPARSE_BSRMM_CUBIN="$(abspath kernels/cusparse/bsrmm_expand.sm_86.cubin)" "$(OUT)/cusparse_bsrmm_gpu"
+	NVK_CUSPARSE_BSRMM_CUBIN="$(abspath kernels/cusparse/bsrmm_expand.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cusparse_bsrmm_gpu"
 	"$(OUT)/cusparse_bsrsv2_oracle_test"
 	NVK_CUSPARSE_BSRSV2_CUBIN="$(abspath $(SPARSE_BSRSV2_KERNEL))" "$(OUT)/cusparse_bsrsv2_gpu"
 	NVK_CUSPARSE_BSRSV2_COMPLEX_CUBIN="$(abspath $(SPARSE_BSRSV2_COMPLEX_KERNEL))" "$(OUT)/cusparse_bsrsv2_complex_gpu"
@@ -1739,34 +1752,34 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	"$(OUT)/nvrtc_flow_callback"
 	"$(OUT)/nvrtc_type_name"
 	NVK_CURAND_CUBIN="$(abspath $(CURAND_KERNEL))" "$(OUT)/curand_philox"
-	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/fft"
-	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/fft_double"
-	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/fft_plan_many"
-	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/fft_xt_workarea"
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/fft"
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/fft_double"
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/fft_plan_many"
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/fft_xt_workarea"
 	"$(OUT)/cufft_library_metadata"
 	"$(OUT)/cufft_plan_many64_abi"
-	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/cufft_plan_many64_gpu"
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_plan_many64_gpu"
 	"$(OUT)/cufft_plan3d_abi"
 	"$(OUT)/cufft_estimate_cpu"
-	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/cufft_plan3d_c2c_gpu"
-	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/cufft_plan3d_z2z_gpu"
-	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/cufft_plan3d_real_gpu"
-	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/cufft_plan3d_real64_gpu"
-	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/cufft_plan3d_padded_gpu"
-	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_86.cubin)" "$(OUT)/cufft_embedded_complex_gpu"
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_plan3d_c2c_gpu"
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_plan3d_z2z_gpu"
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_plan3d_real_gpu"
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_plan3d_real64_gpu"
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_plan3d_padded_gpu"
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_embedded_complex_gpu"
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_BACKWARD_CUBIN="$(abspath $(DNN_BACKWARD_KERNEL))" NVK_CUDNN_ACTIVATION_CUBIN="$(abspath $(DNN_ACTIVATION_KERNEL))" "$(OUT)/library_streams"
 
-test-cublas-batched: $(OUT)/cublas_gemm_batched_ex
+test-cublas-batched: $(OUT)/cublas_gemm_batched_ex $(BLAS_KERNEL) $(BLAS_BATCHED_KERNEL)
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEMM_BATCHED_EX_CUBIN="$(abspath $(BLAS_BATCHED_KERNEL))" "$(OUT)/cublas_gemm_batched_ex"
 
 .PHONY: test-cudnn-batchnorm-inference-mixed
 test-cudnn-batchnorm-inference-mixed: $(OUT)/cudnn_batchnorm_inference_mixed_gpu
 	NVK_CUDNN_BATCHNORM_CUBIN="$(abspath $(DNN_BATCHNORM_KERNEL))" "$(OUT)/cudnn_batchnorm_inference_mixed_gpu"
 
-test-cublas-strsm-batched: $(OUT)/cublas_strsm_batched
+test-cublas-strsm-batched: $(OUT)/cublas_strsm_batched $(BLAS_KERNEL) $(BLAS_STRSM_BATCHED_KERNEL)
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_STRSM_BATCHED_CUBIN="$(abspath $(BLAS_STRSM_BATCHED_KERNEL))" "$(OUT)/cublas_strsm_batched"
 
-test-cublas-geqrf-batched: $(OUT)/cublas_geqrf_batched_gpu
+test-cublas-geqrf-batched: $(OUT)/cublas_geqrf_batched_gpu $(BLAS_KERNEL)
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEQRF_BATCHED_CUBIN="$(abspath $(BLAS_GEQRF_BATCHED_KERNEL))" "$(OUT)/cublas_geqrf_batched_gpu"
 
 test-cublas-gels-batched: $(OUT)/cublas_gels_batched_gpu

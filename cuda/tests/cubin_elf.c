@@ -142,11 +142,13 @@ int main(int argc, char **argv)
     if (nvk_cuda_device_sm(0x10de, 0x2206) != 86 ||
         nvk_cuda_device_sm(0x10de, 0x2803) != 89 ||
         nvk_cuda_device_sm(0x10de, 0x2805) != 89 ||
+        nvk_cuda_device_sm_named(0x10de, 0x28a0, "GeForce RTX 4060 Laptop GPU") != 89 ||
         nvk_cuda_device_sm(0x10de, 0x2c02) != 120 ||
         nvk_cuda_device_sm(0x10de, 0x2d05) != 120 ||
         nvk_cuda_device_sm(0x10de, 0x2f06) != 120 ||
         nvk_cuda_device_sm(0x10de, 0x2804) != 0 ||
         nvk_cuda_device_sm(0x1002, 0x2803) != 0 ||
+        nvk_cuda_device_sm_named(0x8086, 0x28a0, "GeForce RTX 4060 Laptop GPU") != 0 ||
         nvk_cuda_device_sm(0x1002, 0x2d05) != 0 ||
         nvk_cuda_device_sm(0x1002, 0x2f06) != 0) {
         fputs("PCI-to-SM mapping mismatch\n", stderr);
