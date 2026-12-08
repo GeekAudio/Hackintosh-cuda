@@ -1,0 +1,48 @@
+diff --git a/aten/src/ATen/native/cuda/Blas.cpp b/aten/src/ATen/native/cuda/Blas.cpp
+--- a/aten/src/ATen/native/cuda/Blas.cpp
++++ b/aten/src/ATen/native/cuda/Blas.cpp
+@@ -1234,7 +1234,27 @@ _scaled_mm_out_cuda(const Tensor& mat1, const Tensor& mat2,
+           bool use_fast_accum,
+           Tensor& out) {
+   // Check sizes
+   bool allowed_device = _scaled_mm_allowed_device();
++#if defined(TORCH_NVK_CUDA_SM86_ONLY) && defined(__APPLE__) && !defined(USE_ROCM)
++  // The NVK SDK build opts into this path explicitly. Keep the real device
++  // capability check: this does not pretend an sm_86 device is sm_89 or sm_90.
++  if (!allowed_device) {
++    const auto* dprops = at::cuda::getDeviceProperties(mat1.device().index());
++    const auto is_fp8_type = [](ScalarType dtype) {
++      return dtype == ScalarType::Float8_e4m3fn ||
++          dtype == ScalarType::Float8_e5m2;
++    };
++    allowed_device = dprops->major == 8 && dprops->minor == 6 &&
++        scale_a.numel() == 1 && scale_b.numel() == 1 &&
++        scale_a.scalar_type() == kFloat && scale_b.scalar_type() == kFloat &&
++        scale_a.is_cuda() && scale_b.is_cuda() &&
++        scale_a.device() == mat1.device() && scale_b.device() == mat1.device() &&
++        is_fp8_type(mat1.scalar_type()) && is_fp8_type(mat2.scalar_type()) &&
++        (out.scalar_type() == kFloat || out.scalar_type() == kHalf ||
++         out.scalar_type() == kBFloat16) &&
++        !bias.has_value() && !scale_result.has_value() && !use_fast_accum;
++  }
++#endif
+   TORCH_CHECK(allowed_device, "torch._scaled_mm is only supported on CUDA devices with compute capability >= 9.0 or 8.9, or ROCm MI300+");
+   TORCH_CHECK(mat1.dim() == 2, "mat1 must be a matrix");
+   TORCH_CHECK(mat2.dim() == 2, "mat2 must be a matrix");
+diff --git a/caffe2/CMakeLists.txt b/caffe2/CMakeLists.txt
+--- a/caffe2/CMakeLists.txt
++++ b/caffe2/CMakeLists.txt
+@@ -970,6 +970,13 @@
+   torch_compile_options(torch_cuda)  # see cmake/public/utils.cmake
+   target_compile_definitions(torch_cuda PRIVATE USE_CUDA)
+
++  if(APPLE AND TORCH_NVK_CUDA_SM86_ONLY)
++    set_property(SOURCE "${PROJECT_SOURCE_DIR}/aten/src/ATen/native/cuda/Blas.cpp"
++                 APPEND PROPERTY COMPILE_DEFINITIONS TORCH_NVK_CUDA_SM86_ONLY)
++    # Preserve dyld rebases for embedded Clang CUDA fatbin wrapper pointers.
++    target_link_options(torch_cuda PRIVATE "-Wl,-ld_classic" "-Wl,-no_fixup_chains")
++  endif()
++
+   if(USE_CUFILE)
+     target_link_libraries(torch_cuda PRIVATE torch::cufile)
+     target_compile_definitions(torch_cuda PRIVATE USE_CUFILE)

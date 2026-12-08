@@ -120,6 +120,16 @@ python3 tests/verify_jit_lto_sample.py /path/to/jitLto.cpp
 
 已经执行的 GEMM 要求 A 和 B 共享 FP32、 FP16 或 BF16 型。 C 和 D 必须共享一个匹配 A/B 或 FP32 型的输出类型。 它在 FP32 中积累，并使用 FP32 主机 alpha/beta 型标。 矩阵布局支持行主矩阵或列主矩阵、 引线尺寸和批次 ;A 或 B 可以从一个批次中广播，零批次可播放。 输出批次不得重叠。 C 和 D 只能用相同的版式描述符；缺少 C 描述符默认为 D。 操作支持 N/T/C 转换真实数据模式、 默认上下文、 主机指针模式以及一种零工作区的超值选择算法。复杂数据、 其他 compute/scale 类型、 其他前言、 设备指针模式、 指针- array/planar 批次、 额外超值算法和不支持的偏好模式都不属于此子集。 捆绑的 `sm_86` 镜像可以用 `NVK_CUBLASLT_GEMM_CUBIN` 取代。
 
+#### cuBLASLt 逐张量缩放 FP8 矩阵乘法
+
+在 sm_86 上，`cublasLtMatmul` 的 A、B 均支持 E4M3FN 或 E5M2，每个输入张量
+可指定一个设备端 FP32 缩放系数，默认值为 1。alpha、beta 位于主机端，
+C、D 支持 FP32、FP16 或 BF16。内核以 FP32 累加点积，乘以输入缩放系数，
+再加上 beta × C。使用默认 epilogue，并关闭快速累加。
+
+解压 SDK 后运行 `bin/cublaslt_fp8_scaled`，或在源码仓库运行
+`make -C cuda test-cublaslt-fp8`。
+
 <a id="cudnn-softmax"></a>
 ### cuDNN Softmax
 
@@ -172,6 +182,23 @@ Unified SDPA 的前向计算支持 FP32、FP16 和 BF16 张量，统一用 FP32 
 从源码运行 `make -C cuda test-cudnn-sdpa`，或运行 SDK 内的 `bin/cudnn_sdpa` 验证 Backend。使用下节的官方头文件参数运行 `make -C cuda test-cudnn-sdpa-frontend`，可验证 NVIDIA Frontend 的前向和反向运算。 [SDPA 接口和实测范围](SDK-API-VALIDATION.zh-CN.md#cudnn-scaled-dot-product-attention-forward)
 
 <a id="using-the-nvidia-cudnn-c-frontend"></a>
+### PyTorch FP8 推理
+
+为 PyTorch 2.8 应用 sm_86、缩放矩阵乘法和原生 SDPA 补丁。矩阵乘法从显存读取
+每个输入的 FP32 标量系数，使用默认累加方式，可输出 FP32、FP16 或 BF16。
+注意力补丁让稠密 FP8 输入通过 PyTorch 默认的 SDPA 数学后端执行推理。
+[构建说明](PYTORCH-TOOLCHAIN.zh-CN.md)
+
+```sh
+python3 tests/pytorch-toolchain/pytorch_scaled_mm_fp8.py
+python3 tests/pytorch-toolchain/pytorch_native_sdpa.py
+python3 tests/pytorch-toolchain/pytorch_fp8_attention_block.py
+```
+
+请在已构建上述 CUDA 版 PyTorch 的 Python 环境中运行。最后一个测试串联四个投影、
+因果分组查询注意力和残差相加。显式传入缩放张量的 cuDNN Backend 接口另有
+[独立的 FP8 测试](../tests/pytorch-toolchain/pytorch_fp8_sdpa.py)。
+
 ### 使用 NVIDIA cuDNN C++ 前端
 
 [本地 C++ 示例](../tests/cudnn_frontend.cpp)使用NVIDIA cuDNN 前端 v1.33.0 验证和执行 FP32 Convulation+bias + ReLU, FP16 / BF16 2D 和 3D 前向和梯度，以及 FP32 批次的 matmul+bias + ReLU 计划。 它选择了 macOS Runtime 和 cuDNN 库，它们通过前端的动态载荷界面与应用程序连接。CUDA Runtime和cuDNN版本查询确定了参考ABIs(12.9和9.28.1),支持的特征列在[兼容矩阵](SDK-API-VALIDATION.md)中。它也捕捉了混杂精度变异、偏差ADD、广播MUL和ReLU作为四个CUDA图节点，同一客户还练习`Graph::batchnorm_inference`,使用四维FP32数据输入ReLU和独立的五维FP32数据。它还核查`Graph::batchnorm`训练的前期情况、可选的运行统计数据和`Graph::batchnorm_backward`消耗同一计划中节省的统计数据。

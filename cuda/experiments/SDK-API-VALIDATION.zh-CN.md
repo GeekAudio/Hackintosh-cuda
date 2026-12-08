@@ -30,8 +30,9 @@ NVIDIA 以 CUDA 10.2 作为最后支持 macOS 目标的 CUDA Toolkit 版本。�
 | CUDA C++ 编译 | macOS 应用构建器使用 Clang、LLVM NVPTX、nvJitLink 和 nvFatbin 生成可执行文件。`--rdc` 模式会独立编译多个翻译单元，再链接为同一个 sm_86 镜像。 | RTX 3080 测试覆盖跨文件的设备函数调用、同名内部内核、设备符号初值、共享全局变量和常量，以及跨流事件同步。 [RDC 测试](../tests/cuda-rdc/) |
 | 连接 / nvJitLink 的设备 | macOS 客户端使用 CUDA 12.9 nvJitLink ABI 将单独编译的输入链接。 NVIDIA x86-64 原始链接器显示设备连接时间优化。 其输出 Cubain 可经由 CUDA Driver API 装入。 | 需要用户缓存中的 NVIDIA 12.9.86 链接。其他标题版本 ABIs 和输入格式需要单独覆盖。 |
 | NVVM和Numba | Mach-O NVVM API 接收热心和懒惰的IR模块，进行校验，并返回 PTX 和通过公众的 C ABI 进行诊断。 Numba 0.59.1 使用此路径根据需要编译 `@cuda.jit` 设备代码。 | 选择Darwin LLVM 21 和 NVPTX 或 NVIDIA 原 Linux x86-64 libNVVM 12.9.86 , 由孤立的 ELF 工人完成。 两人都为 RTX 3080. 编译了一个 Python 内核。 双方都接受外部 NVIDIA libdevice。 Python 源的执行也需要外部 nvJitLink。 CUDA C++ 编集使用单独的 NVRTC 库。 其他 Python 框架需要单独验证。 |
+| PyTorch CUDA（FP8 候选路径） | 已准备 PyTorch 2.8 补丁和测试夹具，用于 Darwin sm_86 上的逐张量 `torch._scaled_mm` 和合成 FP8 注意力块。 | PyTorch 候选构建和 RTX 3080 硬件执行尚未完成。直接 cuDNN Backend 客户端调用的是显式 C API，不代表 SDPA 自动分派。 |
 | cuBLAS 兼容库（`libcublas_nvk.dylib`） | 直接、步长分批和指针表分批 GEMM 接受主机或设备标量，提供标准和 64 位入口。分组 GEMM 使用主机缩放系数数组。FP32 分批三角求解使用设备指针表，支持左侧或右侧、上三角或下三角、N/T/C 和单位或非单位对角线。 | 下方各 GEMM 小节列出已验证的数据类型、运算精度和显卡。 |
-| cuBLASLt - 兼容的库(`libcublasLt_nvk.dylib`) | 16 导出 cuBLASLt 控点，矩阵布局，matmul descriptors/preferences、 一位超常候选和矩阵乘法。 GEMM 路径使用专用 `sm_86` 镜像。 | A/B 必须共享 FP32、 FP16 或 BF16 类型；C/D 必须共享一个匹配 A/B 或 FP32 的类型。 它支持 FP32 compute/scale、 row/column-major 2D 版式、 转换、 分批和有文件记录的广播、 默认、 偏向、 ReLU、 GELU 及其偏差、 主机卡路里模式以及一个零工作区算法。其他 compute/scale 模式、 类型、 前言、 指针模式、 批量模式、 偏好和算法均不支持。 |
+| cuBLASLt 兼容库（`libcublasLt_nvk.dylib`） | 句柄、矩阵布局、运算描述符、启发式算法选择和矩阵乘法。 | RTX 3080 上已验证 FP32、FP16、BF16 矩阵乘法和按张量缩放的 FP8 矩阵乘法。FP8 路径要求默认 epilogue 和 `FAST_ACCUM=0`。下文列出各路径的输入组合及验证范围。 |
 | cuDNN - 兼容的库(`libcudnn_nvk.dylib`) | 遗产 cuDNN 9 C子集用于 FP32 / FP16 / BF16 向前、向后数据、向后过滤和向后偏移， v7 算法查询和计时 FindEx ; FP32 / FP16 / BF16 Softmax forward/backward ; FP32 / FP16 / BF16 rank-4 启动 FP32 / FP16 / BF16 2D 和 3D 集合 forward/backward ,并 FP32 批次正常化推理、 训练及后退。 有限的后端 C 图形路径支持 Convolution, matmul, pointwise ADD , SUB , MUL , DIV , EXP , LOG , ABS , NEG , IDENTITY , SQRT , RSQRT , RECIPROCAL , MIN , MAX 和 ReLU , 2D 和 3D 重新标本的集合、批次正常化推理和训练 forward/backward , LayerNorm 和 RMSNorm 前向和后向，并统一 SDPA 前向和后向。 rank-4 或 rank-5 数据具有积极的不重叠的步进和打包 OIHW / OHWI 或 OIDHW / ODHWI 过滤器。 遗留描述符使用对称地划。 后端计划支持区分 pre/post 从 ARW 形状中绘制和推断组。 Matmul 支持 FP32 , FP16 或 BF16 带有匹配输入类型的存储， FP32 计算和匹配或 FP32 输出。它支持列 2 – 4, 行或列主控最后矩阵轴，有积极的不重叠步进和可选投法，并播放前导批次轴。 rank-3 通过 rank-5 产出，不重叠的长步、广播投入和独立 FP32 , FP16 或 BF16 存储。 二进制操作接受 FP32 主机卡路里。 后端 ADD , MIN ,并 MAX 接受削减 FP32 , FP16 ,并 BF16 输入 FP32 计算和输出。 虚拟减少输出使用图形工作区。 Heuristic A/INSTANT 和引擎索引 0 生成虚拟中间体、对齐工作区和变体包的计划。 | 后端 C 硬件检查覆盖了一个打碎的螺旋+bias + ReLU 图( 90 输出)、 独立的后向数据 ( 32 )、 后向过滤器 ( 54 )、 rank-2 matmul ( 4 )、 rank-3 broadcast/transposed/pitched matmul ( 8)、 rank-3 间断输出批次 ( 12 ) 和 rank-4 双轴广播 matmul+bias + ReLU ( 24 )。错误的 shapes/types、非零交织板、尺寸过低、别名、指针差错和对齐输出批次被拒绝。 NCHW/ NHWC 长步的RTX 3080 ReLU forward/backward测试通过了传统激活，alpha/beta、NAN政策、签署的零、零比塔纳恩目标、准确的内置别名和预写拒绝；CPU-参考值完全吻合。Sigmoid、tanh、剪辑的ReLU、ELU和Swish在下面传递了前向输出和梯度。 剩余激活 IDENTITY 和正轴 rank-4子集外的布局仍然打开。 Matmul 使用有文件记录的布局和零板进行 FP32 计算；没有执行或建立动态形状、 仅运行的中间体、 其他引擎索引和完整的 cuDNN 训练生态系统。 |
 | cuFFT 兼容库（`libcufft_nvk.dylib`） | 支持 cuFFT 11.4.1 ABI 的 FP32 和 FP64 一维、二维和三维实数及复数变换，包括 C2C/R2C/C2R 和 Z2Z/D2Z/Z2D。 | 支持紧凑、带跨距和批次交错的布局，以及匹配布局的原地变换。RTX 3080 测试覆盖奇偶长度、用户工作区和 CUDA Graph 重放。非 2 的幂长度不超过 512 时使用直接 DFT，更长的轴使用 Bluestein 算法。 |
 | cuSOLVER - 兼容的库(`libcusolver_nvk.dylib`) | RTX 3080测试涵盖实数和复数的Cholesky、LU、QR、对称和Hermitian eigenpairs、遗留的S/D/C/Z `gesvd`, 以及被划过的`gesvda`。 | 遗留的 `gesvd` 支持 `0 <= n <= m`、 `m <= 32` 和 `n <= 16`。 它的 Jacobi 非聚合性诊断报告在 `rwork` 中存在 Gram 残留物。 Batched Clolesky 解答处理每个矩阵的右侧。 |
@@ -225,6 +226,19 @@ RTX 3080 上使用 NVIDIA 头文件验证了 FP32 和 FP64 的 CPU DFT 对照、
 GEMM 路径接受 2D 行主体或列主体布局，布局具有领先尺寸和条块。 A和 B 必须具有相同的 FP32、 FP16 或 BF16 类型。 C和 D 必须共享输出类型，即输入类型或 FP32。 计算和比例为 FP32 ; Alpha 和 Beta 是主机天线。N/T/C 转换操作为真实数据支持，所有四个版式都需要在请求 C ( conjuction transport) 时使用相同的顺序。 A 或 B 可以从一个批次或零批次中播放，C 也可以使用零批次。 C 和 D 尺寸、 顺序和批次数必须匹配；省略的 C 描述符使用 D 的描述符。C和D的外端可能有不同的引力尺寸；位置为 C/D 的控件需要相同的描述处理。 输出批次不能重叠。 默认值、 偏差值、 ReLU、 GELU 及其偏差上下文使用主机alpha和beta，以及由超动选择的零工作区算法。 双端前导号接受 D 行的矢量、 可选批次的批量、 FP32、 FP16 或 BF16 偏差存储。RTX 3080测试涵盖FP32 GELU和混合储存 GELU_BIAS、行和列主要布局、批量广播、缩放和铺垫。 [硬件测试](../tests/cublaslt_matmul.c) 复杂算术、混合的 A/B 输入类型、指针- array/planar 批次、其他上下文、设备端标量指针、不支持的偏好模式和其他算法被拒绝或无法获得。
 
 `include/` 中的头文件声明了与源兼容的子集；它们不代表完整的 NVIDIA SDK 头文件。 cuDNN 遗产和后端 C 声明使用了官方 cuDNN 9.28.1头文件的 ABI 值。 测试的操作图是编译为 cuDNN 执行计划的 cuDNN 描述符 DAG。 CUDA 图捕获和重放可以记录使用支持的无同步操作的库呼叫。NVIDIA cuDNN 前端 v1.33.0 C++ 客户通过超自然计划行使 FP32 Convolution+bias+ ReLU 和批量的 matmul+bias+ ReLU。 Mattmul 客户将所有 18 输出( 9 非零) 匹配为最大绝对错误 0, 并使用了 512 字节的工作区。 其他前端图形需要单独验证。
+
+### cuBLASLt 逐张量缩放 FP8 矩阵乘法
+
+在 sm_86 上，`cublasLtMatmul` 的 A、B 均支持 E4M3FN 或 E5M2，每个输入张量
+可指定一个设备端 FP32 缩放系数，默认值为 1。alpha、beta 位于主机端，
+C、D 支持 FP32、FP16 或 BF16。内核以 FP32 累加点积，乘以输入缩放系数，
+再加上 beta × C。使用默认 epilogue，并关闭快速累加。
+
+在 RTX 3080 上，分别使用随附头文件和 NVIDIA CUDA 12.9 官方头文件编译，
+18 组数值测试均通过。覆盖全部四种输入组合、行主序与列主序、转置、分批、
+独立的 C/D 缓冲区、缩放缓冲区越界，以及原地更新缩放系数后的两次图重放。
+测试还覆盖经典 cuBLAS 句柄、默认系数 1 和互为倒数的 2¹²¹ 与 2⁻¹²¹。
+[回归测试源码](../tests/cublaslt_fp8_scaled.cpp)
 
 <a id="cuda-c-runtime-compilation"></a>
 ### CUDA C++ 运行时汇编
@@ -1048,6 +1062,22 @@ PyTorch 2.8.0 ' s CMake CUDA 发现预计为 nvcc 和 CUDA 工具包布局。 C1
 本地DarwinName CUDA 规则使用 Clang 主机 ABI 兼容模式 PyTorch CUDA 对象和用于可执行文件、 dilibs 和捆绑的Darwin链接。The ABI 探针匹配五号 `TensorBase::const_data_ptr` 相对于苹果Clang C++ 对象的引用。 补丁 PyTorch 发现探测器装载 CUDA Runtime 和 cuDNN 并核实a 513-element GPU 矢量结果。
 
 PyTorch 2.8 ' s `BatchNorm2d`训练选择cuDNN为毗连区和频道Last FP32 和 FP16 张量，并带有 FP32 参数和统计数据。 PyTorch 可选的补丁为 rank-4 BF16 训练添加了FP32 Affine Excors 相同的cuDNN 路径。为邻近等级、推理和省略了 apindue 参数的固定检查发送。每一次 RTX 3080 测试都比较 420 输出、 420 输入梯度、 缩放和偏差梯度，并用 FP64 CPU 的引用来更新运行中的统计数据。 前向和后向保留测试的布局和数据类型。 没有可选的补丁，PyTorch 保留 BF16 BatchNorm2d 的原版 CUDA 路径。[框架测试](../tests/pytorch-toolchain/pytorch_batchnorm_training.py) ° [补丁说明](PYTORCH-TOOLCHAIN.md#bf16-batchnorm-training-through-cudnn) PyTorch 2.8 CUDA 对象与x86-64 Mach-O `libtorch_cuda` dilib 和 Xcode 的经典链接(`-Wl,-ld_classic`)和 Mach-O 的经典基准(`-Wl,-no_fixup_chains`)连接。 本地的 Python 3.12 扩展程序启动了 RTX 3080, 并匹配 513 矢量结果。它核查了跨流事件和CUDA图重放，包括修改输入，以及所有四种卡路里类型，包括`gesvd`、`gesvdj`和`gesvda`。PyTorch ' s FP32 cuDNN后端变迁与504前方结果相对应，而CPU参考文献与之相对应。发动机提取保留了在原始图形控件释放后其引擎配置已经拥有的操作图。原生 PyTorch 元素自动地与设备工人的17 CUDA 梯度匹配。 FP32 cuDNN 演化训练与 504 输出、 378 输入梯度和 108 重量梯度匹配。 两名Python cuDNN 工人与 1,008 变化结果匹配，两名 cuSOLVER 工人与 6 个实数和复数的单数值匹配。 2个 PyTorch 主机线运行 FP32 矩阵产品，并通过经典的 cuBLAS 运行两种梯度。LU 解析测试将FP32、FP64、complex64和complex128.中的单个矩阵和批次的溶液、状态和两个梯度与CPU进行比较。 PyTorch cuDNN 前端端安装了密集的注意，配有分批的垫模、过量的缩放、FP32的削减和逐点操作。 导致注意使用行和列坐标、 包装整数比较前端和二进制选择来应用掩码。FP16和BF16的推理和训练匹配了CPU FP32中的因果和非因果关注参考，包括dQ/dK/dV.的Dropout训练也匹配了急切执行中的FP32和梯度引用以及CUDA图重播。 引用推理每个都使身份值矩阵的遮罩不被注意，然后检查该掩码的梯度。重播复制面罩和输出，同时推进 CUDA 生成器，两者都会发生变化。 非因果 cuDNN 测试还涵盖批次和头部播放的添加面罩、每批次和头部的不同偏差以及布林面罩。 FP16 和 BF16 前方、 dQ、 dK 和 dV 匹配 CPU 引用。 cuDNN 注意图解为完全遮盖的查询行返回零输出和 dQ。一组含有所有隐藏查询的批次还返回 0 dK 和 dV。 测试覆盖 FP16 和 BF16 , 并结合了完全遮蔽的行与急于退缩和 CUDA 图重放。 独立点减法和分数保留了 IEEE 行为。 PyTorch 的数学后端也匹配了 CPU 两种格式的引用。 [构建和测试](PYTORCH-TOOLCHAIN.md)
+
+#### PyTorch 原生 FP8 矩阵乘法与注意力
+
+PyTorch 2.8 在 RTX 3080 上报告计算能力 8.6。`torch._scaled_mm` 的 18 组比对均通过，
+覆盖 E4M3FN×E4M3FN、E4M3FN×E5M2 和 E5M2×E4M3FN、三种输出类型及两组缩放值。
+非默认流上的两次 CUDA Graph 重放都读到了更新后的缩放值。PyTorch 保留上游对
+E5M2×E5M2 的限制，底层 cuBLASLt C 接口已单独验证这第四种组合。
+
+常规调用 `torch.nn.functional.scaled_dot_product_attention` 时，
+分析器记录了 ATen 数学后端。32 个查询头、8 个 KV 头、1 个查询 token、
+1024 个历史 token、头宽 128 的解码用例通过了 FP32、FP16、BF16、E4M3FN 和
+E5M2 测试。两种 FP8 的输出均与独立 CPU 参考逐字节一致。
+
+三种合成推理块均串联了 Q/K/V 投影、默认因果分组注意力、输出投影和残差相加。
+各 FP32 投影与参考值完全一致，最终残差的最大绝对误差为 7.45 × 10⁻⁹。
+显式 cuDNN FP8 Backend 客户端另行验证其缩放接口。[构建与复测](PYTORCH-TOOLCHAIN.zh-CN.md)
 
 <a id="pytorch-aten-hardshrink"></a>
 ### PyTorch ATen 硬片

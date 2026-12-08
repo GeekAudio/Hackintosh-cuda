@@ -130,8 +130,9 @@ keeps its maximum-thread launch bound while dropping only the minimum-blocks
 per-SM hint, and forces the `ReduceOp` device-helper chain inline. This avoids
 the NVJITLINK PTX register-cap failures from out-of-line helper functions;
 normal CUDA and Hopper builds retain the upstream hint and inlining behavior.
-CMake passes this opt-in define to CUDA-language translation units only, so
-host CXX compile commands keep their existing flags.
+The sm_86-only patch sets the opt-in define on CUDA-language sources. The
+optional scaled matrix multiplication patch below also sets it on the C++
+source that dispatches that operator.
 
 ```sh
 probe_dir="$PWD/tests/pytorch-toolchain"
@@ -275,3 +276,25 @@ tokens. Its fixed-shape CUDA Graph reads new input on each replay. The FP8
 checks compare output bytes against independently evaluated CPU attention.
 The separately packaged `pytorch_fp8_sdpa.py` exercises cuDNN's explicit
 graph interface with its own scale/descale tensors.
+
+### Tensor-scaled FP8 matrix multiplication on sm_86
+
+Apply `pytorch-v2.8.0-nvk-scaled-mm.patch` alongside the sm_86-only patch
+before configuring with `-DTORCH_NVK_CUDA_SM86_ONLY=ON`. It enables
+`torch._scaled_mm` for tensorwise FP32 scales on the CUDA device. The CMake
+patch selects Xcode's classic linker and ordinary Mach-O rebases for the
+`torch_cuda` library, including builds where C++ performs the final link.
+Use the FP8-capable SDK and rebuild the PyTorch libraries before running:
+
+```sh
+git -C "$PYTORCH_SOURCE" apply "$probe_dir/pytorch-v2.8.0-nvk-scaled-mm.patch"
+# After rebuilding, run in the environment for the resulting PyTorch build.
+python3 "$probe_dir/pytorch_scaled_mm_fp8.py"
+python3 "$probe_dir/pytorch_fp8_attention_block.py"
+```
+
+The second command also requires the native attention patch above. Its
+fixture uses four scaled matrix products for the Q/K/V and output projections,
+causal grouped-query attention, and a residual connection. Its CPU reference
+uses the same quantized inputs. The CUDA SDK packages the source patches
+and tests. The framework libraries are built separately.

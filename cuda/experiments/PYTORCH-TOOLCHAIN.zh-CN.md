@@ -65,7 +65,7 @@ x86_64Darwin上，有LLVMClang 21.1.8, NVPTX `sm_86`, CUDA 12.9头文件和CMake
 
 从打开的 SDK ,应用 CMake 和 PyTorch Darwin CUDA 补丁， CUTLASS 小模块的 libc++ 兼容补丁，并播放正式头文件和 libdevice。 CUTLASS 补丁目标 v2.8.0 启动子模块 `ad7b2f5e84fcfa124cb02b91d5bd26d238c0459e` ; 它使用 `size_t` 对工作区输出引用始终一致，并将代理引用特性移出 `std::is_reference` 。 `--include` 选项。
 
-对于仅针对 Ampere `sm_86` 的 NVK 建筑，也应用 `pytorch-v2.8.0-nvk-sm86-only.patch`, 设置 `TORCH_CUDA_ARCH_LIST=8.6`, 并配置 `-DTORCH_NVK_CUDA_SM86_ONLY=ON`。 这样可以保留 SM89 / SM90 - 仅 CUTLASS 内核的 PyTorch 现有不支持的装置分支。 默认关闭，所以通用 CUDA 和 Hopper 构建了上方每页的建筑标志。在此选择加入构建中，减让路径也保持了最大导线启动，只下调每 SM 提示的最小区块，并迫使 `ReduceOp` 设备- 帮助链内嵌。 这避免了 NVJITLINK PTX 注册上限失败的离线助手功能；普通 CUDA 和 Hopper 构建保留上游提示和内嵌行为。CMake 将这个选入定义传递到 CUDA - 只使用语言翻译单位，所以主机 CXX 编译命令会保留现有的标记。
+对于仅针对 Ampere `sm_86` 的 NVK 建筑，也应用 `pytorch-v2.8.0-nvk-sm86-only.patch`, 设置 `TORCH_CUDA_ARCH_LIST=8.6`, 并配置 `-DTORCH_NVK_CUDA_SM86_ONLY=ON`。 这样可以保留 SM89 / SM90 - 仅 CUTLASS 内核的 PyTorch 现有不支持的装置分支。 默认关闭，所以通用 CUDA 和 Hopper 构建了上方每页的建筑标志。在此选择加入构建中，减让路径也保持了最大导线启动，只下调每 SM 提示的最小区块，并迫使 `ReduceOp` 设备- 帮助链内嵌。 这避免了 NVJITLINK PTX 注册上限失败的离线助手功能；普通 CUDA 和 Hopper 构建保留上游提示和内嵌行为。sm_86 专用补丁为 CUDA 源文件设置此编译宏。下文可选的缩放矩阵乘法补丁也为负责该算子分派的 C++ 源文件设置同一宏。
 
 ```sh
 probe_dir="$PWD/tests/pytorch-toolchain"
@@ -159,3 +159,22 @@ ATen 数学后端在 GPU 上将 Q/K/V 转为 FP32 计算，输出时舍入一次
 1024 个历史 token 的分组查询解码。固定形状的 CUDA Graph 在每次重放时读取新输入。
 测试逐字节比对 GPU 的 FP8 输出与独立 CPU 参考。另附的 `pytorch_fp8_sdpa.py`
 用于验证显式传入缩放张量的 cuDNN 图接口。
+
+### sm_86 上按张量缩放的 FP8 矩阵乘法
+
+将 `pytorch-v2.8.0-nvk-scaled-mm.patch` 与 sm_86 专用补丁一起应用，
+再以 `-DTORCH_NVK_CUDA_SM86_ONLY=ON` 配置项目。`torch._scaled_mm`
+可从 CUDA 设备读取每个输入张量的 FP32 缩放系数。CMake 为 `torch_cuda`
+选择 Xcode 经典链接器及常规 Mach-O 重定位方式，覆盖以 C++ 执行最终链接的构建。
+使用具有 FP8 矩阵乘法功能的 SDK 并重新构建 PyTorch 后，运行以下测试。
+
+```sh
+git -C "$PYTORCH_SOURCE" apply "$probe_dir/pytorch-v2.8.0-nvk-scaled-mm.patch"
+# 重新构建之后，在相应的 PyTorch 环境中运行。
+python3 "$probe_dir/pytorch_scaled_mm_fp8.py"
+python3 "$probe_dir/pytorch_fp8_attention_block.py"
+```
+
+第二个测试还需要上面的注意力补丁。它用四次缩放矩阵乘法完成 Q/K/V 投影和输出投影，
+中间使用因果分组查询注意力，最后加上残差。CPU 参考使用与 GPU 相同的量化输入。
+CUDA SDK 提供源码补丁和测试，PyTorch 框架库需另外构建。

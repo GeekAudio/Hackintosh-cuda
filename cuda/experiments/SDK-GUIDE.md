@@ -137,6 +137,17 @@ The exported cuBLASLt API has 16 entry points: `cublasLtCreate`, `cublasLtDestro
 
 The implemented GEMM requires A and B to share FP32, FP16, or BF16 type. C and D must share an output type matching A/B or FP32. It accumulates in FP32 and uses FP32 host alpha/beta scalars. Matrix layouts support row-major or column-major matrices, leading dimensions, and strided batches; A or B may broadcast from a single batch, and zero batch stride can broadcast. Output batches must not overlap. C and D may alias only with the same layout descriptor; a missing C descriptor defaults to D. The operation supports N/T/C transpose modes for real data, the default epilogue, host pointer mode, and one heuristic-selected algorithm with zero workspace. Complex data, other compute/scale types, other epilogues, device pointer mode, pointer-array/planar batches, extra heuristic algorithms, and unsupported preference modes are outside this subset. The bundled `sm_86` image can be overridden with `NVK_CUBLASLT_GEMM_CUBIN`.
 
+#### cuBLASLt tensorwise FP8 matrix multiplication
+
+On sm_86, `cublasLtMatmul` accepts E4M3FN or E5M2 A/B, optional device FP32
+scalar scales (default 1), host alpha/beta, and FP32, FP16 or BF16 C/D.
+It accumulates the dot product in FP32 and applies the input scales before
+adding beta × C. Select the default epilogue and disable fast accumulation.
+This path implements one scale per input tensor.
+
+Run `bin/cublaslt_fp8_scaled` from the unpacked SDK or
+`make -C cuda test-cublaslt-fp8` in the source checkout.
+
 ### cuDNN Softmax
 
 Use `cudnnSoftmaxForward` and `cudnnSoftmaxBackward` with rank-4 FP32 descriptors. CHANNEL normalizes the channels at each spatial position. INSTANCE normalizes all channels and spatial positions per batch item. The RTX 3080 tests cover NCHW, NHWC and padded NHWC strides, in-place forward (`x == y`), in-place gradient (`dy == dx`), and event ordering between streams. Backward requires matching strides for `y` and `dy`. FAST and ACCURATE currently share a max-subtracted implementation. Run `bin/cudnn_softmax` from the extracted SDK to compare GPU results with the CPU reference. Set `NVK_CUDNN_SOFTMAX_CUBIN` only to select a different kernel image.
@@ -217,6 +228,25 @@ Use `make -C cuda test-cudnn-sdpa` or the SDK's `bin/cudnn_sdpa` for the
 Backend test. Use `make -C cuda test-cudnn-sdpa-frontend` with the official
 include flags below for forward and backward tests through NVIDIA Frontend.
 [SDPA graph coverage](SDK-API-VALIDATION.md#cudnn-scaled-dot-product-attention-forward)
+
+### PyTorch FP8 inference
+
+Build PyTorch 2.8 with the sm_86-only, scaled matrix multiplication and native
+SDPA patches. The scaled matrix path uses device FP32 scalar scales, default
+accumulation, and FP32, FP16 or BF16 output. The separate attention patch
+runs dense FP8 inference through PyTorch's default SDPA math backend.
+[Build instructions](PYTORCH-TOOLCHAIN.md)
+
+```sh
+python3 tests/pytorch-toolchain/pytorch_scaled_mm_fp8.py
+python3 tests/pytorch-toolchain/pytorch_native_sdpa.py
+python3 tests/pytorch-toolchain/pytorch_fp8_attention_block.py
+```
+
+Use the Python environment containing the patched CUDA build. The final test
+joins four projection matrices, causal grouped-query attention and a residual.
+For the explicit scaled cuDNN Backend interface, see
+[the separate FP8 client](../tests/pytorch-toolchain/pytorch_fp8_sdpa.py).
 
 ### Using the NVIDIA cuDNN C++ Frontend
 
