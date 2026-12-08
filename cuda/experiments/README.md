@@ -14,6 +14,7 @@ the [inference guide](../inference/README.md).
 | [SDK build and usage](SDK-GUIDE.md), [API validation](SDK-API-VALIDATION.md), [developer SDK regression recipes](SDK-REGRESSION.txt) | Earlier compiler, sparse and dense library, GPU, and framework compatibility work. |
 | [cuDNN kernels](CUDNN-KERNELS.md) | Forward fixtures and archived backward and training experiments. |
 | [PyTorch toolchain](PYTORCH-TOOLCHAIN.md), [ATen](PYTORCH-ATEN.md), [C10](PYTORCH-C10.md) | Native framework build, allocator, operator, and gradient experiments. |
+| [Hugging Face Qwen3 inference](QWEN3-HF-PRETRAINED-ACCEPTANCE.md) | Run the pretrained 0.6B checkpoint and compare GPU tokens and logits with a CPU reference. |
 | [cuBLAS solves](CUBLAS-SOLVES.md), [cuFFT](CUFFT.md), [cuSOLVER](CUSOLVER.md), [cuSPARSE](CUSPARSE.md) | Standalone device fixtures and their implementation records. |
 | [ggml scale](LLAMA-SCALE.md) | An early standalone operator probe. |
 
@@ -32,6 +33,7 @@ regression record use the extracted developer SDK as the working directory.
 | [SDK 构建和使用](SDK-GUIDE.zh-CN.md)、[API 验证](SDK-API-VALIDATION.zh-CN.md)、[开发 SDK 回归命令](SDK-REGRESSION.zh-CN.txt) | 早期编译器、稀疏和稠密计算库、GPU 及框架兼容工作。 |
 | [cuDNN 内核](CUDNN-KERNELS.zh-CN.md) | 前向测试，以及已归档的反向传播和训练实验。 |
 | [PyTorch 工具链](PYTORCH-TOOLCHAIN.zh-CN.md)、[ATen](PYTORCH-ATEN.zh-CN.md)、[C10](PYTORCH-C10.zh-CN.md) | 原生框架构建、内存分配器、算子及梯度实验。 |
+| [Hugging Face Qwen3 推理](QWEN3-HF-PRETRAINED-ACCEPTANCE.md) | 用 0.6B 预训练权重运行生成，逐步比较 GPU 与 CPU 的 token 和 logits。 |
 | [cuBLAS 求解](CUBLAS-SOLVES.zh-CN.md)、[cuFFT](CUFFT.zh-CN.md)、[cuSOLVER](CUSOLVER.zh-CN.md)、[cuSPARSE](CUSPARSE.zh-CN.md) | 独立 GPU 测试镜像和对应实现记录。 |
 | [ggml 缩放](LLAMA-SCALE.zh-CN.md) | 早期的独立算子探针。 |
 

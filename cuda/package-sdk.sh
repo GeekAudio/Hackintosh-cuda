@@ -1024,7 +1024,8 @@ for file in README.md CMakeLists.txt link_probe.cpp vector_add.cu stage-toolkit.
     pytorch_tensorbase_abi_probe.cu cutlass-ad7b2f5-darwin-libcxx.patch \
     pytorch-v2.8.0-nvk-sm86-only.patch pytorch-v2.8.0-nvk-bf16-batchnorm.patch \
     pytorch-v2.8.0-nvk-fp8-sdpa.patch pytorch-v2.8.0-nvk-scaled-mm.patch \
-    pytorch_scaled_mm_fp8.py pytorch_fp8_attention_block.py; do
+    pytorch_scaled_mm_fp8.py pytorch_fp8_attention_block.py \
+    pytorch_qwen3_inference.py pytorch_qwen3_pretrained.py; do
     copy_source "cuda/tests/pytorch-toolchain/$file" "tests/pytorch-toolchain/$file"
 done
 copy_source cuda/tests/pytorch-toolchain/run-probe.sh tests/pytorch-toolchain/run-probe.sh 755
@@ -3306,6 +3307,10 @@ fi
 
 copy_source cuda/experiments/SDK-REGRESSION.txt experiments/SDK-REGRESSION.txt
 copy_source cuda/experiments/SDK-REGRESSION.zh-CN.txt experiments/SDK-REGRESSION.zh-CN.txt
+copy_source cuda/experiments/QWEN3-HF-PRETRAINED-ACCEPTANCE.md experiments/QWEN3-HF-PRETRAINED-ACCEPTANCE.md
+copy_source cuda/tests/cuda_large_section_renderer_regression.py tests/cuda_large_section_renderer_regression.py
+copy_source cuda/renderer/nvk-large-cubin-sections.patch cuda/renderer/nvk-large-cubin-sections.patch
+copy_source cuda/renderer/README.md cuda/renderer/README.md
 cat > "$package_root/README.txt" <<'EOF'
 Hackintosh-cuda development SDK
 
@@ -3316,7 +3321,8 @@ https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/inference/README.md
 This development SDK is for compatibility and regression checks. Training,
 fine-tuning, and framework experiments are outside the inference support scope.
 Experimental test instructions are in experiments/SDK-REGRESSION.txt.
-Run its commands from the SDK root.
+Run its commands from the SDK root. For Hugging Face Qwen3 weights, see
+experiments/QWEN3-HF-PRETRAINED-ACCEPTANCE.md.
 The experiment index is at:
 https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/experiments/README.md
 
@@ -3332,6 +3338,7 @@ https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/inference/README.md#
 
 开发 SDK 用于兼容性及回归验证。训练、微调和框架实验不在推理支持范围内。
 实验测试步骤见 experiments/SDK-REGRESSION.zh-CN.txt，命令从解压后的 SDK 根目录运行。
+Hugging Face Qwen3 权重的验证步骤见 experiments/QWEN3-HF-PRETRAINED-ACCEPTANCE.md。
 完整实验目录：
 https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/experiments/README.md#简体中文
 
@@ -4598,6 +4605,12 @@ for relative_file in \
     tests/pytorch-toolchain/pytorch_native_sdpa.py \
     tests/pytorch-toolchain/pytorch_fp8_sdpa.py \
     tests/pytorch-toolchain/pytorch_fp8_attention_block.py \
+    experiments/QWEN3-HF-PRETRAINED-ACCEPTANCE.md \
+    tests/cuda_large_section_renderer_regression.py \
+    cuda/renderer/nvk-large-cubin-sections.patch \
+    cuda/renderer/README.md \
+    tests/pytorch-toolchain/pytorch_qwen3_inference.py \
+    tests/pytorch-toolchain/pytorch_qwen3_pretrained.py \
     tests/pytorch-toolchain/pytorch_scaled_mm_fp8.py \
     tests/pytorch-toolchain/pytorch_cublas_batched.py \
     tests/pytorch-toolchain/cmake-4.5.1-darwin-cuda.patch \
