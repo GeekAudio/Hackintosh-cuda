@@ -161,6 +161,10 @@ Unified SDPA 的前向计算支持 FP32、FP16 和 BF16 张量，统一用 FP32 
 
 在 `sm_86` 上使用 FP8 缓存时，把 E4M3 或 E5M2 缓存池与虚拟输出设为同一类型。后续以 FP32 计算时，用逐点 IDENTITY 将存储值解码为 FP32。运行 `bin/cudnn_sdpa` 可验证分页，运行 `bin/cudnn_fp8_decode` 可验证数值转换。
 
+运行 `bin/cudnn_sdpa_fp8` 可验证 Ampere 上逐张量缩放的 FP8 注意力 Backend。C++ 示例包含缩放因子和最大值张量的声明、缓冲区绑定及 CPU 参考计算。 [示例源码](../tests/cudnn_sdpa_fp8.cpp)
+
+在配有 CUDA 版 PyTorch 的环境下，从解压后的 SDK 根目录运行 `python3 tests/pytorch-toolchain/pytorch_fp8_sdpa.py bin/libcudnn_nvk.dylib --case both`，可用 PyTorch 分配的显存验证同一个公开 Backend 接口。
+
 在 `sm_86` 上，前向推理可以给 K、V 分别启用分页缓存。在 NVIDIA Frontend 中选择 `UNIFIED` 或 `COMPOSITE`，启用 padding mask，绑定 Q 和 KV 长度，然后用 `set_paged_attention_k_table` 或 `set_paged_attention_v_table` 绑定相应的设备端 INT32 页表。用 `set_paged_attention_max_seq_len_kv` 指定逻辑最大 KV 长度。未绑定页表的一侧使用普通连续缓存。
 
 使用 `COMPOSITE` 时，先构建图，调用 `get_workspace_size` 获取所需字节数，在设备上分配工作区后传入 `execute`。CUDA Graph 两次启动之间可以更换页表或逐批长度。在另一条流上更新时，先记录事件，让执行流等待该事件再重放。SDK 中的 `bin/cudnn_matmul_overrides` 和 `bin/cudnn_diagonal_band` 可分别验证矩阵乘法和掩码操作。

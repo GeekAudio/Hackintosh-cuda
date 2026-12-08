@@ -1,6 +1,7 @@
 #include "pointwise_abi.h"
 #include "../cublaslt/gemm_device_helpers.h"
 #include "../philox4x32.h"
+#include "fp8_convert.cuh"
 
 NVK_DEVICE_INLINE float pointwise_relu(float x, float lower, float upper,
                                       float slope, uint32_t propagate_nan)
@@ -753,51 +754,6 @@ extern "C" __global__ void nvk_cudnn_rng_bernoulli_v1(
     nvk_gemm_store(p.y, output_offset, p.y_type, value);
 }
 
-NVK_DEVICE_INLINE uint32_t pointwise_fp8_float_bits(uint8_t bits, uint32_t format)
-{
-    const uint32_t sign = (uint32_t)(bits & 0x80u) << 24;
-    const uint32_t exponent = format == NVK_CUDNN_FP8_E4M3
-        ? ((bits >> 3) & 0x0fu) : ((bits >> 2) & 0x1fu);
-    const uint32_t mantissa = format == NVK_CUDNN_FP8_E4M3
-        ? (bits & 0x07u) : (bits & 0x03u);
-    uint32_t float_exponent;
-    uint32_t float_mantissa;
-
-    if (exponent == 0) {
-        if (mantissa == 0)
-            return sign;
-        uint32_t leading_bit;
-        if (format == NVK_CUDNN_FP8_E4M3)
-            leading_bit = mantissa >= 4 ? 2u : mantissa >= 2 ? 1u : 0u;
-        else
-            leading_bit = mantissa >= 2 ? 1u : 0u;
-        const uint32_t subnormal_exponent = format == NVK_CUDNN_FP8_E4M3 ? 9u : 16u;
-        const uint32_t leading_one = 1u << leading_bit;
-        float_exponent = (127u - subnormal_exponent + leading_bit) << 23;
-        float_mantissa = (mantissa - leading_one) << (23u - leading_bit);
-        return sign | float_exponent | float_mantissa;
-    }
-
-    if (format == NVK_CUDNN_FP8_E4M3) {
-        /* E4M3FN uses exponent 15 for finite values, except mantissa 7. */
-        if (exponent == 15 && mantissa == 7)
-            return sign | 0x7fc00000u;
-        float_exponent = (127u + exponent - 7u) << 23;
-        float_mantissa = mantissa << 20;
-        return sign | float_exponent | float_mantissa;
-    }
-
-    if (exponent == 31) {
-        if (mantissa == 0)
-            return sign | 0x7f800000u;
-        return sign | 0x7fc00000u | (mantissa << 21);
-    }
-
-    float_exponent = (127u + exponent - 15u) << 23;
-    float_mantissa = mantissa << 21;
-    return sign | float_exponent | float_mantissa;
-}
-
 extern "C" __global__ void nvk_cudnn_pointwise_fp8_identity_v1(
     nvk_cudnn_pointwise_fp8_identity_params p)
 {
@@ -823,13 +779,17 @@ extern "C" __global__ void nvk_cudnn_pointwise_fp8_identity_v1(
         if (!valid_shape)
             return;
 
-        const uint8_t encoded = ((const uint8_t *)p.x)[input_offset];
-        if (p.output_f32) {
-            const uint32_t result = pointwise_fp8_float_bits(encoded, p.format);
-            union { uint32_t bits; float value; } converted = {result};
-            ((float *)p.z)[output_offset] = converted.value;
+        if (p.output_f32 == NVK_CUDNN_FP8_IDENTITY_ENCODE_F32) {
+            const float value = ((const float *)p.x)[input_offset];
+            ((uint8_t *)p.z)[output_offset] =
+                nvk_cudnn_f32_to_fp8(value, p.format);
         } else {
-            ((uint8_t *)p.z)[output_offset] = encoded;
+            const uint8_t encoded = ((const uint8_t *)p.x)[input_offset];
+            if (p.output_f32 == NVK_CUDNN_FP8_IDENTITY_DECODE_F32)
+                ((float *)p.z)[output_offset] =
+                    nvk_cudnn_fp8_to_f32(encoded, p.format);
+            else
+                ((uint8_t *)p.z)[output_offset] = encoded;
         }
     }
 }

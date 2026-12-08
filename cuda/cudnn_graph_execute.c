@@ -95,6 +95,7 @@ typedef struct prepared_graph_node {
   nvk_cudnn_matmul_override_params matmul_override;
   union {
     nvk_cudnn_sdpa_forward_paged_params sdpa_forward;
+    nvk_cudnn_sdpa_forward_fp8_params sdpa_forward_fp8;
     nvk_cudnn_sdpa_backward_sink_params sdpa_backward;
     nvk_cudnn_paged_cache_load_params paged_cache;
   };
@@ -1264,13 +1265,21 @@ static cudnnStatus_t make_pointwise_arguments(
     const nvk_cudnn_graph_node_view *node, pointwise_arguments *arguments)
 {
   memset(arguments, 0, sizeof(*arguments));
-  if (node->x.data_type == CUDNN_DATA_FP8_E4M3 ||
-      node->x.data_type == CUDNN_DATA_FP8_E5M2) {
+  const bool x_fp8 = node->x.data_type == CUDNN_DATA_FP8_E4M3 ||
+                     node->x.data_type == CUDNN_DATA_FP8_E5M2;
+  const bool y_fp8 = node->y.data_type == CUDNN_DATA_FP8_E4M3 ||
+                     node->y.data_type == CUDNN_DATA_FP8_E5M2;
+  if (x_fp8 || y_fp8) {
     nvk_cudnn_pointwise_fp8_identity_params *p = &arguments->fp8_identity_params;
     arguments->fp8_identity = true;
-    p->format = node->x.data_type == CUDNN_DATA_FP8_E4M3
+    const cudnnDataType_t format_type = x_fp8 ? node->x.data_type : node->y.data_type;
+    p->format = format_type == CUDNN_DATA_FP8_E4M3
                     ? NVK_CUDNN_FP8_E4M3 : NVK_CUDNN_FP8_E5M2;
-    p->output_f32 = node->y.data_type == CUDNN_DATA_FLOAT;
+    /* Kernel output mode 0 copies FP8 bytes, 1 decodes to FP32 and 2 encodes
+       FP32 to FP8 with round-to-nearest-even and finite saturation. */
+    p->output_f32 = x_fp8
+        ? (node->y.data_type == CUDNN_DATA_FLOAT ? 1u : 0u)
+        : 2u;
     p->count = 1;
     const int leading = 5 - node->y.rank;
     for (int axis = 0; axis < 5; ++axis) {
@@ -2194,9 +2203,11 @@ static cudnnStatus_t prepare_graph_modules(const nvk_cudnn_graph_plan_view *view
         return status;
     }
     if (node->op_kind == NVK_CUDNN_GRAPH_SDPA_FORWARD) {
-      status = nvk_cudnn_graph_sdpa_forward_prepare(
-          handle, node->sdpa_bias.present, node->sdpa_sink.present,
-          node->sdpa_page_k.present || node->sdpa_page_v.present);
+      status = node->sdpa_fp8
+          ? nvk_cudnn_graph_sdpa_forward_fp8_prepare(handle)
+          : nvk_cudnn_graph_sdpa_forward_prepare(
+                handle, node->sdpa_bias.present, node->sdpa_sink.present,
+                node->sdpa_page_k.present || node->sdpa_page_v.present);
       if (status != CUDNN_STATUS_SUCCESS)
         return status;
     }
@@ -2466,6 +2477,9 @@ static cudnnStatus_t execute_node(cudnnHandle_t handle,
   case NVK_CUDNN_GRAPH_SDPA_FORWARD: {
     const uint32_t rows = (uint32_t)(node->x.dimensions[0] * node->x.dimensions[1] *
                                      node->x.dimensions[2]);
+    if (node->sdpa_fp8)
+      return nvk_cudnn_graph_sdpa_forward_fp8_launch(
+          handle, &prepared->sdpa_forward_fp8, rows);
     return nvk_cudnn_graph_sdpa_forward_launch(handle, &prepared->sdpa_forward, rows);
   }
   case NVK_CUDNN_GRAPH_FEATURE_NORM_FORWARD:
@@ -2697,26 +2711,76 @@ static cudnnStatus_t execute_graph_view(
       }
     }
     if (node->op_kind == NVK_CUDNN_GRAPH_SDPA_FORWARD) {
-      nvk_cudnn_sdpa_forward_paged_params *paged = &prepared[index].sdpa_forward;
-      nvk_cudnn_sdpa_forward_sink_params *arguments = &paged->base;
-      status = prepare_sdpa_arguments(node, bindings, binding_count, &arguments->base.base);
-      if (status != CUDNN_STATUS_SUCCESS)
-        goto cleanup;
-      prepare_sdpa_bias(&node->sdpa_bias, bindings, binding_count, &arguments->base.bias);
-      arguments->sink_address = (uintptr_t)resolve_tensor(bindings, binding_count, &node->sdpa_sink);
-      arguments->sink_head_stride = (uint64_t)node->sdpa_sink.strides[1];
-      const nvk_cudnn_tensor_view *tables[] = {&node->sdpa_page_k, &node->sdpa_page_v};
-      const nvk_cudnn_tensor_view *caches[] = {&node->b, &node->w};
-      nvk_cudnn_sdpa_page_table *views[] = {&paged->k, &paged->v};
-      for (size_t i = 0; i < 2; ++i) {
-        if (!tables[i]->present)
-          continue;
-        *views[i] = (nvk_cudnn_sdpa_page_table){
-            .address = (uintptr_t)resolve_tensor(bindings, binding_count, tables[i]),
-            .batch_stride = (uint64_t)tables[i]->strides[0],
-            .page_stride = (uint64_t)tables[i]->strides[2],
-            .block_size = (uint32_t)caches[i]->dimensions[2],
-            .block_count = (uint32_t)caches[i]->dimensions[0]};
+      if (node->sdpa_fp8) {
+        nvk_cudnn_sdpa_forward_fp8_params *fp8 =
+            &prepared[index].sdpa_forward_fp8;
+        memset(fp8, 0, sizeof(*fp8));
+        status = prepare_sdpa_arguments(node, bindings, binding_count,
+                                        &fp8->base);
+        if (status != CUDNN_STATUS_SUCCESS)
+          goto cleanup;
+        fp8->descale_q = (uintptr_t)resolve_tensor(
+            bindings, binding_count, &node->sdpa_descale_q);
+        fp8->descale_k = (uintptr_t)resolve_tensor(
+            bindings, binding_count, &node->sdpa_descale_k);
+        fp8->descale_v = (uintptr_t)resolve_tensor(
+            bindings, binding_count, &node->sdpa_descale_v);
+        fp8->descale_s = (uintptr_t)resolve_tensor(
+            bindings, binding_count, &node->sdpa_descale_s);
+        fp8->scale_s = (uintptr_t)resolve_tensor(
+            bindings, binding_count, &node->sdpa_scale_s);
+        fp8->scale_o = (uintptr_t)resolve_tensor(
+            bindings, binding_count, &node->sdpa_scale_o);
+        fp8->amax_s = (uintptr_t)resolve_tensor(
+            bindings, binding_count, &node->sdpa_amax_s);
+        fp8->amax_o = (uintptr_t)resolve_tensor(
+            bindings, binding_count, &node->sdpa_amax_o);
+        fp8->format = node->x.data_type == CUDNN_DATA_FP8_E4M3 ? 0u : 1u;
+        const nvk_cudnn_tensor_view *tables[] = {
+            &node->sdpa_page_k, &node->sdpa_page_v};
+        const nvk_cudnn_tensor_view *caches[] = {&node->b, &node->w};
+        nvk_cudnn_sdpa_page_table *views[] = {&fp8->k, &fp8->v};
+        for (size_t i = 0; i < 2; ++i) {
+          if (!tables[i]->present)
+            continue;
+          *views[i] = (nvk_cudnn_sdpa_page_table){
+              .address = (uintptr_t)resolve_tensor(bindings, binding_count,
+                                                   tables[i]),
+              .batch_stride = (uint64_t)tables[i]->strides[0],
+              .page_stride = (uint64_t)tables[i]->strides[2],
+              .block_size = (uint32_t)caches[i]->dimensions[2],
+              .block_count = (uint32_t)caches[i]->dimensions[0]};
+        }
+      } else {
+        nvk_cudnn_sdpa_forward_paged_params *paged =
+            &prepared[index].sdpa_forward;
+        nvk_cudnn_sdpa_forward_sink_params *arguments = &paged->base;
+        status = prepare_sdpa_arguments(node, bindings, binding_count,
+                                        &arguments->base.base);
+        if (status != CUDNN_STATUS_SUCCESS)
+          goto cleanup;
+        prepare_sdpa_bias(&node->sdpa_bias, bindings, binding_count,
+                          &arguments->base.bias);
+        arguments->sink_address =
+            (uintptr_t)resolve_tensor(bindings, binding_count,
+                                      &node->sdpa_sink);
+        arguments->sink_head_stride =
+            (uint64_t)node->sdpa_sink.strides[1];
+        const nvk_cudnn_tensor_view *tables[] = {
+            &node->sdpa_page_k, &node->sdpa_page_v};
+        const nvk_cudnn_tensor_view *caches[] = {&node->b, &node->w};
+        nvk_cudnn_sdpa_page_table *views[] = {&paged->k, &paged->v};
+        for (size_t i = 0; i < 2; ++i) {
+          if (!tables[i]->present)
+            continue;
+          *views[i] = (nvk_cudnn_sdpa_page_table){
+              .address = (uintptr_t)resolve_tensor(
+                  bindings, binding_count, tables[i]),
+              .batch_stride = (uint64_t)tables[i]->strides[0],
+              .page_stride = (uint64_t)tables[i]->strides[2],
+              .block_size = (uint32_t)caches[i]->dimensions[2],
+              .block_count = (uint32_t)caches[i]->dimensions[0]};
+        }
       }
     }
     if (node->op_kind == NVK_CUDNN_GRAPH_FEATURE_NORM_FORWARD) {

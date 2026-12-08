@@ -159,6 +159,9 @@ typedef struct nvk_cudnn_graph_node_view {
     nvk_cudnn_tensor_view sdpa_composite_padding_fill;
     nvk_cudnn_tensor_view sdpa_dropout_seed, sdpa_dropout_offset, sdpa_dropout_dump;
     nvk_cudnn_tensor_view sdpa_composite_dropout_scale;
+    nvk_cudnn_tensor_view sdpa_descale_q, sdpa_descale_k, sdpa_descale_v, sdpa_descale_s;
+    nvk_cudnn_tensor_view sdpa_scale_s, sdpa_scale_o, sdpa_amax_s, sdpa_amax_o;
+    bool sdpa_fp8;
     float sdpa_dropout_probability;
     double rng_keep_probability;
     uint64_t rng_seed;
@@ -238,6 +241,14 @@ enum {
     NVK_CUDNN_GRAPH_MATMUL_M_OVERRIDE,
     NVK_CUDNN_GRAPH_MATMUL_N_OVERRIDE,
     NVK_CUDNN_GRAPH_MATMUL_K_OVERRIDE,
+    NVK_CUDNN_GRAPH_SDPA_DESCALE_Q,
+    NVK_CUDNN_GRAPH_SDPA_DESCALE_K,
+    NVK_CUDNN_GRAPH_SDPA_DESCALE_V,
+    NVK_CUDNN_GRAPH_SDPA_DESCALE_S,
+    NVK_CUDNN_GRAPH_SDPA_SCALE_S,
+    NVK_CUDNN_GRAPH_SDPA_SCALE_O,
+    NVK_CUDNN_GRAPH_SDPA_AMAX_S,
+    NVK_CUDNN_GRAPH_SDPA_AMAX_O,
     NVK_CUDNN_GRAPH_TENSOR_ROLES
 };
 
@@ -263,7 +274,11 @@ static inline nvk_cudnn_tensor_view *nvk_cudnn_graph_tensor_at(
         &node->sdpa_bias, &node->sdpa_dbias, &node->sdpa_sink, &node->sdpa_dsink,
         &node->sdpa_page_k, &node->sdpa_page_v,
         &node->matmul.m_override, &node->matmul.n_override,
-        &node->matmul.k_override};
+        &node->matmul.k_override,
+        &node->sdpa_descale_q, &node->sdpa_descale_k,
+        &node->sdpa_descale_v, &node->sdpa_descale_s,
+        &node->sdpa_scale_s, &node->sdpa_scale_o,
+        &node->sdpa_amax_s, &node->sdpa_amax_o};
     return roles[role];
 }
 

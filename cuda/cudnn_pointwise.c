@@ -333,7 +333,7 @@ cudnnStatus_t nvk_cudnn_pointwise_fp8_identity_execute(
 {
   if (!p || !p->x || !p->z)
     return CUDNN_STATUS_BAD_PARAM_NULL_POINTER;
-  if (p->format > NVK_CUDNN_FP8_E5M2 || p->output_f32 > 1 || !p->count)
+  if (p->format > NVK_CUDNN_FP8_E5M2 || p->output_f32 > 2 || !p->count)
     return CUDNN_STATUS_BAD_PARAM;
   void *parameters[] = {p};
   return launch_pointwise(kernel, p->count, parameters, stream);

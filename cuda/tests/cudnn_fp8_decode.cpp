@@ -2,6 +2,7 @@
 #include <cudnn.h>
 #include <cudnn_backend.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -24,6 +25,12 @@ constexpr unsigned char kCanary = 0xa7;
 constexpr int64_t kInputUid = 1801;
 constexpr int64_t kOutputUid = 1802;
 constexpr int64_t kAuxiliaryUid = 1803;
+constexpr int kEncodeRows = 64;
+constexpr int kEncodeColumns = 16;
+constexpr int64_t kEncodeInputRowStride = 19;
+constexpr int64_t kEncodeOutputRowStride = 21;
+constexpr int64_t kEncodeInputUid = 1901;
+constexpr int64_t kEncodeOutputUid = 1902;
 
 void require(bool condition, const std::string &message) {
   if (!condition)
@@ -287,8 +294,6 @@ void require_fp8_rejections(const Session &session) {
   const RejectedGraph cases[] = {
       {"E4M3 to E5M2 IDENTITY", CUDNN_POINTWISE_IDENTITY,
        CUDNN_DATA_FP8_E4M3, CUDNN_DATA_FP8_E5M2, false},
-      {"FP32 to E4M3 IDENTITY", CUDNN_POINTWISE_IDENTITY,
-       CUDNN_DATA_FLOAT, CUDNN_DATA_FP8_E4M3, false},
       {"E4M3 ADD", CUDNN_POINTWISE_ADD,
        CUDNN_DATA_FP8_E4M3, CUDNN_DATA_FP8_E4M3, true},
   };
@@ -300,7 +305,7 @@ void require_fp8_rejections(const Session &session) {
                 cudnnGetErrorString(actual) + ", expected " +
                 cudnnGetErrorString(expected));
   }
-  std::puts("PASS cuDNN Backend FP8 graph rejects E4M3 to E5M2 IDENTITY, FP32 encode and FP8 ADD as NOT_SUPPORTED_DATA_TYPE");
+  std::puts("PASS cuDNN Backend FP8 graph rejects E4M3 to E5M2 IDENTITY and FP8 ADD as NOT_SUPPORTED_DATA_TYPE");
 }
 
 struct BackendPlan {
@@ -580,6 +585,351 @@ void run_format(const Session &session, const Fp8DecodeCase &format) {
               format.name);
 }
 
+unsigned positive_max_code(const Fp8DecodeCase &format) {
+  return format.type == CUDNN_DATA_FP8_E4M3 ? 0x7eu : 0x7bu;
+}
+
+unsigned char encode_reference(const Fp8DecodeCase &format, float input) {
+  const bool negative = std::signbit(input);
+  const unsigned sign = negative ? 0x80u : 0u;
+  if (std::isnan(input))
+    return 0x7fu;
+
+  const unsigned maximum_code = positive_max_code(format);
+  if (std::isinf(input) || std::fabs(input) > format.decode(maximum_code))
+    return static_cast<unsigned char>(sign | maximum_code);
+
+  const float magnitude = std::fabs(input);
+  double nearest_distance = std::numeric_limits<double>::infinity();
+  unsigned selected_code = 0;
+  for (unsigned code = 0; code <= maximum_code; ++code) {
+    const double candidate = static_cast<double>(format.decode(
+        static_cast<unsigned char>(code)));
+    const double distance = std::fabs(static_cast<double>(magnitude) - candidate);
+    if (distance < nearest_distance ||
+        (distance == nearest_distance && (code & 1u) == 0 &&
+         (selected_code & 1u) != 0)) {
+      nearest_distance = distance;
+      selected_code = code;
+    }
+  }
+  return static_cast<unsigned char>(sign | selected_code);
+}
+
+std::vector<float> make_encode_inputs(const Fp8DecodeCase &format) {
+  std::vector<float> inputs;
+  const unsigned maximum_code = positive_max_code(format);
+  for (unsigned code = 0; code <= maximum_code; ++code) {
+    inputs.push_back(format.decode(static_cast<unsigned char>(code)));
+    inputs.push_back(format.decode(static_cast<unsigned char>(code | 0x80u)));
+  }
+
+  for (unsigned lower_code = 0; lower_code < maximum_code; ++lower_code) {
+    const float lower = format.decode(static_cast<unsigned char>(lower_code));
+    const float upper = format.decode(static_cast<unsigned char>(lower_code + 1));
+    const float midpoint = lower + (upper - lower) * 0.5f;
+    const float below = std::nextafterf(midpoint, lower);
+    const float above = std::nextafterf(midpoint, upper);
+    inputs.insert(inputs.end(), {below, midpoint, above,
+                                 -below, -midpoint, -above});
+  }
+
+  const float maximum = format.decode(static_cast<unsigned char>(maximum_code));
+  const float threshold = format.type == CUDNN_DATA_FP8_E4M3 ? 464.0f : 61440.0f;
+  const float infinity = std::numeric_limits<float>::infinity();
+  const float threshold_below = std::nextafterf(threshold, maximum);
+  const float threshold_above = std::nextafterf(threshold, infinity);
+  inputs.insert(inputs.end(), {
+      std::nextafterf(maximum, infinity),
+      -std::nextafterf(maximum, infinity),
+      threshold_below, threshold, threshold_above,
+      -threshold_below, -threshold, -threshold_above,
+      infinity, -infinity,
+      std::numeric_limits<float>::quiet_NaN(),
+      -std::numeric_limits<float>::quiet_NaN(),
+  });
+
+  const uint32_t nan_bits[] = {0x7f800001u, 0xff800001u};
+  for (uint32_t bits : nan_bits) {
+    float signaling_nan = 0.0f;
+    std::memcpy(&signaling_nan, &bits, sizeof(bits));
+    inputs.push_back(signaling_nan);
+  }
+
+  require(inputs.size() <= kEncodeRows * kEncodeColumns,
+          "FP8 encoding boundary suite exceeds its logical tensor");
+  inputs.resize(kEncodeRows * kEncodeColumns, 0.0f);
+  return inputs;
+}
+
+size_t encode_input_extent_bytes() {
+  const int64_t last = (kEncodeRows - 1) * kEncodeInputRowStride +
+                       kEncodeColumns;
+  return static_cast<size_t>(last) * sizeof(float);
+}
+
+size_t encode_output_extent_bytes() {
+  const int64_t last = (kEncodeRows - 1) * kEncodeOutputRowStride +
+                       kEncodeColumns;
+  return static_cast<size_t>(last);
+}
+
+size_t encode_input_offset(int row, int column) {
+  return kGuardBytes + static_cast<size_t>(row * kEncodeInputRowStride + column) *
+                           sizeof(float);
+}
+
+size_t encode_output_offset(int row, int column) {
+  return kGuardBytes + static_cast<size_t>(row * kEncodeOutputRowStride + column);
+}
+
+struct BackendEncodePlan {
+  Descriptor input;
+  Descriptor output;
+  Descriptor pointwise;
+  Descriptor operation;
+  Descriptor graph;
+  Descriptor engine;
+  Descriptor config;
+  Descriptor plan;
+  Descriptor pack;
+  DeviceBuffer input_buffer;
+  DeviceBuffer output_buffer;
+  DeviceBuffer workspace;
+  int64_t workspace_bytes{};
+
+  BackendEncodePlan(const Session &session, const Fp8DecodeCase &format)
+      : input_buffer(2 * kGuardBytes + encode_input_extent_bytes()),
+        output_buffer(2 * kGuardBytes + encode_output_extent_bytes()) {
+    const Shape dimensions{1, 1, kEncodeRows, kEncodeColumns};
+    const Shape input_strides{static_cast<int64_t>(UINT32_MAX) + 12289,
+                              kEncodeRows * kEncodeInputRowStride,
+                              kEncodeInputRowStride, 1};
+    const Shape output_strides{static_cast<int64_t>(UINT32_MAX) + 24593,
+                               kEncodeRows * kEncodeOutputRowStride,
+                               kEncodeOutputRowStride, 1};
+    set_tensor(input, CUDNN_DATA_FLOAT, dimensions, input_strides,
+               kEncodeInputUid, alignof(float));
+    set_tensor(output, format.type, dimensions, output_strides,
+               kEncodeOutputUid, 1);
+
+    const cudnnPointwiseMode_t mode = CUDNN_POINTWISE_IDENTITY;
+    const cudnnDataType_t compute_type = CUDNN_DATA_FLOAT;
+    pointwise.create(CUDNN_BACKEND_POINTWISE_DESCRIPTOR);
+    pointwise.set(CUDNN_ATTR_POINTWISE_MODE, CUDNN_TYPE_POINTWISE_MODE, &mode);
+    pointwise.set(CUDNN_ATTR_POINTWISE_MATH_PREC, CUDNN_TYPE_DATA_TYPE,
+                  &compute_type);
+    pointwise.finalize();
+
+    operation.create(CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR);
+    operation.set(CUDNN_ATTR_OPERATION_POINTWISE_PW_DESCRIPTOR,
+                  CUDNN_TYPE_BACKEND_DESCRIPTOR, &pointwise.value);
+    operation.set(CUDNN_ATTR_OPERATION_POINTWISE_XDESC,
+                  CUDNN_TYPE_BACKEND_DESCRIPTOR, &input.value);
+    operation.set(CUDNN_ATTR_OPERATION_POINTWISE_YDESC,
+                  CUDNN_TYPE_BACKEND_DESCRIPTOR, &output.value);
+    operation.finalize();
+
+    cudnnBackendDescriptor_t operations[] = {operation.value};
+    graph.create(CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR);
+    graph.set(CUDNN_ATTR_OPERATIONGRAPH_OPS, CUDNN_TYPE_BACKEND_DESCRIPTOR,
+              operations, 1);
+    graph.set(CUDNN_ATTR_OPERATIONGRAPH_HANDLE, CUDNN_TYPE_HANDLE,
+              &session.handle);
+    graph.finalize();
+
+    const int64_t engine_index = 0;
+    engine.create(CUDNN_BACKEND_ENGINE_DESCRIPTOR);
+    engine.set(CUDNN_ATTR_ENGINE_OPERATION_GRAPH, CUDNN_TYPE_BACKEND_DESCRIPTOR,
+               &graph.value);
+    engine.set(CUDNN_ATTR_ENGINE_GLOBAL_INDEX, CUDNN_TYPE_INT64, &engine_index);
+    engine.finalize();
+
+    config.create(CUDNN_BACKEND_ENGINECFG_DESCRIPTOR);
+    config.set(CUDNN_ATTR_ENGINECFG_ENGINE, CUDNN_TYPE_BACKEND_DESCRIPTOR,
+               &engine.value);
+    config.finalize();
+
+    plan.create(CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR);
+    plan.set(CUDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG,
+             CUDNN_TYPE_BACKEND_DESCRIPTOR, &config.value);
+    plan.set(CUDNN_ATTR_EXECUTION_PLAN_HANDLE, CUDNN_TYPE_HANDLE,
+             &session.handle);
+    plan.finalize();
+
+    int64_t returned = 0;
+    check(cudnnBackendGetAttribute(plan.value,
+                                   CUDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE,
+                                   CUDNN_TYPE_INT64, 1, &returned,
+                                   &workspace_bytes));
+    require(returned == 1 && workspace_bytes >= 0,
+            "invalid FP32-to-FP8 workspace size");
+    workspace.allocate(static_cast<size_t>(workspace_bytes));
+
+    const std::array<int64_t, 2> uids{kEncodeInputUid, kEncodeOutputUid};
+    void *pointers[] = {
+        static_cast<unsigned char *>(input_buffer.pointer) + kGuardBytes,
+        static_cast<unsigned char *>(output_buffer.pointer) + kGuardBytes};
+    pack.create(CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR);
+    pack.set(CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS, CUDNN_TYPE_VOID_PTR,
+             pointers, uids.size());
+    pack.set(CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS, CUDNN_TYPE_INT64,
+             uids.data(), uids.size());
+    if (workspace_bytes > 0)
+      pack.set(CUDNN_ATTR_VARIANT_PACK_WORKSPACE, CUDNN_TYPE_VOID_PTR,
+               &workspace.pointer);
+    pack.finalize();
+  }
+};
+
+void prepare_encode_buffers(const Fp8DecodeCase &format, int replay,
+                            const std::vector<float> &base_inputs,
+                            std::vector<unsigned char> &host_input,
+                            std::vector<unsigned char> &host_output) {
+  std::vector<float> values = base_inputs;
+  if (replay == 1)
+    std::reverse(values.begin(), values.end());
+  else if (replay == 2)
+    std::rotate(values.begin(), values.begin() + 257, values.end());
+
+  host_input.assign(2 * kGuardBytes + encode_input_extent_bytes(), kCanary);
+  host_output.assign(2 * kGuardBytes + encode_output_extent_bytes(), kCanary);
+  for (int row = 0; row < kEncodeRows; ++row) {
+    for (int column = 0; column < kEncodeColumns; ++column) {
+      const size_t index = static_cast<size_t>(row * kEncodeColumns + column);
+      const float input = values[index];
+      std::memcpy(host_input.data() + encode_input_offset(row, column), &input,
+                  sizeof(input));
+      host_output[encode_output_offset(row, column)] =
+          encode_reference(format, input);
+    }
+  }
+}
+
+void upload_encode_input(const Session &session, const BackendEncodePlan &test,
+                         const std::vector<unsigned char> &host_input,
+                         PinnedBuffer &staging,
+                         cudaStream_t stream) {
+  require(staging.bytes == host_input.size(),
+          "FP32-to-FP8 pinned staging size mismatch");
+  std::memcpy(staging.pointer, host_input.data(), host_input.size());
+  check(cudaMemcpyAsync(test.input_buffer.pointer, staging.pointer,
+                        staging.bytes, cudaMemcpyHostToDevice, stream));
+  if (stream == session.stream)
+    check(cudaStreamSynchronize(session.stream));
+}
+
+void verify_encode_buffers(const BackendEncodePlan &test,
+                           const std::vector<unsigned char> &host_input,
+                           const std::vector<unsigned char> &host_output,
+                           const char *format_name) {
+  std::vector<unsigned char> actual_input(host_input.size());
+  check(cudaMemcpy(actual_input.data(), test.input_buffer.pointer,
+                   actual_input.size(), cudaMemcpyDeviceToHost));
+  require(actual_input == host_input,
+          std::string(format_name) + " FP32 input was modified");
+
+  std::vector<unsigned char> actual_output(host_output.size());
+  check(cudaMemcpy(actual_output.data(), test.output_buffer.pointer,
+                   actual_output.size(), cudaMemcpyDeviceToHost));
+  require(actual_output == host_output,
+          std::string(format_name) +
+              " FP32-to-FP8 result, output pitch or guard bytes differ from oracle");
+}
+
+void verify_undersized_encode_output(const Session &session,
+                                     const BackendEncodePlan &test,
+                                     const std::vector<unsigned char> &host_input,
+                                     const std::vector<unsigned char> &host_output) {
+  const size_t short_bytes = kGuardBytes + 1;
+  DeviceBuffer short_output(short_bytes);
+  std::vector<unsigned char> canaries(short_bytes, kCanary);
+  check(cudaMemcpy(short_output.pointer, canaries.data(), canaries.size(),
+                   cudaMemcpyHostToDevice));
+
+  const std::array<int64_t, 2> uids{kEncodeInputUid, kEncodeOutputUid};
+  void *pointers[] = {
+      static_cast<unsigned char *>(test.input_buffer.pointer) + kGuardBytes,
+      static_cast<unsigned char *>(short_output.pointer) + kGuardBytes};
+  Descriptor short_pack;
+  short_pack.create(CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR);
+  short_pack.set(CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS, CUDNN_TYPE_VOID_PTR,
+                 pointers, uids.size());
+  short_pack.set(CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS, CUDNN_TYPE_INT64,
+                 uids.data(), uids.size());
+  if (test.workspace_bytes > 0)
+    short_pack.set(CUDNN_ATTR_VARIANT_PACK_WORKSPACE, CUDNN_TYPE_VOID_PTR,
+                   &test.workspace.pointer);
+  short_pack.finalize();
+
+  const cudnnStatus_t status =
+      cudnnBackendExecute(session.handle, test.plan.value, short_pack.value);
+  require(status == CUDNN_STATUS_BAD_PARAM_OUT_OF_BOUND,
+          std::string("FP32-to-FP8 IDENTITY accepted a one-byte output binding: ") +
+              cudnnGetErrorString(status));
+  check(cudaStreamSynchronize(session.stream));
+  std::vector<unsigned char> short_actual(short_bytes);
+  check(cudaMemcpy(short_actual.data(), short_output.pointer,
+                   short_actual.size(), cudaMemcpyDeviceToHost));
+  require(short_actual == canaries,
+          "undersized FP32-to-FP8 output was modified before rejection");
+  verify_encode_buffers(test, host_input, host_output, "FP32-to-FP8");
+}
+
+void run_encode_format(const Session &session, const Fp8DecodeCase &format) {
+  BackendEncodePlan test(session, format);
+  const std::vector<float> base_inputs = make_encode_inputs(format);
+  const size_t input_bytes = 2 * kGuardBytes + encode_input_extent_bytes();
+  PinnedBuffer staging(input_bytes);
+  std::vector<unsigned char> host_input;
+  std::vector<unsigned char> host_output;
+  prepare_encode_buffers(format, 0, base_inputs, host_input, host_output);
+  check(cudaMemcpy(test.output_buffer.pointer, host_output.data(),
+                   host_output.size(), cudaMemcpyHostToDevice));
+  upload_encode_input(session, test, host_input, staging, session.stream);
+  verify_undersized_encode_output(session, test, host_input, host_output);
+  check(cudnnBackendExecute(session.handle, test.plan.value, test.pack.value));
+  check(cudaStreamSynchronize(session.stream));
+  verify_encode_buffers(test, host_input, host_output, format.name);
+
+  Capture capture;
+  check(cudaStreamBeginCapture(session.stream, cudaStreamCaptureModeGlobal));
+  const cudnnStatus_t execute_status =
+      cudnnBackendExecute(session.handle, test.plan.value, test.pack.value);
+  const cudaError_t capture_status =
+      cudaStreamEndCapture(session.stream, &capture.graph);
+  check(capture_status);
+  check(execute_status);
+  require(capture.graph != nullptr,
+          std::string(format.name) + " FP32-to-FP8 capture returned no graph");
+  check(cudaGraphInstantiate(&capture.executable, capture.graph, 0));
+
+  cudaStream_t producer{};
+  cudaEvent_t input_ready{};
+  check(cudaStreamCreateWithFlags(&producer, cudaStreamNonBlocking));
+  check(cudaEventCreateWithFlags(&input_ready, cudaEventDisableTiming));
+  for (int replay = 1; replay <= 2; ++replay) {
+    prepare_encode_buffers(format, replay, base_inputs, host_input, host_output);
+    std::memcpy(staging.pointer, host_input.data(), host_input.size());
+    check(cudaMemcpyAsync(test.input_buffer.pointer, staging.pointer,
+                          staging.bytes, cudaMemcpyHostToDevice, producer));
+    check(cudaEventRecord(input_ready, producer));
+    check(cudaStreamWaitEvent(session.stream, input_ready, 0));
+    check(cudaGraphLaunch(capture.executable, session.stream));
+    check(cudaStreamSynchronize(session.stream));
+    check(cudaStreamSynchronize(producer));
+    verify_encode_buffers(test, host_input, host_output, format.name);
+  }
+
+  check(cudaEventDestroy(input_ready));
+  check(cudaStreamDestroy(producer));
+  const size_t finite_code_count =
+      2u * (positive_max_code(format) + 1u);
+  const size_t midpoint_count = 6u * positive_max_code(format);
+  std::printf("PASS cuDNN Backend FP32 to FP8 %s IDENTITY RN-even SATFINITE: %zu exhaustive signed finite encodings, %zu signed midpoint/both-side checks, subnormal-to-zero, infinities, NaNs, overflow, distinct E4M3/E5M2 results, padded strides, guards, 64-bit singleton strides, short-output pre-write rejection and two event-ordered CUDA Graph replays\n",
+              format.name, finite_code_count, midpoint_count);
+}
+
 } // namespace
 
 int main() {
@@ -600,6 +950,11 @@ int main() {
     require_fp8_rejections(session);
     for (const Fp8DecodeCase &format : formats)
       run_format(session, format);
+    require(encode_reference(formats[0], 1.125f) !=
+                encode_reference(formats[1], 1.125f),
+            "FP8 E4M3 and E5M2 did not produce distinct rounding outputs");
+    for (const Fp8DecodeCase &format : formats)
+      run_encode_format(session, format);
   } catch (const std::exception &error) {
     std::fprintf(stderr, "FAIL cuDNN FP8 decode: %s\n", error.what());
     return 1;

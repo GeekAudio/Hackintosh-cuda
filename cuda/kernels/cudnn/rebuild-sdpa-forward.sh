@@ -24,6 +24,8 @@ SINK_ENTRY=nvk_cudnn_sdpa_forward_sink_v1
 SINK_PARAMETER_BYTES=640
 PAGED_ENTRY=nvk_cudnn_sdpa_forward_paged_v1
 PAGED_PARAMETER_BYTES=704
+FP8_ENTRY=nvk_cudnn_sdpa_forward_fp8_v1
+FP8_PARAMETER_BYTES=712
 TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/nvk-cudnn-sdpa-forward.XXXXXX")
 trap 'rm -rf "$TEMP_DIR"' EXIT HUP INT TERM
 
@@ -72,6 +74,9 @@ build_once() {
         --ptx "$dir/sdpa_forward.ptx" --cubin "$dir/sdpa_forward.sm_86.cubin"
     "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
         --entry "$PAGED_ENTRY" --parameter-size "$PAGED_PARAMETER_BYTES" \
+        --ptx "$dir/sdpa_forward.ptx" --cubin "$dir/sdpa_forward.sm_86.cubin"
+    "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
+        --entry "$FP8_ENTRY" --parameter-size "$FP8_PARAMETER_BYTES" \
         --ptx "$dir/sdpa_forward.ptx" --cubin "$dir/sdpa_forward.sm_86.cubin"
     "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
         --entry nvk_cudnn_paged_cache_load --parameter-size 152 \

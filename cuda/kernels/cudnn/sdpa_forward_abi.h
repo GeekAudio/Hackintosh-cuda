@@ -82,6 +82,17 @@ typedef struct nvk_cudnn_sdpa_forward_paged_params {
   nvk_cudnn_sdpa_page_table k, v;
 } nvk_cudnn_sdpa_forward_paged_params;
 
+/* Backend per-tensor FP8 forward attention. Scale and amax addresses each
+ * point to one device FP32 value. Amax outputs are reset on the handle stream
+ * before this kernel is launched. Zero K/V table addresses select dense input. */
+typedef struct nvk_cudnn_sdpa_forward_fp8_params {
+  nvk_cudnn_sdpa_forward_params base;
+  nvk_cudnn_sdpa_page_table k, v;
+  uint64_t descale_q, descale_k, descale_v, descale_s;
+  uint64_t scale_s, scale_o, amax_s, amax_o;
+  uint32_t format, reserved;
+} nvk_cudnn_sdpa_forward_fp8_params;
+
 typedef struct nvk_cudnn_paged_cache_load_params {
   nvk_cudnn_sdpa_page_table table;
   uint64_t pool, output, lengths, length_stride;
@@ -98,6 +109,11 @@ typedef nvk_cudnn_paged_cache_load_params nvk_cudnn_paged_cache_load_fp8_params;
 #ifdef __cplusplus
 static_assert(sizeof(nvk_cudnn_paged_cache_load_params) == 152, "paged cache load ABI");
 static_assert(sizeof(nvk_cudnn_paged_cache_load_fp8_params) == 152, "FP8 paged cache load ABI");
+static_assert(sizeof(nvk_cudnn_sdpa_forward_fp8_params) == 712, "FP8 SDPA forward ABI");
+static_assert(offsetof(nvk_cudnn_sdpa_forward_fp8_params, k) == 576, "FP8 SDPA K page-table offset");
+static_assert(offsetof(nvk_cudnn_sdpa_forward_fp8_params, v) == 608, "FP8 SDPA V page-table offset");
+static_assert(offsetof(nvk_cudnn_sdpa_forward_fp8_params, descale_q) == 640, "FP8 SDPA scale-array offset");
+static_assert(offsetof(nvk_cudnn_sdpa_forward_fp8_params, format) == 704, "FP8 SDPA format offset");
 static_assert(sizeof(nvk_cudnn_sdpa_forward_paged_params) == 704, "SDPA paged launch ABI");
 static_assert(sizeof(nvk_cudnn_sdpa_forward_params) == 576, "SDPA launch ABI");
 static_assert(offsetof(nvk_cudnn_sdpa_forward_params, bands) == 384, "SDPA band offsets");
@@ -110,6 +126,11 @@ static_assert(offsetof(nvk_cudnn_sdpa_forward_sink_params, sink_head_stride) == 
 #else
 _Static_assert(sizeof(nvk_cudnn_paged_cache_load_params) == 152, "paged cache load ABI");
 _Static_assert(sizeof(nvk_cudnn_paged_cache_load_fp8_params) == 152, "FP8 paged cache load ABI");
+_Static_assert(sizeof(nvk_cudnn_sdpa_forward_fp8_params) == 712, "FP8 SDPA forward ABI");
+_Static_assert(offsetof(nvk_cudnn_sdpa_forward_fp8_params, k) == 576, "FP8 SDPA K page-table offset");
+_Static_assert(offsetof(nvk_cudnn_sdpa_forward_fp8_params, v) == 608, "FP8 SDPA V page-table offset");
+_Static_assert(offsetof(nvk_cudnn_sdpa_forward_fp8_params, descale_q) == 640, "FP8 SDPA scale-array offset");
+_Static_assert(offsetof(nvk_cudnn_sdpa_forward_fp8_params, format) == 704, "FP8 SDPA format offset");
 _Static_assert(sizeof(nvk_cudnn_sdpa_forward_paged_params) == 704, "SDPA paged launch ABI");
 _Static_assert(sizeof(nvk_cudnn_sdpa_forward_params) == 576, "SDPA launch ABI");
 _Static_assert(offsetof(nvk_cudnn_sdpa_forward_params, bands) == 384, "SDPA band offsets");

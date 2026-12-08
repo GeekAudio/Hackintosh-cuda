@@ -147,6 +147,7 @@ cudnnStatus_t nvk_cudnn_graph_softmax_launch(
     cudnnHandle_t handle, const nvk_cudnn_graph_softmax_sink_params *params);
 
 cudnnStatus_t nvk_cudnn_graph_sdpa_forward_prepare(cudnnHandle_t candidate, bool bias, bool sink, bool paged);
+cudnnStatus_t nvk_cudnn_graph_sdpa_forward_fp8_prepare(cudnnHandle_t candidate);
 cudnnStatus_t nvk_cudnn_graph_paged_cache_prepare(cudnnHandle_t candidate);
 cudnnStatus_t nvk_cudnn_graph_paged_cache_fp8_prepare(cudnnHandle_t candidate);
 cudnnStatus_t nvk_cudnn_validate_paged_cache_load(struct cudnnBackendDescriptorStruct *operation);
@@ -161,6 +162,9 @@ cudnnStatus_t nvk_cudnn_graph_diagonal_band_mask_launch(
     cudnnHandle_t candidate, const nvk_cudnn_diagonal_band_mask_params *params);
 cudnnStatus_t nvk_cudnn_graph_sdpa_forward_launch(
     cudnnHandle_t handle, const nvk_cudnn_sdpa_forward_paged_params *params, uint32_t rows);
+cudnnStatus_t nvk_cudnn_graph_sdpa_forward_fp8_launch(
+    cudnnHandle_t handle, const nvk_cudnn_sdpa_forward_fp8_params *params,
+    uint32_t rows);
 
 cudnnStatus_t nvk_cudnn_graph_norm_forward_prepare(cudnnHandle_t candidate);
 cudnnStatus_t nvk_cudnn_graph_norm_forward_launch(

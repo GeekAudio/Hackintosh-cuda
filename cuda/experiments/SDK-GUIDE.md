@@ -195,6 +195,10 @@ handle stream and support CUDA Graph capture.
 
 For an FP8 cache pool on `sm_86`, bind the E4M3 or E5M2 container and its virtual result with matching types. Use pointwise IDENTITY with an FP32 output to decode the stored values before FP32 computation. Run `bin/cudnn_sdpa` for paging and `bin/cudnn_fp8_decode` for numerical conversion.
 
+Run `bin/cudnn_sdpa_fp8` to exercise the scaled FP8 attention Backend on Ampere. The public C++ client shows the required scale and maximum tensors, buffer bindings and CPU reference. [Source](../tests/cudnn_sdpa_fp8.cpp)
+
+From an extracted SDK with a CUDA-enabled PyTorch environment, run `python3 tests/pytorch-toolchain/pytorch_fp8_sdpa.py bin/libcudnn_nvk.dylib --case both` to exercise the same public Backend API on PyTorch-owned device memory.
+
 On `sm_86`, forward inference accepts independently paged K and V caches.
 In NVIDIA Frontend, select `UNIFIED` or `COMPOSITE`, enable the padding mask, bind Q/KV
 lengths and attach each device INT32 page table with

@@ -83,9 +83,15 @@ enum {
     NVK_CUDNN_FP8_E5M2 = 1
 };
 
-/* Byte-preserving same-format FP8 identity and numerical FP8-to-FP32
- * conversion. Coordinates and strides use logical elements, with the shape
- * right-aligned to five dimensions. */
+enum {
+    NVK_CUDNN_FP8_IDENTITY_COPY = 0,
+    NVK_CUDNN_FP8_IDENTITY_DECODE_F32 = 1,
+    NVK_CUDNN_FP8_IDENTITY_ENCODE_F32 = 2
+};
+
+/* FP8 identity conversion modes copy the same FP8 format, decode FP8 to FP32,
+ * or encode FP32 to FP8. Coordinates and strides use logical elements, with
+ * the shape right-aligned to five dimensions. */
 typedef struct nvk_cudnn_pointwise_fp8_identity_params {
     uint64_t x, z;
     uint64_t dimensions[5], x_strides[5], z_strides[5];

@@ -662,6 +662,18 @@ RTX 3080 验证将 Backend FP32 和官方 Frontend v1.33.0 的 FP16、BF16 输�
 
 RTX 3080 上的 Backend 测试覆盖两种格式各 256 种字节编码，以及 K、V 两种布局。转换为 FP32 后，有限值和有符号零逐位核对，无穷大核对符号，NaN 核对分类。独立的 NVIDIA Frontend 图为每种格式解码 24 个 FP8 激活值，随后执行两批 FP32 矩阵乘法，并与 CPU 参考逐项比对全部 18 个输出。动态形状回归还把 IDENTITY 内核序列化到 v2 缓存，恢复后用第二组 FP8 输入重新执行并核对结果。 [Backend 回归测试](../tests/cudnn_fp8_decode.cpp) · [Frontend 矩阵乘法](../tests/cudnn_fp8_frontend.cpp)
 
+将 IDENTITY 的输入设为 FP32、输出设为 E4M3 或 E5M2，即可在 GPU 上写回 FP8。舍入到最近值，中点取偶数。溢出和无穷大饱和到带符号的最大有限值，零保留符号。每种格式各测试 327,680 个 FP32 输入位模式，包括正负 NaN，所得字节与 CUDA 12.9 官方主机函数 `__nv_cvt_float_to_fp8` 的 `__NV_SATFINITE` 模式一致。
+
+对逐张量缩放的 FP8 Backend 注意力前向运算，Q、K、V 和 O 使用同一 FP8 格式。六个缩放输入均为形状 `[1,1,1,1]` 的 FP32 张量。调用方应提供有限的缩放与反量化因子，内核在绑定的流上读取这些设备标量。GPU 先用 FP32 累加原始 QK 点积，应用注意力缩放及 Q、K 的反量化因子，再计算 softmax。概率乘以 `SCALE_S` 后舍入到 FP8，再与 V 相乘。乘积应用 `DESCALE_S` 和 `DESCALE_V` 后可取得输出绝对值最大值 `AMAX_O`，最后乘以 `SCALE_O` 并写回 FP8。调用方必须绑定 `AMAX_O`，也可绑定 `AMAX_S` 取得乘以 `SCALE_S` 之前的最大概率。
+
+在 Ampere 上，通过公开的 Backend 前向描述符调用 `cudnnBackendExecute` 可运行此软件实现。NVIDIA Frontend v1.33 的 `Graph::sdpa_fp8` 建图入口要求计算能力至少为 9.0。
+
+使用设备端序列长度处理填充。包含 ragged offset（非等长张量偏移）描述符的 FP8 图会在建图时返回不支持。
+
+Backend 客户端还验证了 32 个查询头、8 个 KV 头、头宽 128 的单 token 分页解码。在同一个 CUDA Graph 中，KV 长度依次取 63、1,024 和 63，并更新 K、V 两张独立页表。组合图测试重新绑定输出，两个下游逐点运算分别读取工作区中的两个最大值。 [组合图回归](../tests/cudnn_sdpa_fp8_composite.cpp)
+
+PyTorch 客户端将 CUDA 张量和非默认流绑定到 cuDNN Backend。在 32 个查询头、8 个 KV 头、头宽 128、KV 长度 63 的 E4M3 单 token 解码中，4,096 个输出字节和两个最大值均已与 CPU 参考值核对。PyTorch 自动选择此实现的行为尚待验证。 [PyTorch 客户端](../tests/pytorch-toolchain/pytorch_fp8_sdpa.py) · [Backend 回归测试](../tests/cudnn_sdpa_fp8.cpp) · [NVIDIA 注意力接口](https://docs.nvidia.com/deeplearning/cudnn/latest/operations/Attention.html)
+
 在 RTX 3080 上，用 NVIDIA 样例原有的 BF16 建图函数进行单 token 解码。两条序列使用 8 个查询头，每个头 128 维，KV 容量为 1,024 token。默认模式捕获到 1 个内核，显式选择 `COMPOSITE` 时捕获到 12 个内核，工作区为 1,415,168 字节。在两种模式下，独立的 CPU 参考计算分别核对了三组页表对应的全部 2,048 个 BF16 输出和 16 个 FP32 log-sum-exp（LSE）统计值。 [矩阵乘法测试](../tests/cudnn_matmul_overrides.cpp) · [对角带测试](../tests/cudnn_diagonal_band.cpp) · [NVIDIA 样例](https://github.com/NVIDIA/cudnn-frontend/blob/4b6fdac8282a3481fc9481983fa7163e6317b943/samples/cpp/sdpa/fp16_fwd_with_paged_caches.cpp)
 
 <a id="cudnn-backend-softmax-and-composite-attention-forward"></a>

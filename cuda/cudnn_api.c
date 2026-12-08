@@ -208,6 +208,7 @@ struct cudnnContext {
   CUfunction bn_graph_function;
   CUmodule sdpa_forward_module;
   CUfunction sdpa_forward_function;
+  CUfunction sdpa_forward_fp8_function;
   CUfunction sdpa_forward_bias_function;
   CUfunction sdpa_forward_sink_function;
   CUfunction sdpa_forward_paged_function;
@@ -4086,6 +4087,18 @@ cudnnStatus_t nvk_cudnn_graph_sdpa_forward_prepare(cudnnHandle_t candidate, bool
   return CUDNN_STATUS_SUCCESS;
 }
 
+cudnnStatus_t nvk_cudnn_graph_sdpa_forward_fp8_prepare(
+    cudnnHandle_t candidate) {
+  cudnnStatus_t status = nvk_cudnn_graph_sdpa_forward_prepare(
+      candidate, false, false, false);
+  if (status != CUDNN_STATUS_SUCCESS)
+    return status;
+  return prepare_graph_kernel(candidate->sdpa_forward_module,
+      "nvk_cudnn_sdpa_forward_fp8_v1",
+      sizeof(nvk_cudnn_sdpa_forward_fp8_params),
+      &candidate->sdpa_forward_fp8_function);
+}
+
 cudnnStatus_t nvk_cudnn_graph_paged_cache_prepare(cudnnHandle_t candidate) {
   cudnnStatus_t status = nvk_cudnn_graph_sdpa_forward_prepare(candidate, false, false, false);
   if (status != CUDNN_STATUS_SUCCESS)
@@ -4218,6 +4231,35 @@ cudnnStatus_t nvk_cudnn_graph_sdpa_forward_launch(
   void *args[] = {(void *)parameter_block};
   return map_driver_error(cuLaunchKernel(
       function, rows, columns, 1,
+      NVK_CUDNN_SDPA_THREADS, 1, 1, 0, (CUstream)handle->stream, args, NULL));
+}
+
+cudnnStatus_t nvk_cudnn_graph_sdpa_forward_fp8_launch(
+    cudnnHandle_t candidate,
+    const nvk_cudnn_sdpa_forward_fp8_params *params, uint32_t rows) {
+  if (!params || !rows || !params->base.value_depth || !params->amax_o)
+    return CUDNN_STATUS_BAD_PARAM;
+  cudnnHandle_t handle;
+  cudnnStatus_t status = validate_handle(candidate, &handle);
+  if (status != CUDNN_STATUS_SUCCESS)
+    return status;
+  if (!handle->sdpa_forward_fp8_function)
+    return CUDNN_STATUS_NOT_INITIALIZED;
+  if (params->amax_s) {
+    CUresult result = cuMemsetD32Async((CUdeviceptr)params->amax_s, 0, 1,
+                                       (CUstream)handle->stream);
+    if (result != CUDA_SUCCESS)
+      return map_driver_error(result);
+  }
+  CUresult result = cuMemsetD32Async((CUdeviceptr)params->amax_o, 0, 1,
+                                     (CUstream)handle->stream);
+  if (result != CUDA_SUCCESS)
+    return map_driver_error(result);
+  const unsigned columns =
+      1 + (params->base.value_depth - 1) / NVK_CUDNN_SDPA_THREADS;
+  void *args[] = {(void *)params};
+  return map_driver_error(cuLaunchKernel(
+      handle->sdpa_forward_fp8_function, rows, columns, 1,
       NVK_CUDNN_SDPA_THREADS, 1, 1, 0, (CUstream)handle->stream, args, NULL));
 }
 

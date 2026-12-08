@@ -1397,6 +1397,35 @@ serializes the identity kernel in a v2 cache, restores it and executes a
 second FP8 input through the restored kernel.
 [Backend regression](../tests/cudnn_fp8_decode.cpp) · [Frontend projection](../tests/cudnn_fp8_frontend.cpp)
 
+An IDENTITY node with an FP32 input and an E4M3 or E5M2 output
+uses round-to-nearest with ties to even. Overflow and infinity saturate
+to the largest finite magnitude of the destination format. The sign
+of zero is preserved. The RTX 3080 conversion matches the CUDA 12.9
+host function `__nv_cvt_float_to_fp8` in `__NV_SATFINITE` mode for
+327,680 input bit patterns per format, including positive and negative NaNs.
+
+The per-tensor scaled FP8 Backend forward operation takes the six FP32
+scalar tensors `DESCALE_Q`, `DESCALE_K`, `DESCALE_V`, `DESCALE_S`,
+`SCALE_S` and `SCALE_O`. Q, K, V and O share an FP8 format. The sm_86
+kernel accumulates the raw QK product in FP32 and applies the attention,
+Q and K scales before softmax. It rounds each probability multiplied by
+`SCALE_S` to FP8 before the product with V. It applies the S and V descales
+to that product, then `SCALE_O` before casting the result to FP8. An application
+can read `AMAX_S` for the peak unscaled softmax probability and must supply
+`AMAX_O` for the peak output magnitude before `SCALE_O`. Bind each scalar as
+a four-dimensional FP32 tensor of shape `[1,1,1,1]`. Supply finite scale and descale values. The kernel reads them from device memory on the handle stream.
+
+Use `cudnnBackendExecute` on the public forward descriptor for this software
+implementation on Ampere. NVIDIA Frontend v1.33 applies a compute capability
+9.0 minimum to its `Graph::sdpa_fp8` construction path.
+Use device sequence lengths for padding. FP8 graphs with ragged tensor offsets are rejected at graph finalization.
+
+The raw Backend client also exercises paged single-token decode with 32 query heads, 8 KV heads and head width 128. It replays the same CUDA Graph at KV lengths 63, 1,024 and 63 with independent K and V page maps. The composite test populates a CUDA Graph, rebinds its outputs and reads virtual maxima through two downstream pointwise nodes. [Composite graph regression](../tests/cudnn_sdpa_fp8_composite.cpp)
+
+The PyTorch client binds CUDA tensor storage and a non-default stream to the cuDNN Backend. It verifies all 4,096 output bytes and both maxima against a CPU reference for E4M3 single-token decode with 32 query heads, 8 KV heads, head width 128 and 63 KV tokens. Automatic framework dispatch remains unverified. [PyTorch client](../tests/pytorch-toolchain/pytorch_fp8_sdpa.py)
+
+[Backend regression](../tests/cudnn_sdpa_fp8.cpp) · [NVIDIA attention API](https://docs.nvidia.com/deeplearning/cudnn/latest/operations/Attention.html)
+
 The expanded graph uses runtime M/N/K dimensions in its two matrix products.
 Grouped-query heads may share K and V heads. M/N select the logical output
 region, with zero padding outside it. K selects the contraction prefix. Tensor

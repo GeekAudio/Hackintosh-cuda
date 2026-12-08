@@ -2026,13 +2026,24 @@ static CUresult graph_set_child_node(CUgraphNode handle, CUgraph child_handle)
     return replace_node_child_graph(&graph->nodes[index], candidate, graph->depth + 1);
 }
 
-static bool same_cudnn_kernel_shape(const GraphNode *left,
-                                   const GraphNode *right)
+static bool compatible_cudnn_update(const GraphNode *left,
+                                    const GraphNode *right)
 {
+    if (left->type != right->type)
+        return false;
+    if (right->type == CU_GRAPH_NODE_TYPE_MEMSET) {
+        const CudaGraphMemory *a = &left->command.memory;
+        const CudaGraphMemory *b = &right->command.memory;
+        return a->element_size == b->element_size && a->bytes == b->bytes &&
+               a->height == b->height && a->depth == b->depth &&
+               a->pitch == b->pitch && a->slice_pitch == b->slice_pitch &&
+               a->fill_allocation_kind == b->fill_allocation_kind;
+    }
+    if (right->type != CU_GRAPH_NODE_TYPE_KERNEL)
+        return false;
     const CudaGraphKernel *a = &left->command.kernel;
     const CudaGraphKernel *b = &right->command.kernel;
-    return left->type == CU_GRAPH_NODE_TYPE_KERNEL &&
-           right->type == CU_GRAPH_NODE_TYPE_KERNEL &&
+    return nvk_graph_kernel_live(b->function, b->identity) &&
            a->function == b->function && a->identity == b->identity &&
            a->parameter_count == b->parameter_count &&
            a->grid[0] == b->grid[0] && a->grid[1] == b->grid[1] &&
@@ -2040,6 +2051,21 @@ static bool same_cudnn_kernel_shape(const GraphNode *left,
            a->block[1] == b->block[1] && a->block[2] == b->block[2] &&
            a->shared == b->shared &&
            left->argument_bytes == right->argument_bytes;
+}
+
+static CUresult attach_graph_owner(GraphNode *node, void *owner,
+                                   CudaGraphOwnerRetainFn retain_owner,
+                                   CudaGraphOwnerReleaseFn release_owner)
+{
+    if (!owner)
+        return CUDA_SUCCESS;
+    CUresult result = retain_owner ? retain_owner(owner) : CUDA_ERROR_INVALID_VALUE;
+    if (result == CUDA_SUCCESS) {
+        node->retained_owner = owner;
+        node->retain_owner = retain_owner;
+        node->release_owner = release_owner;
+    }
+    return result;
 }
 
 static CUresult clone_kernel_node(const GraphNode *source, CUgraphNode handle,
@@ -2120,16 +2146,10 @@ static CUresult clone_kernel_node(const GraphNode *source, CUgraphNode handle,
     }
     set_node_extra_options(clone);
 
-    if (owner) {
-        CUresult result = retain_owner ? retain_owner(owner)
-                                       : CUDA_ERROR_INVALID_VALUE;
-        if (result != CUDA_SUCCESS) {
-            free_node(clone);
-            return result;
-        }
-        clone->retained_owner = owner;
-        clone->retain_owner = retain_owner;
-        clone->release_owner = release_owner;
+    CUresult result = attach_graph_owner(clone, owner, retain_owner, release_owner);
+    if (result != CUDA_SUCCESS) {
+        free_node(clone);
+        return result;
     }
     *out = clone;
     return CUDA_SUCCESS;
@@ -2402,7 +2422,8 @@ CUresult nvk_cuda_graph_replace(CUgraph target_handle, CUgraph source_handle,
     if (target->memory_nodes || source->memory_nodes || source->count == 0)
         return CUDA_ERROR_NOT_SUPPORTED;
     for (size_t i = 0; i < source->count; ++i)
-        if (source->nodes[i]->type != CU_GRAPH_NODE_TYPE_KERNEL)
+        if (source->nodes[i]->type != CU_GRAPH_NODE_TYPE_KERNEL &&
+            source->nodes[i]->type != CU_GRAPH_NODE_TYPE_MEMSET)
             return CUDA_ERROR_NOT_SUPPORTED;
 
     if (!update_existing) {
@@ -2411,12 +2432,10 @@ CUresult nvk_cuda_graph_replace(CUgraph target_handle, CUgraph source_handle,
         size_t retained = 0;
         if (owner) {
             for (; retained < source->count; ++retained) {
-                result = retain_owner(owner);
+                result = attach_graph_owner(source->nodes[retained], owner,
+                                            retain_owner, release_owner);
                 if (result != CUDA_SUCCESS)
                     break;
-                source->nodes[retained]->retained_owner = owner;
-                source->nodes[retained]->retain_owner = retain_owner;
-                source->nodes[retained]->release_owner = release_owner;
             }
             if (result != CUDA_SUCCESS) {
                 while (retained)
@@ -2455,9 +2474,7 @@ CUresult nvk_cuda_graph_replace(CUgraph target_handle, CUgraph source_handle,
             return CUDA_ERROR_GRAPH_EXEC_UPDATE_FAILURE;
     }
     for (size_t i = 0; i < target->count; ++i) {
-        if (!same_cudnn_kernel_shape(target->nodes[i], source->nodes[i]) ||
-            !nvk_graph_kernel_live(source->nodes[i]->command.kernel.function,
-                                   source->nodes[i]->command.kernel.identity))
+        if (!compatible_cudnn_update(target->nodes[i], source->nodes[i]))
             return CUDA_ERROR_GRAPH_EXEC_UPDATE_FAILURE;
     }
 
@@ -2465,9 +2482,23 @@ CUresult nvk_cuda_graph_replace(CUgraph target_handle, CUgraph source_handle,
     if (!replacements)
         return CUDA_ERROR_OUT_OF_MEMORY;
     for (size_t i = 0; i < source->count; ++i) {
-        result = clone_kernel_node(source->nodes[i], target->nodes[i]->handle,
-                                   owner, retain_owner, release_owner,
-                                   &replacements[i]);
+        const GraphNode *captured = source->nodes[i];
+        if (captured->type == CU_GRAPH_NODE_TYPE_MEMSET) {
+            GraphNode *fill = new_node(CU_GRAPH_NODE_TYPE_MEMSET);
+            result = fill ? attach_graph_owner(fill, owner, retain_owner, release_owner)
+                          : CUDA_ERROR_OUT_OF_MEMORY;
+            if (result == CUDA_SUCCESS) {
+                fill->handle = target->nodes[i]->handle;
+                fill->command.memory = captured->command.memory;
+                replacements[i] = fill;
+            } else if (fill) {
+                free_node(fill);
+            }
+        } else {
+            result = clone_kernel_node(captured, target->nodes[i]->handle,
+                                       owner, retain_owner, release_owner,
+                                       &replacements[i]);
+        }
         if (result != CUDA_SUCCESS) {
             for (size_t j = 0; j < i; ++j)
                 free_node(replacements[j]);

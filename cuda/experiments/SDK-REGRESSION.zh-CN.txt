@@ -334,6 +334,8 @@ tests/ggml-graph/README.md 中的运算符图指南包含一个调用 ggml_backe
 
 使用官方头文件参数运行 `make -C cuda test-cudnn-fp8-frontend`，可以验证公开 Frontend 图如何将 FP8 输入解码为 FP32，再与 FP32 权重相乘。
 
+运行 `bin/cudnn_sdpa_fp8` 验证带缩放的 FP8 注意力，运行 `bin/cudnn_sdpa_fp8_composite` 验证使用虚拟张量保存最大值时的图更新。`bin/cudnn_fp8_decode` 验证 FP8 双向转换、中点舍入、饱和边界和 CUDA Graph 重放。
+
 版本查询可识别 SDK 的引用文件 ABIs。 捆绑头文件会声明支持的入口。
 
 可选 Numba 0.59.1 @cuda.jit 编译

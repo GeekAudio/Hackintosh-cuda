@@ -115,7 +115,9 @@ static bool descriptor_has_attribute(cudnnBackendDescriptorType_t type,
     return (name >= CUDNN_ATTR_OPERATION_SDPA_FWD_QDESC &&
             name <= CUDNN_ATTR_OPERATION_SDPA_FWD_SCALEDESC) ||
            (name >= CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_KDESC &&
-            name <= CUDNN_ATTR_OPERATION_SDPA_FWD_DROPOUT_PROBABILITY);
+            name <= CUDNN_ATTR_OPERATION_SDPA_FWD_DROPOUT_PROBABILITY) ||
+           (name >= CUDNN_ATTR_OPERATION_SDPA_FWD_DESCALE_QDESC &&
+            name <= CUDNN_ATTR_OPERATION_SDPA_FWD_AMAX_ODESC);
   case CUDNN_BACKEND_OPERATION_SDPA_BWD_DESCRIPTOR:
     return (name >= CUDNN_ATTR_OPERATION_SDPA_BWD_QDESC &&
             name <= CUDNN_ATTR_OPERATION_SDPA_BWD_DSINK_DESC) ||
@@ -337,6 +339,14 @@ static bool get_attribute_schema(cudnnBackendAttributeName_t name,
   case CUDNN_ATTR_OPERATION_SDPA_FWD_SEQ_LEN_QDESC:
   case CUDNN_ATTR_OPERATION_SDPA_FWD_SEQ_LEN_KVDESC:
   case CUDNN_ATTR_OPERATION_SDPA_FWD_SUBGRAPH:
+  case CUDNN_ATTR_OPERATION_SDPA_FWD_DESCALE_QDESC:
+  case CUDNN_ATTR_OPERATION_SDPA_FWD_DESCALE_KDESC:
+  case CUDNN_ATTR_OPERATION_SDPA_FWD_DESCALE_VDESC:
+  case CUDNN_ATTR_OPERATION_SDPA_FWD_DESCALE_SDESC:
+  case CUDNN_ATTR_OPERATION_SDPA_FWD_SCALE_SDESC:
+  case CUDNN_ATTR_OPERATION_SDPA_FWD_SCALE_ODESC:
+  case CUDNN_ATTR_OPERATION_SDPA_FWD_AMAX_SDESC:
+  case CUDNN_ATTR_OPERATION_SDPA_FWD_AMAX_ODESC:
   case CUDNN_ATTR_OPERATION_DIAGONAL_BAND_MASK_XDESC:
   case CUDNN_ATTR_OPERATION_DIAGONAL_BAND_MASK_SEQ_LEN_KVDESC:
   case CUDNN_ATTR_OPERATION_DIAGONAL_BAND_MASK_SEQ_LEN_QDESC:
@@ -779,6 +789,69 @@ static bool tensor_descriptor_is_scalar(
     if (dimension_values[index] != 1)
       return false;
   return true;
+}
+
+static cudnnStatus_t get_sdpa_tensor_type(
+    struct cudnnBackendDescriptorStruct *operation,
+    cudnnBackendAttributeName_t name, cudnnDataType_t *type_out)
+{
+  nvk_cudnn_backend_attribute *attribute = find_attribute(operation, name);
+  if (!attribute || attribute->type != CUDNN_TYPE_BACKEND_DESCRIPTOR ||
+      attribute->count != 1 || !attribute->values)
+    return CUDNN_STATUS_BAD_PARAM;
+  cudnnBackendDescriptor_t handle =
+      *(cudnnBackendDescriptor_t const *)attribute->values;
+  struct cudnnBackendDescriptorStruct *tensor = NULL;
+  cudnnStatus_t status = nvk_cudnn_backend_lookup(
+      handle, CUDNN_BACKEND_TENSOR_DESCRIPTOR, false, &tensor);
+  if (status != CUDNN_STATUS_SUCCESS)
+    return CUDNN_STATUS_BAD_PARAM;
+  nvk_cudnn_backend_attribute *data_type =
+      find_attribute(tensor, CUDNN_ATTR_TENSOR_DATA_TYPE);
+  if (!data_type || data_type->type != CUDNN_TYPE_DATA_TYPE ||
+      data_type->count != 1 || !data_type->values)
+    return CUDNN_STATUS_BAD_PARAM;
+  *type_out = *(const cudnnDataType_t *)data_type->values;
+  return CUDNN_STATUS_SUCCESS;
+}
+
+static cudnnStatus_t validate_sdpa_fp8_scalar(
+    struct cudnnBackendDescriptorStruct *operation,
+    cudnnBackendAttributeName_t name, bool required)
+{
+  nvk_cudnn_backend_attribute *attribute = find_attribute(operation, name);
+  if (!attribute)
+    return required ? CUDNN_STATUS_BAD_PARAM : CUDNN_STATUS_SUCCESS;
+  if (attribute->type != CUDNN_TYPE_BACKEND_DESCRIPTOR ||
+      attribute->count != 1 || !attribute->values)
+    return CUDNN_STATUS_BAD_PARAM;
+
+  cudnnBackendDescriptor_t handle =
+      *(cudnnBackendDescriptor_t const *)attribute->values;
+  struct cudnnBackendDescriptorStruct *tensor = NULL;
+  cudnnStatus_t status = nvk_cudnn_backend_lookup(
+      handle, CUDNN_BACKEND_TENSOR_DESCRIPTOR, false, &tensor);
+  if (status != CUDNN_STATUS_SUCCESS || !tensor_descriptor_is_scalar(tensor))
+    return CUDNN_STATUS_BAD_PARAM;
+  const nvk_cudnn_backend_attribute *data_type =
+      find_attribute(tensor, CUDNN_ATTR_TENSOR_DATA_TYPE);
+  const nvk_cudnn_backend_attribute *is_virtual =
+      find_attribute(tensor, CUDNN_ATTR_TENSOR_IS_VIRTUAL);
+  const nvk_cudnn_backend_attribute *is_by_value =
+      find_attribute(tensor, CUDNN_ATTR_TENSOR_IS_BY_VALUE);
+  if (!data_type || data_type->type != CUDNN_TYPE_DATA_TYPE ||
+      data_type->count != 1 || !data_type->values ||
+      *(const cudnnDataType_t *)data_type->values != CUDNN_DATA_FLOAT)
+    return CUDNN_STATUS_BAD_PARAM;
+  if (is_virtual && (is_virtual->type != CUDNN_TYPE_BOOLEAN ||
+                     is_virtual->count != 1 || !is_virtual->values))
+    return CUDNN_STATUS_BAD_PARAM;
+  if (is_by_value && (is_by_value->type != CUDNN_TYPE_BOOLEAN ||
+                      is_by_value->count != 1 || !is_by_value->values))
+    return CUDNN_STATUS_BAD_PARAM;
+  if (is_by_value && *(const bool *)is_by_value->values)
+    return CUDNN_STATUS_NOT_SUPPORTED;
+  return CUDNN_STATUS_SUCCESS;
 }
 
 cudnnStatus_t nvk_cudnn_backend_get_attribute_data(
@@ -1434,6 +1507,55 @@ static cudnnStatus_t validate_required_attributes(
     REQUIRE_ATTR(CUDNN_ATTR_OPERATION_SDPA_FWD_KDESC);
     REQUIRE_ATTR(CUDNN_ATTR_OPERATION_SDPA_FWD_VDESC);
     REQUIRE_ATTR(CUDNN_ATTR_OPERATION_SDPA_FWD_ODESC);
+    const cudnnBackendAttributeName_t fp8_attributes[] = {
+        CUDNN_ATTR_OPERATION_SDPA_FWD_DESCALE_QDESC,
+        CUDNN_ATTR_OPERATION_SDPA_FWD_DESCALE_KDESC,
+        CUDNN_ATTR_OPERATION_SDPA_FWD_DESCALE_VDESC,
+        CUDNN_ATTR_OPERATION_SDPA_FWD_DESCALE_SDESC,
+        CUDNN_ATTR_OPERATION_SDPA_FWD_SCALE_SDESC,
+        CUDNN_ATTR_OPERATION_SDPA_FWD_SCALE_ODESC,
+        CUDNN_ATTR_OPERATION_SDPA_FWD_AMAX_SDESC,
+        CUDNN_ATTR_OPERATION_SDPA_FWD_AMAX_ODESC};
+    bool has_fp8_attribute = false;
+    for (size_t i = 0; i < sizeof(fp8_attributes) / sizeof(fp8_attributes[0]); ++i)
+      has_fp8_attribute |= find_attribute(entry, fp8_attributes[i]) != NULL;
+
+    cudnnDataType_t data_types[4] = {0};
+    const cudnnBackendAttributeName_t data_type_attributes[] = {
+        CUDNN_ATTR_OPERATION_SDPA_FWD_QDESC,
+        CUDNN_ATTR_OPERATION_SDPA_FWD_KDESC,
+        CUDNN_ATTR_OPERATION_SDPA_FWD_VDESC,
+        CUDNN_ATTR_OPERATION_SDPA_FWD_ODESC};
+    for (size_t i = 0; i < 4; ++i) {
+      cudnnStatus_t type_status =
+          get_sdpa_tensor_type(entry, data_type_attributes[i], &data_types[i]);
+      if (type_status != CUDNN_STATUS_SUCCESS)
+        return type_status;
+    }
+    const bool q_fp8 = data_types[0] == CUDNN_DATA_FP8_E4M3 ||
+                       data_types[0] == CUDNN_DATA_FP8_E5M2;
+    if (q_fp8 || has_fp8_attribute) {
+      if (!q_fp8 || data_types[1] != data_types[0] ||
+          data_types[2] != data_types[0] || data_types[3] != data_types[0])
+        return CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE;
+      if (!has_fp8_attribute)
+        return CUDNN_STATUS_BAD_PARAM;
+      const size_t required_count = 6;
+      for (size_t i = 0; i < required_count; ++i) {
+        cudnnStatus_t scalar_status =
+            validate_sdpa_fp8_scalar(entry, fp8_attributes[i], true);
+        if (scalar_status != CUDNN_STATUS_SUCCESS)
+          return scalar_status;
+      }
+      cudnnStatus_t scalar_status = validate_sdpa_fp8_scalar(
+          entry, CUDNN_ATTR_OPERATION_SDPA_FWD_AMAX_SDESC, false);
+      if (scalar_status != CUDNN_STATUS_SUCCESS)
+        return scalar_status;
+      scalar_status = validate_sdpa_fp8_scalar(
+          entry, CUDNN_ATTR_OPERATION_SDPA_FWD_AMAX_ODESC, true);
+      if (scalar_status != CUDNN_STATUS_SUCCESS)
+        return scalar_status;
+    }
     const bool seq_q = find_attribute(entry, CUDNN_ATTR_OPERATION_SDPA_FWD_SEQ_LEN_QDESC) != NULL;
     const bool seq_kv = find_attribute(entry, CUDNN_ATTR_OPERATION_SDPA_FWD_SEQ_LEN_KVDESC) != NULL;
     const bool paged = find_attribute(entry, CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_KDESC) ||
