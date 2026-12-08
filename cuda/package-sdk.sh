@@ -2151,14 +2151,17 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     fail 'cuBLASLt matrix transform PTX/cubin ABI verification failed'
 lt_fp8_fixture="$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8"
 verify_nvptx_fixture "$lt_fp8_fixture.ptx" nvk_cublaslt_gemm_fp8
-verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8.cu" 4c505ec90022e7c9b150f71cb3a3ed07b2f4d0377a75bbc5d14696f202ef68ff
-verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8_abi.h" bce937086e61eb2a90040eb6480477852c3528e3cc85cdd56452d459f09c0d8e
-verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8.ptx" 7afbf2fadbad3669fc589077be81286ba901ab2eed06b8ee23fb703ec6b9f0d7
-verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8.sm_86.cubin" 692d63669306718dd99911cdad232d29c47234036abbd178cdeafb23c2bf1a62
-verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/rebuild-fp8.sh" e56e9c976b2fd332643506c02b304ce5f1a96ea53918c4fb3fa47ed387e1e9e9
+verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8.cu" 2cb955f6706349466eecf193f2750112ca11c2d2ec6879b91a5360f1d6ceec50
+verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8_abi.h" 89521caa7244d032e2f374cb9662e5144b2db85f046a5f569a6e793181b5f722
+verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8.ptx" 08f2be72cc11b1d898ab2d1f0920ac4fe01613dfcb2970c1709d431d0a332d07
+verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8.sm_86.cubin" 763576c5510cf8a0f840eb9411cb4670648ba349ec23d6c8c7be12c1a141c441
+verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/rebuild-fp8.sh" 7d06bf09ab584dd8d5f94952f643b85ba18bd0f81b04f0dba277ed9daa872f9f
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_type_codes.h" 6b25d756ba2b42995bc6755e952ebb293e31be5392eff2485ef98accceba1f22
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublaslt_gemm_fp8 --parameter-size 200 \
+    --ptx "$lt_fp8_fixture.ptx" --cubin "$lt_fp8_fixture.sm_86.cubin"
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cublaslt_gemm_fp8_bias --parameter-size 224 \
     --ptx "$lt_fp8_fixture.ptx" --cubin "$lt_fp8_fixture.sm_86.cubin" ||
     fail 'cuBLASLt scaled FP8 GEMM PTX/cubin ABI verification failed'
 lt_packed_i8_fixture="$REPO_ROOT/cuda/kernels/cublaslt/gemm_i8_layout"

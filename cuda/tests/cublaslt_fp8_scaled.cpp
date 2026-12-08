@@ -25,6 +25,8 @@ constexpr uint8_t output_guard = 0xcd;
 enum class Fp8Format { e4m3, e5m2 };
 enum class OutputType { f32, f16, bf16 };
 
+float load_output(const uint8_t *source, OutputType type);
+
 const char *format_name(Fp8Format format) {
     return format == Fp8Format::e4m3 ? "E4M3" : "E5M2";
 }
@@ -36,6 +38,15 @@ const char *output_name(OutputType type) {
     case OutputType::bf16: return "BF16";
     }
     return "unknown";
+}
+
+const char *data_type_name(cudaDataType_t type) {
+    switch (type) {
+    case CUDA_R_32F: return "FP32";
+    case CUDA_R_16F: return "FP16";
+    case CUDA_R_16BF: return "BF16";
+    default: return "unsupported";
+    }
 }
 
 void check_cuda(cudaError_t status, const char *where) {
@@ -104,8 +115,45 @@ public:
     cublasLtMatmulPreference_t preference{};
 };
 
+struct BiasOptions {
+    bool enabled{};
+    bool explicit_type{};
+    cudaDataType_t type{CUDA_R_32F};
+    int64_t batch_stride{};
+    cublasLtOrder_t order_a{CUBLASLT_ORDER_COL};
+    cublasLtOrder_t order_b{CUBLASLT_ORDER_COL};
+    cublasLtOrder_t order_cd{CUBLASLT_ORDER_COL};
+};
+
 size_t output_width(OutputType type) {
     return type == OutputType::f32 ? sizeof(float) : sizeof(uint16_t);
+}
+
+size_t data_type_width(cudaDataType_t type) {
+    switch (type) {
+    case CUDA_R_32F: return sizeof(float);
+    case CUDA_R_16F:
+    case CUDA_R_16BF: return sizeof(uint16_t);
+    default: throw std::runtime_error("unsupported test bias data type");
+    }
+}
+
+float decode_bias_value(const uint8_t *source, cudaDataType_t type) {
+    switch (type) {
+    case CUDA_R_32F: return load_output(source, OutputType::f32);
+    case CUDA_R_16F: return load_output(source, OutputType::f16);
+    case CUDA_R_16BF: return load_output(source, OutputType::bf16);
+    default: throw std::runtime_error("unsupported test bias data type");
+    }
+}
+
+cudaDataType_t default_bias_type(OutputType output_type) {
+    switch (output_type) {
+    case OutputType::f32: return CUDA_R_16BF;
+    case OutputType::f16: return CUDA_R_16F;
+    case OutputType::bf16: return CUDA_R_16BF;
+    }
+    return CUDA_R_16BF;
 }
 
 cudaDataType_t output_cuda_type(OutputType type) {
@@ -205,13 +253,30 @@ size_t batch_stride(int ld, int columns) {
     return static_cast<size_t>(ld) * columns + 8;
 }
 
+size_t matrix_batch_stride(int ld, uint64_t rows, uint64_t columns,
+                           cublasLtOrder_t order) {
+    return batch_stride(ld, static_cast<int>(order == CUBLASLT_ORDER_COL
+                                                 ? columns : rows));
+}
+
+size_t matrix_offset(uint64_t row, uint64_t column, int ld,
+                     cublasLtOrder_t order) {
+    return order == CUBLASLT_ORDER_COL
+        ? static_cast<size_t>(row + column * static_cast<uint64_t>(ld))
+        : static_cast<size_t>(row * static_cast<uint64_t>(ld) + column);
+}
+
 cublasLtMatrixLayout_t make_layout(cudaDataType_t type, uint64_t rows,
                                    uint64_t columns, int64_t leading_dimension,
-                                   int batch_count, int64_t batch_stride_elements) {
+                                   int batch_count, int64_t batch_stride_elements,
+                                   cublasLtOrder_t order = CUBLASLT_ORDER_COL) {
     cublasLtMatrixLayout_t layout{};
     check_blas(cublasLtMatrixLayoutCreate(&layout, type, rows, columns,
                                            leading_dimension),
                "create matrix layout");
+    check_blas(cublasLtMatrixLayoutSetAttribute(
+                   layout, CUBLASLT_MATRIX_LAYOUT_ORDER, &order, sizeof(order)),
+               "set layout order");
     check_blas(cublasLtMatrixLayoutSetAttribute(
                    layout, CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batch_count,
                    sizeof(batch_count)),
@@ -233,6 +298,13 @@ struct Case {
     bool classic_handle_case;
     bool default_scales;
     bool null_c_beta_zero;
+    bool bias_epilogue;
+    bool explicit_bias_type;
+    cudaDataType_t bias_data_type;
+    int64_t bias_batch_stride;
+    cublasLtOrder_t order_a;
+    cublasLtOrder_t order_b;
+    cublasLtOrder_t order_cd;
     int lda;
     int ldb;
     int ldc;
@@ -244,36 +316,55 @@ struct Case {
     std::vector<uint8_t> host_a;
     std::vector<uint8_t> host_b;
     std::vector<uint8_t> host_c;
+    std::vector<uint8_t> host_bias;
     DeviceBuffer device_a;
     DeviceBuffer device_b;
     DeviceBuffer device_c;
     DeviceBuffer device_d;
     DeviceBuffer scale_a;
     DeviceBuffer scale_b;
+    DeviceBuffer device_bias;
     cudaStream_t stream{};
     LtDescriptors descriptors;
 
     Case(Fp8Format format_a, Fp8Format format_b, OutputType type,
          bool trans_a, bool trans_b, bool cancellation = false,
          bool use_classic_handle = false, bool use_default_scales = false,
-         bool use_null_c_beta_zero = false)
+         bool use_null_c_beta_zero = false, BiasOptions bias = {})
         : a_format(format_a), b_format(format_b), output_type(type),
           transpose_a(trans_a), transpose_b(trans_b), cancellation_case(cancellation),
           classic_handle_case(use_classic_handle), default_scales(use_default_scales),
-          null_c_beta_zero(use_null_c_beta_zero),
-          lda((trans_a ? k : m) + 2),
-          ldb((trans_b ? n : k) + 2),
-          ldc(m + 2), ldd(m + 2),
-          stride_a(batch_stride(lda, trans_a ? m : k)),
-          stride_b(batch_stride(ldb, trans_b ? k : n)),
-          stride_c(batch_stride(ldc, n)), stride_d(batch_stride(ldd, n)),
+          null_c_beta_zero(use_null_c_beta_zero), bias_epilogue(bias.enabled),
+          explicit_bias_type(bias.explicit_type),
+          bias_data_type(bias.explicit_type ? bias.type : default_bias_type(type)),
+          bias_batch_stride(bias.enabled ? bias.batch_stride : 0),
+          order_a(bias.order_a), order_b(bias.order_b), order_cd(bias.order_cd),
+          lda((order_a == CUBLASLT_ORDER_COL ? (trans_a ? k : m) :
+                                                (trans_a ? m : k)) + 2),
+          ldb((order_b == CUBLASLT_ORDER_COL ? (trans_b ? n : k) :
+                                                (trans_b ? k : n)) + 2),
+          ldc((order_cd == CUBLASLT_ORDER_COL ? m : n) + 2),
+          ldd((order_cd == CUBLASLT_ORDER_COL ? m : n) + 2),
+          stride_a(matrix_batch_stride(lda, trans_a ? k : m,
+                                       trans_a ? m : k, order_a)),
+          stride_b(matrix_batch_stride(ldb, trans_b ? n : k,
+                                       trans_b ? k : n, order_b)),
+          stride_c(matrix_batch_stride(ldc, m, n, order_cd)),
+          stride_d(matrix_batch_stride(ldd, m, n, order_cd)),
           host_a(guard_bytes + batches * stride_a + guard_bytes, input_guard),
           host_b(guard_bytes + batches * stride_b + guard_bytes, input_guard),
           host_c(guard_bytes + batches * stride_c * output_width(type) + guard_bytes,
                  input_guard),
+          host_bias(bias_epilogue
+                        ? guard_bytes +
+                              ((batches - 1) * static_cast<size_t>(bias_batch_stride) + m) *
+                                  data_type_width(bias_data_type) + guard_bytes
+                        : 1,
+                    input_guard),
           device_a(host_a.size()), device_b(host_b.size()), device_c(host_c.size()),
           device_d(guard_bytes + batches * stride_d * output_width(type) + guard_bytes),
-          scale_a(sizeof(float)), scale_b(sizeof(float)) {
+          scale_a(sizeof(float)), scale_b(sizeof(float)),
+          device_bias(host_bias.size()) {
         initialize_inputs();
         initialize_descriptors();
     }
@@ -289,22 +380,34 @@ struct Case {
 
     size_t a_offset(int batch, int row, int inner) const {
         const size_t base = guard_bytes + static_cast<size_t>(batch) * stride_a;
-        return base + (transpose_a ? inner + row * lda : row + inner * lda);
+        return base + (transpose_a
+            ? matrix_offset(inner, row, lda, order_a)
+            : matrix_offset(row, inner, lda, order_a));
     }
 
     size_t b_offset(int batch, int inner, int column) const {
         const size_t base = guard_bytes + static_cast<size_t>(batch) * stride_b;
-        return base + (transpose_b ? column + inner * ldb : inner + column * ldb);
+        return base + (transpose_b
+            ? matrix_offset(column, inner, ldb, order_b)
+            : matrix_offset(inner, column, ldb, order_b));
     }
 
     size_t c_offset(int batch, int row, int column) const {
         return guard_bytes + (static_cast<size_t>(batch) * stride_c +
-                              row + column * ldc) * output_width(output_type);
+                              matrix_offset(row, column, ldc, order_cd)) *
+                   output_width(output_type);
     }
 
     size_t d_offset(int batch, int row, int column) const {
         return guard_bytes + (static_cast<size_t>(batch) * stride_d +
-                              row + column * ldd) * output_width(output_type);
+                              matrix_offset(row, column, ldd, order_cd)) *
+                   output_width(output_type);
+    }
+
+    size_t bias_offset(int batch, int row) const {
+        return guard_bytes +
+            (static_cast<size_t>(batch) * static_cast<size_t>(bias_batch_stride) +
+             static_cast<size_t>(row)) * data_type_width(bias_data_type);
     }
 
     void initialize_inputs() {
@@ -338,6 +441,8 @@ struct Case {
             }
         }
 
+        if (bias_epilogue)
+            set_bias_values(0);
         device_a.upload(host_a.data());
         device_b.upload(host_b.data());
         device_c.upload(host_c.data());
@@ -403,13 +508,38 @@ struct Case {
         const uint64_t b_rows = transpose_b ? n : k;
         const uint64_t b_columns = transpose_b ? k : n;
         descriptors.a_layout = make_layout(fp8_cuda_type(a_format), a_rows, a_columns,
-                                            lda, batches, stride_a);
+                                            lda, batches, stride_a, order_a);
         descriptors.b_layout = make_layout(fp8_cuda_type(b_format), b_rows, b_columns,
-                                            ldb, batches, stride_b);
+                                            ldb, batches, stride_b, order_b);
         descriptors.c_layout = make_layout(output_cuda_type(output_type), m, n,
-                                            ldc, batches, stride_c);
+                                            ldc, batches, stride_c, order_cd);
         descriptors.d_layout = make_layout(output_cuda_type(output_type), m, n,
-                                            ldd, batches, stride_d);
+                                            ldd, batches, stride_d, order_cd);
+
+        if (bias_epilogue) {
+            const uint32_t epilogue = CUBLASLT_EPILOGUE_BIAS;
+            const void *bias_pointer =
+                static_cast<uint8_t *>(device_bias.data()) + guard_bytes;
+            check_blas(cublasLtMatmulDescSetAttribute(
+                           descriptors.operation, CUBLASLT_MATMUL_DESC_EPILOGUE,
+                           &epilogue, sizeof(epilogue)),
+                       "set BIAS epilogue");
+            check_blas(cublasLtMatmulDescSetAttribute(
+                           descriptors.operation, CUBLASLT_MATMUL_DESC_BIAS_POINTER,
+                           &bias_pointer, sizeof(bias_pointer)),
+                       "set device bias pointer");
+            check_blas(cublasLtMatmulDescSetAttribute(
+                           descriptors.operation, CUBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE,
+                           &bias_batch_stride, sizeof(bias_batch_stride)),
+                       "set bias batch stride");
+            if (explicit_bias_type) {
+                const int32_t raw_bias_type = static_cast<int32_t>(bias_data_type);
+                check_blas(cublasLtMatmulDescSetAttribute(
+                               descriptors.operation, CUBLASLT_MATMUL_DESC_BIAS_DATA_TYPE,
+                               &raw_bias_type, sizeof(raw_bias_type)),
+                           "set explicit supported bias type");
+            }
+        }
         check_blas(cublasLtMatmulPreferenceCreate(&descriptors.preference),
                    "create algorithm preference");
         const size_t max_workspace = 0;
@@ -475,7 +605,76 @@ struct Case {
             !(pointer_mode_mask & CUBLASLT_POINTER_MODE_MASK_HOST)) {
             throw std::runtime_error("selected FP8 algorithm lacks host pointer mode");
         }
+
+        const uint64_t input_a_flag = a_format == Fp8Format::e4m3
+            ? CUBLASLT_NUMERICAL_IMPL_FLAGS_INPUT_8F_E4M3
+            : CUBLASLT_NUMERICAL_IMPL_FLAGS_INPUT_8F_E5M2;
+        const uint64_t input_b_flag = b_format == Fp8Format::e4m3
+            ? CUBLASLT_NUMERICAL_IMPL_FLAGS_INPUT_8F_E4M3
+            : CUBLASLT_NUMERICAL_IMPL_FLAGS_INPUT_8F_E5M2;
+        const uint64_t expected_numerical_flags =
+            CUBLASLT_NUMERICAL_IMPL_FLAGS_FMA |
+            CUBLASLT_NUMERICAL_IMPL_FLAGS_ACCUMULATOR_32F |
+            input_a_flag | input_b_flag;
+        uint64_t numerical_flags = 0;
+        check_blas(cublasLtMatmulAlgoCapGetAttribute(
+                       &result.algo, CUBLASLT_ALGO_CAP_NUMERICAL_IMPL_FLAGS,
+                       &numerical_flags, sizeof(numerical_flags), &size_written),
+                   "query FP8 numerical-implementation flags");
+        if (size_written != sizeof(numerical_flags) ||
+            numerical_flags != expected_numerical_flags) {
+            throw std::runtime_error(
+                std::string("FP8 numerical-implementation flags mismatch for ") +
+                format_name(a_format) + " x " + format_name(b_format));
+        }
+
+        uint32_t epilogue_mask = 0;
+        check_blas(cublasLtMatmulAlgoCapGetAttribute(
+                       &result.algo, CUBLASLT_ALGO_CAP_EPILOGUE_MASK,
+                       &epilogue_mask, sizeof(epilogue_mask), &size_written),
+                   "query FP8 epilogue mask");
+        const bool fp8_bias_supported =
+            a_format != Fp8Format::e5m2 || b_format != Fp8Format::e5m2;
+        const uint32_t expected_epilogue_mask =
+            CUBLASLT_EPILOGUE_DEFAULT |
+            (fp8_bias_supported ? CUBLASLT_EPILOGUE_BIAS : 0u);
+        if (size_written != sizeof(epilogue_mask) ||
+            epilogue_mask != expected_epilogue_mask) {
+            throw std::runtime_error(
+                std::string("FP8 epilogue mask mismatch for ") +
+                format_name(a_format) + " x " + format_name(b_format));
+        }
         return result.algo;
+    }
+
+    void expect_bias_heuristic_unsupported(const char *label) const {
+        if (!bias_epilogue)
+            throw std::runtime_error("BIAS heuristic rejection probe is misconfigured");
+        cublasLtMatmulHeuristicResult_t result{};
+        int returned = 0;
+        const cublasStatus_t status = cublasLtMatmulAlgoGetHeuristic(
+            descriptors.handle, descriptors.operation,
+            descriptors.a_layout, descriptors.b_layout,
+            descriptors.c_layout, descriptors.d_layout,
+            descriptors.preference, 1, &result, &returned);
+        if (status != CUBLAS_STATUS_NOT_SUPPORTED || returned != 0) {
+            throw std::runtime_error(std::string(label) +
+                                     " did not return NOT_SUPPORTED from heuristic");
+        }
+        std::vector<uint8_t> output(device_d.size());
+        device_d.download(output.data());
+        if (!std::all_of(output.begin(), output.end(),
+                         [](uint8_t byte) { return byte == output_guard; })) {
+            throw std::runtime_error(std::string(label) +
+                                     " rejection modified guarded output");
+        }
+        std::printf("PASS FP8 BIAS heuristic rejects %s\n", label);
+    }
+
+    void expect_row_bias_unsupported() const {
+        if (order_cd != CUBLASLT_ORDER_ROW)
+            throw std::runtime_error("row-order BIAS rejection probe is misconfigured");
+        expect_bias_heuristic_unsupported("row-major D");
     }
 
     void reset_output() const {
@@ -488,6 +687,34 @@ struct Case {
                    "upload A scale");
         check_cuda(cudaMemcpy(scale_b.data(), &b, sizeof(b), cudaMemcpyHostToDevice),
                    "upload B scale");
+    }
+
+    void set_bias_values(size_t phase) {
+        if (!bias_epilogue)
+            return;
+        std::fill(host_bias.begin(), host_bias.end(), input_guard);
+        for (int batch = 0; batch < batches; ++batch) {
+            if (bias_batch_stride == 0 && batch != 0)
+                continue;
+            for (int row = 0; row < m; ++row) {
+                const float value =
+                    static_cast<float>((row % 7) - 3) * 0.0625f +
+                    static_cast<float>(batch) * 0.125f +
+                    static_cast<float>(phase) * 0.03125f;
+                const OutputType type = bias_data_type == CUDA_R_32F
+                    ? OutputType::f32 : bias_data_type == CUDA_R_16F
+                    ? OutputType::f16 : OutputType::bf16;
+                store_output(host_bias.data() + bias_offset(batch, row), value, type);
+            }
+        }
+        device_bias.upload(host_bias.data());
+    }
+
+    bool runs_bias_negative_probes() const {
+        return bias_epilogue && explicit_bias_type &&
+               a_format == Fp8Format::e5m2 && b_format == Fp8Format::e4m3 &&
+               output_type == OutputType::f16 &&
+               bias_data_type == CUDA_R_16F && bias_batch_stride > 0;
     }
 
     cublasStatus_t matmul(const cublasLtMatmulAlgo_t &algorithm) const {
@@ -506,6 +733,89 @@ struct Case {
                               &algorithm, nullptr, 0, stream);
     }
 
+    size_t bias_range_bytes() const {
+        return ((batches - 1) * static_cast<size_t>(bias_batch_stride) + m) *
+               data_type_width(bias_data_type);
+    }
+
+    void *valid_bias_pointer() const {
+        return static_cast<uint8_t *>(device_bias.data()) + guard_bytes;
+    }
+
+    void expect_rejected_matmul(const cublasLtMatmulAlgo_t &algorithm,
+                                cublasStatus_t expected_status,
+                                const char *label) {
+        reset_output();
+        const cublasStatus_t status = matmul(algorithm);
+        if (status == CUBLAS_STATUS_SUCCESS)
+            check_cuda(cudaStreamSynchronize(stream), "synchronize rejected BIAS probe");
+        if (status != expected_status) {
+            throw std::runtime_error(std::string(label) +
+                                     " returned status " +
+                                     std::to_string(static_cast<int>(status)) +
+                                     ", expected " +
+                                     std::to_string(static_cast<int>(expected_status)));
+        }
+        std::vector<uint8_t> actual(device_d.size());
+        device_d.download(actual.data());
+        if (!std::all_of(actual.begin(), actual.end(),
+                         [](uint8_t byte) { return byte == output_guard; })) {
+            throw std::runtime_error(std::string(label) +
+                                     " modified guarded output before rejection");
+        }
+    }
+
+    void reject_bad_bias_bindings(const cublasLtMatmulAlgo_t &algorithm) {
+        if (!bias_epilogue || !explicit_bias_type)
+            throw std::runtime_error("invalid BIAS probes require an explicit valid bias type");
+
+        for (const int32_t unsupported_type :
+             {static_cast<int32_t>(CUDA_R_32F),
+              static_cast<int32_t>(CUDA_R_16BF),
+              static_cast<int32_t>(CUDA_R_8F_E4M3),
+              static_cast<int32_t>(CUDA_R_8F_E5M2)}) {
+            check_blas(cublasLtMatmulDescSetAttribute(
+                           descriptors.operation, CUBLASLT_MATMUL_DESC_BIAS_DATA_TYPE,
+                           &unsupported_type, sizeof(unsupported_type)),
+                       "set unsupported FP8 BIAS type probe");
+            expect_rejected_matmul(algorithm, CUBLAS_STATUS_NOT_SUPPORTED,
+                                   "reject BIAS type outside supported D-type mapping");
+        }
+        const int32_t valid_type = static_cast<int32_t>(bias_data_type);
+        check_blas(cublasLtMatmulDescSetAttribute(
+                       descriptors.operation, CUBLASLT_MATMUL_DESC_BIAS_DATA_TYPE,
+                       &valid_type, sizeof(valid_type)),
+                   "restore supported FP8 BIAS type");
+
+        DeviceBuffer short_bias(guard_bytes + bias_range_bytes() - 1);
+        void *short_pointer =
+            static_cast<uint8_t *>(short_bias.data()) + guard_bytes;
+        check_blas(cublasLtMatmulDescSetAttribute(
+                       descriptors.operation, CUBLASLT_MATMUL_DESC_BIAS_POINTER,
+                       &short_pointer, sizeof(short_pointer)),
+                   "set short FP8 BIAS range");
+        expect_rejected_matmul(algorithm, CUBLAS_STATUS_INVALID_VALUE,
+                               "reject short FP8 BIAS range");
+        const void *valid_pointer = valid_bias_pointer();
+        check_blas(cublasLtMatmulDescSetAttribute(
+                       descriptors.operation, CUBLASLT_MATMUL_DESC_BIAS_POINTER,
+                       &valid_pointer, sizeof(valid_pointer)),
+                   "restore valid FP8 BIAS range");
+
+        const void *alias_pointer =
+            static_cast<uint8_t *>(device_d.data()) + guard_bytes;
+        check_blas(cublasLtMatmulDescSetAttribute(
+                       descriptors.operation, CUBLASLT_MATMUL_DESC_BIAS_POINTER,
+                       &alias_pointer, sizeof(alias_pointer)),
+                   "set aliased FP8 BIAS pointer");
+        expect_rejected_matmul(algorithm, CUBLAS_STATUS_INVALID_VALUE,
+                               "reject FP8 BIAS/output alias");
+        check_blas(cublasLtMatmulDescSetAttribute(
+                       descriptors.operation, CUBLASLT_MATMUL_DESC_BIAS_POINTER,
+                       &valid_pointer, sizeof(valid_pointer)),
+                   "restore valid FP8 BIAS pointer");
+    }
+
     float host_c_value(int batch, int row, int column) const {
         return load_output(host_c.data() + c_offset(batch, row, column), output_type);
     }
@@ -522,7 +832,13 @@ struct Case {
         device_c.download(actual_c.data());
         if (actual_a != host_a || actual_b != host_b || actual_c != host_c)
             throw std::runtime_error(std::string(label) +
-                                     " modified an input or the separate C matrix");
+                                     " modified an input, bias, or separate C matrix");
+        if (bias_epilogue) {
+            std::vector<uint8_t> actual_bias(device_bias.size());
+            device_bias.download(actual_bias.data());
+            if (actual_bias != host_bias)
+                throw std::runtime_error(std::string(label) + " modified the bias vector");
+        }
         std::vector<bool> logical(actual.size(), false);
         constexpr float alpha = 0.75f;
         const float beta = null_c_beta_zero ? 0.0f : -0.25f;
@@ -539,9 +855,14 @@ struct Case {
                     }
                     const float scaled_dot =
                         (scale_a_value * scale_b_value) * accumulator;
-                    const float expected = alpha * scaled_dot +
-                        (null_c_beta_zero ? 0.0f :
-                         beta * host_c_value(batch, row, column));
+                    float expected = alpha * scaled_dot;
+                    if (!null_c_beta_zero && beta != 0.0f)
+                        expected += beta * host_c_value(batch, row, column);
+                    if (bias_epilogue) {
+                        expected += decode_bias_value(
+                            host_bias.data() + bias_offset(batch, row),
+                            bias_data_type);
+                    }
                     const size_t offset = d_offset(batch, row, column);
                     const size_t width = output_width(output_type);
                     for (size_t byte = 0; byte < width; ++byte)
@@ -626,6 +947,8 @@ struct Case {
         for (size_t phase = 0; phase < scales.size(); ++phase) {
             if (!default_scales)
                 set_scales(scales[phase][0], scales[phase][1]);
+            if (bias_epilogue)
+                set_bias_values(phase);
             reset_output();
             if (phase == 0) {
                 check_blas(matmul(algorithm), "direct scaled FP8 GEMM");
@@ -653,15 +976,30 @@ struct Case {
                                        CUBLASLT_MATMUL_DESC_B_SCALE_POINTER,
                                        device_b_scale_pointer_, "B");
         }
-        std::printf("PASS cuBLASLt %s x %s scaled FP8 GEMM T%c %c %s, batch=%d, %s, %s, %s, direct execution and two CUDA Graph replays, heuristic plus mixed-type algo validation, capability queries%s%s\n",
+        if (runs_bias_negative_probes()) {
+            reject_bad_bias_bindings(algorithm);
+        }
+        std::printf("PASS cuBLASLt %s x %s scaled FP8 GEMM T%c %c %s, batch=%d, %s, %s, %s, %s, %s, direct execution and two CUDA Graph replays, heuristic plus mixed-type algo validation, capability queries%s%s\n",
                     format_name(a_format), format_name(b_format),
                     transpose_a ? 'T' : 'N', transpose_b ? 'T' : 'N',
                     output_name(output_type), batches,
                     default_scales ? "default unity A/B scales" : "non-unit A/B scales",
                     null_c_beta_zero ? "beta=0 with null C" : "nonzero beta with separate C/D",
                     classic_handle_case ? "cublasCreate_v2 classic-handle cast" : "cuBLASLt handle",
+                    bias_epilogue ? "BIAS epilogue" : "default epilogue",
+                    bias_epilogue
+                        ? (explicit_bias_type ? "explicit bias type" : "default bias type")
+                        : "no bias",
                     cancellation_case ? ", cancelling 2^121 and 2^-121 scales after the raw dot" : "",
                     default_scales ? " (device scale pointers omitted)" : "");
+        if (bias_epilogue) {
+            std::printf("  bias=%s, batch_stride=%lld elements, A/B/CD order=%d/%d/%d, invalid type/range/alias probes=%s\n",
+                        data_type_name(bias_data_type),
+                        static_cast<long long>(bias_batch_stride),
+                        static_cast<int>(order_a), static_cast<int>(order_b),
+                        static_cast<int>(order_cd),
+                        runs_bias_negative_probes() ? "passed" : "not run");
+        }
     }
 
     cudaGraph_t graph_{};
@@ -698,6 +1036,55 @@ int main() {
                                    OutputType::f32, true, false, false, false,
                                    true, true);
         default_scales_null_c.run();
+
+        auto run_bias_case = [](Fp8Format a_format, Fp8Format b_format,
+                                OutputType output_type, BiasOptions bias) {
+            Case test(a_format, b_format, output_type,
+                      true, false, false, false, false, false, bias);
+            test.run();
+        };
+        auto run_bias_table_pair = [&](Fp8Format a_format, Fp8Format b_format) {
+            for (const OutputType output_type :
+                 {OutputType::bf16, OutputType::f16, OutputType::f32}) {
+                BiasOptions defaults{};
+                defaults.enabled = true;
+                run_bias_case(a_format, b_format, output_type, defaults);
+
+                const cudaDataType_t bias_type = output_type == OutputType::f32
+                    ? CUDA_R_16BF : output_type == OutputType::f16
+                    ? CUDA_R_16F : CUDA_R_16BF;
+                BiasOptions explicit_bias{};
+                explicit_bias.enabled = true;
+                explicit_bias.explicit_type = true;
+                explicit_bias.type = bias_type;
+                explicit_bias.batch_stride = m + 3;
+                const bool row_a = output_type != OutputType::f16;
+                explicit_bias.order_a = row_a
+                    ? CUBLASLT_ORDER_ROW : CUBLASLT_ORDER_COL;
+                explicit_bias.order_b = row_a
+                    ? CUBLASLT_ORDER_COL : CUBLASLT_ORDER_ROW;
+                run_bias_case(a_format, b_format, output_type, explicit_bias);
+            }
+        };
+        run_bias_table_pair(Fp8Format::e4m3, Fp8Format::e4m3);
+        run_bias_table_pair(Fp8Format::e4m3, Fp8Format::e5m2);
+        run_bias_table_pair(Fp8Format::e5m2, Fp8Format::e4m3);
+
+        BiasOptions unsupported_pair_bias{};
+        unsupported_pair_bias.enabled = true;
+        Case unsupported_e5_e5_bias(Fp8Format::e5m2, Fp8Format::e5m2,
+                                    OutputType::bf16, true, false, false, false,
+                                    false, false, unsupported_pair_bias);
+        unsupported_e5_e5_bias.expect_bias_heuristic_unsupported(
+            "E5M2 x E5M2 input pair");
+
+        Case row_output_bias(Fp8Format::e5m2, Fp8Format::e4m3,
+                             OutputType::bf16, true, false, false, false, false,
+                             false,
+                             BiasOptions{true, false, CUDA_R_32F, 0,
+                                         CUBLASLT_ORDER_COL, CUBLASLT_ORDER_COL,
+                                         CUBLASLT_ORDER_ROW});
+        row_output_bias.expect_row_bias_unsupported();
         return 0;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "cuBLASLt scaled FP8 regression failed: %s\n",

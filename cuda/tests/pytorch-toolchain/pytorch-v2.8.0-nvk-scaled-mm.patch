@@ -23,7 +23,7 @@ diff --git a/aten/src/ATen/native/cuda/Blas.cpp b/aten/src/ATen/native/cuda/Blas
 +        is_fp8_type(mat1.scalar_type()) && is_fp8_type(mat2.scalar_type()) &&
 +        (out.scalar_type() == kFloat || out.scalar_type() == kHalf ||
 +         out.scalar_type() == kBFloat16) &&
-+        !bias.has_value() && !scale_result.has_value() && !use_fast_accum;
++        !scale_result.has_value() && !use_fast_accum;
 +  }
 +#endif
    TORCH_CHECK(allowed_device, "torch._scaled_mm is only supported on CUDA devices with compute capability >= 9.0 or 8.9, or ROCm MI300+");

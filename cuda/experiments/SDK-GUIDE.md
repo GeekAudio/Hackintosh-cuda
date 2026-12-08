@@ -65,7 +65,7 @@ correlation with the selected NVK renderer.
 | `libnvJitLink_nvk.dylib` | A macOS client can link separately compiled GPU code with the NVIDIA 12.9 device linker. The public library and its worker run in user space. |
 | `libnvvm_nvk.dylib` | Public NVVM program, module, verify, compile, result and diagnostic APIs. The default worker uses Darwin LLVM NVPTX. Setting `NVK_CUDA_LIBNVVM` selects NVIDIA's Linux x86-64 compiler. |
 | `libcublas_nvk.dylib` | `cublasSgemm_v2`, `cublasGemmEx`, `cublasSgemmStridedBatched`, and `cublasGemmStridedBatchedEx` use the shared GEMM kernels. `GemmEx` supports FP32, FP16, and BF16 input storage with `CUBLAS_COMPUTE_32F` and limited output/algorithm combinations. `cublasStrsmBatched` supports FP32 left/right triangular solves, upper/lower matrices, N/T/C operations, unit/non-unit diagonals, device-resident pointer arrays and handle streams. |
-| `libcublasLt_nvk.dylib` | 16 cuBLASLt entry points for handles, matrix layouts, matmul descriptors/preferences, one heuristic result, and `cublasLtMatmul`. Its GEMM path supports FP32, FP16, and BF16 matrices with FP32 compute, row/column-major layouts, transpose, and strided batches/broadcast. |
+| `libcublasLt_nvk.dylib` | 16 cuBLASLt entry points for handles, matrix layouts, matmul descriptors/preferences, one heuristic result, and `cublasLtMatmul`. GEMM covers FP32, FP16, BF16, and tensorwise-scaled FP8 on sm_86 with FP32 compute, row/column-major layouts, transpose, and strided batches/broadcast. The FP8 BIAS subset is listed below. |
 | `libcudnn_nvk.dylib` | cuDNN 9 legacy C subset plus a limited Backend C operation-graph path for FP32 batch normalization inference and training (forward and backward), convolution, matmul, and pointwise ADD, MUL, and ReLU. Convolution supports rank-4 and rank-5 FP32/FP16/BF16 data with independent positive strides and packed OIHW/OHWI or OIDHW/ODHWI filters; matmul supports ranks 2–4 with positive nonoverlapping padded/transposed matrix strides and broadcast batch axes. Forward convolution supports groups, both modes, stride, symmetric padding, dilation, alpha/beta, and implicit-GEMM with zero convolution workspace. Backward-data and backward-filter use `ALGO_1`. Legacy FP32 batch normalization supports inference, training and backward. Legacy FP32 activations and 2D pooling support strided rank-4 forward and backward calls. Legacy FP32 Softmax supports forward and backward in INSTANCE and CHANNEL modes with FAST, ACCURATE, and LOG. Graph plans support virtual intermediates, engine/heuristic selection, workspace, and variant packs. |
 | `libcufft_nvk.dylib` | FP32 and FP64 rank-1 and rank-2 transforms, single-device Xt plans and execution, caller-allocated work areas, and stream selection. Rank-1 supports strided batches. Rank-2 and rank-3 support packed or strided complex transforms and packed real transforms in FP32 and FP64. Rank-3 real plans also support in-place execution with padded rows. See the [work-area test](../tests/fft_xt_workarea.c) and the [compatibility matrix](SDK-API-VALIDATION.md). |
 | `libcusolver_nvk.dylib` | Real FP32/FP64 dense Cholesky and LU for the typed, X, and deprecated generic APIs. LU supports rectangular factorization with optional 1-based pivots and square solves with multiple right-hand sides and N/T/C operations. Both use column-major matrices, handle streams, and zero external workspace. The GPU tests are `bin/cusolver_cholesky` and `bin/cusolver_lu`. |
@@ -135,18 +135,29 @@ Applications can request a Driver function by its base name, API version and def
 
 The exported cuBLASLt API has 16 entry points: `cublasLtCreate`, `cublasLtDestroy`; `cublasLtMatrixLayoutCreate`, `cublasLtMatrixLayoutDestroy`, `cublasLtMatrixLayoutSetAttribute`, `cublasLtMatrixLayoutGetAttribute`; `cublasLtMatmulDescCreate`, `cublasLtMatmulDescDestroy`, `cublasLtMatmulDescSetAttribute`, `cublasLtMatmulDescGetAttribute`; `cublasLtMatmulPreferenceCreate`, `cublasLtMatmulPreferenceDestroy`, `cublasLtMatmulPreferenceSetAttribute`, `cublasLtMatmulPreferenceGetAttribute`; `cublasLtMatmulAlgoGetHeuristic`; and `cublasLtMatmul`.
 
-The implemented GEMM requires A and B to share FP32, FP16, or BF16 type. C and D must share an output type matching A/B or FP32. It accumulates in FP32 and uses FP32 host alpha/beta scalars. Matrix layouts support row-major or column-major matrices, leading dimensions, and strided batches; A or B may broadcast from a single batch, and zero batch stride can broadcast. Output batches must not overlap. C and D may alias only with the same layout descriptor; a missing C descriptor defaults to D. The operation supports N/T/C transpose modes for real data, the default epilogue, host pointer mode, and one heuristic-selected algorithm with zero workspace. Complex data, other compute/scale types, other epilogues, device pointer mode, pointer-array/planar batches, extra heuristic algorithms, and unsupported preference modes are outside this subset. The bundled `sm_86` image can be overridden with `NVK_CUBLASLT_GEMM_CUBIN`.
+The same-type GEMM path requires A and B to share FP32, FP16, or BF16 type. C and D must share an output type matching A/B or FP32. It accumulates in FP32 and uses FP32 host alpha/beta scalars. Matrix layouts support row-major or column-major matrices, leading dimensions, and strided batches; A or B may broadcast from a single batch, and zero batch stride can broadcast. Output batches must not overlap. C and D may alias only with the same layout descriptor; a missing C descriptor defaults to D. This path supports N/T/C transpose modes for real data, the default epilogue, host pointer mode, and one heuristic-selected algorithm with zero workspace. Its other compute/scale types, device pointer mode, pointer-array/planar batches, extra heuristic algorithms, and unsupported preference modes are outside this subset. The tested non-FP8 bias and activation epilogues are summarized in the [API validation matrix](SDK-API-VALIDATION.md#cublaslt-exported-calls-and-gemm-limits); the FP8 BIAS subset is documented below. The bundled `sm_86` image can be overridden with `NVK_CUBLASLT_GEMM_CUBIN`.
 
 #### cuBLASLt tensorwise FP8 matrix multiplication
 
 On sm_86, `cublasLtMatmul` accepts E4M3FN or E5M2 A/B, optional device FP32
-scalar scales (default 1), host alpha/beta, and FP32, FP16 or BF16 C/D.
-It accumulates the dot product in FP32 and applies the input scales before
-adding beta × C. Select the default epilogue and disable fast accumulation.
-This path implements one scale per input tensor.
+scalar scales (default 1), host alpha/beta, and matching C/D storage in FP32,
+FP16 or BF16. The default epilogue supports all four A/B format pairs. Select
+`CUBLASLT_EPILOGUE_BIAS` to add the supported bias subset: E4M3FN×E4M3FN,
+E4M3FN×E5M2, and E5M2×E4M3FN. E5M2×E5M2 does not support BIAS. With BIAS,
+D must be column-major; FP16 output takes FP16 bias, BF16 output takes BF16
+bias, and FP32 output takes BF16 bias. The default bias type follows that same
+mapping. Bias is a packed length-M vector broadcast across N, with batch stride
+0 for a shared vector or a positive element offset for per-batch vectors. Other
+FP8 epilogues are unsupported. The FP8 path uses one scale per input tensor and
+requires `FAST_ACCUM=0`.
 
 Run `bin/cublaslt_fp8_scaled` from the unpacked SDK or
 `make -C cuda test-cublaslt-fp8` in the source checkout.
+On the RTX 3080, the regression passed with both bundled and NVIDIA CUDA 12.9
+headers. It covers 36 GEMM cases per header set (18 default-epilogue and 18
+BIAS), direct execution and two graph replays per case, plus heuristic rejection
+of E5M2×E5M2 BIAS and row-major D with BIAS. See the
+[API validation record](SDK-API-VALIDATION.md#cublaslt-tensorwise-fp8-matrix-multiplication).
 
 ### cuDNN Softmax
 
@@ -233,8 +244,11 @@ include flags below for forward and backward tests through NVIDIA Frontend.
 
 Build PyTorch 2.8 with the sm_86-only, scaled matrix multiplication and native
 SDPA patches. The scaled matrix path uses device FP32 scalar scales, default
-accumulation, and FP32, FP16 or BF16 output. The separate attention patch
-runs dense FP8 inference through PyTorch's default SDPA math backend.
+accumulation, and FP32, FP16 or BF16 output. RTX 3080 bias tests passed for
+E4M3FN×E4M3FN, E4M3FN×E5M2 and E5M2×E4M3FN with matching FP16 or BF16 output
+and bias types. FP32 output with bias, mismatched/FP32/short bias, and
+E5M2×E5M2 remain rejected. The separate attention patch runs dense FP8
+inference through PyTorch's default SDPA math backend.
 [Build instructions](PYTORCH-TOOLCHAIN.md)
 
 ```sh

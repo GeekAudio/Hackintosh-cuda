@@ -281,9 +281,13 @@ graph interface with its own scale/descale tensors.
 
 Apply `pytorch-v2.8.0-nvk-scaled-mm.patch` alongside the sm_86-only patch
 before configuring with `-DTORCH_NVK_CUDA_SM86_ONLY=ON`. It enables
-`torch._scaled_mm` for tensorwise FP32 scales on the CUDA device. The CMake
-patch selects Xcode's classic linker and ordinary Mach-O rebases for the
-`torch_cuda` library, including builds where C++ performs the final link.
+`torch._scaled_mm` for tensorwise FP32 scales on the CUDA device. It retains
+the upstream FP8 input-pair rules and enables bias for E4M3FN×E4M3FN,
+E4M3FN×E5M2 and E5M2×E4M3FN when output and bias are both FP16 or both BF16.
+FP32 output with bias, a mismatched bias type, FP32 bias and a bias vector with
+the wrong length remain rejected; upstream E5M2×E5M2 rejection is unchanged.
+The CMake patch selects Xcode's classic linker and ordinary Mach-O rebases for
+the `torch_cuda` library, including builds where C++ performs the final link.
 Use the FP8-capable SDK and rebuild the PyTorch libraries before running:
 
 ```sh
@@ -298,3 +302,12 @@ fixture uses four scaled matrix products for the Q/K/V and output projections,
 causal grouped-query attention, and a residual connection. Its CPU reference
 uses the same quantized inputs. The CUDA SDK packages the source patches
 and tests. The framework libraries are built separately.
+
+On the RTX 3080, the rebuilt PyTorch 2.8 candidate passed 18 no-bias matrix
+comparisons (three supported A/B pairs, three output types and two scale sets)
+and 12 bias comparisons (three pairs, matching FP16/BF16 output and bias, and
+two nonconstant bias vectors) against a CPU double-precision reference. Two
+non-default-stream CUDA Graph replays read updated scales, and two more read
+updated bias values. Negative checks confirmed the unsupported bias cases and
+the upstream E5M2×E5M2 restriction. The final GPU log records 42 PASS lines,
+including the two aggregate summaries printed by the probe.

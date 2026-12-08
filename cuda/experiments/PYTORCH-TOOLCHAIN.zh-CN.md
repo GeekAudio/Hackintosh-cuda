@@ -164,8 +164,11 @@ ATen 数学后端在 GPU 上将 Q/K/V 转为 FP32 计算，输出时舍入一次
 
 将 `pytorch-v2.8.0-nvk-scaled-mm.patch` 与 sm_86 专用补丁一起应用，
 再以 `-DTORCH_NVK_CUDA_SM86_ONLY=ON` 配置项目。`torch._scaled_mm`
-可从 CUDA 设备读取每个输入张量的 FP32 缩放系数。CMake 为 `torch_cuda`
-选择 Xcode 经典链接器及常规 Mach-O 重定位方式，覆盖以 C++ 执行最终链接的构建。
+可从 CUDA 设备读取每个输入张量的 FP32 缩放系数。补丁保留上游 FP8 输入组合限制，
+并为 E4M3FN×E4M3FN、E4M3FN×E5M2 和 E5M2×E4M3FN 启用 bias，要求输出和 bias
+均为 FP16 或均为 BF16。带 bias 的 FP32 输出、bias 类型不匹配、FP32 bias 和长度错误
+会被拒绝；上游对 E5M2×E5M2 的拒绝保持不变。CMake 为 `torch_cuda` 选择 Xcode
+经典链接器及常规 Mach-O 重定位方式，覆盖由 C++ 执行最终链接的构建。
 使用具有 FP8 矩阵乘法功能的 SDK 并重新构建 PyTorch 后，运行以下测试。
 
 ```sh
@@ -178,3 +181,10 @@ python3 "$probe_dir/pytorch_fp8_attention_block.py"
 第二个测试还需要上面的注意力补丁。它用四次缩放矩阵乘法完成 Q/K/V 投影和输出投影，
 中间使用因果分组查询注意力，最后加上残差。CPU 参考使用与 GPU 相同的量化输入。
 CUDA SDK 提供源码补丁和测试，PyTorch 框架库需另外构建。
+
+RTX 3080 上，重链接的 PyTorch 2.8 候选库通过了 18 组无 bias 矩阵乘法比对
+（三种支持的 A/B 组合、三种输出类型、两组缩放值）和 12 组 bias 比对
+（三种组合、FP16/BF16 匹配的输出与 bias 类型、两种非恒定 bias 向量），
+并与 FP64 CPU 参考相符。非默认流上的两次 CUDA Graph 重放读取更新后的缩放值，
+另两次重放读取更新后的 bias。负向检查确认不支持的 bias 组合及上游对
+E5M2×E5M2 的限制；最终 GPU 日志包含 42 条 PASS（其中两条为测试汇总行）。

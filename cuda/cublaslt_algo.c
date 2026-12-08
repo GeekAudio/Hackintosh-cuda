@@ -66,6 +66,13 @@ nvk_cublaslt_snapshot_types(const nvk_cublaslt_matmul_snapshot *s) {
       s->compute_type, s->scale_type, s->a.type, s->b.type, s->c.type, s->d.type};
 }
 
+bool
+nvk_cublaslt_fp8_bias_input_pair_supported(cudaDataType a, cudaDataType b) {
+  return (a == CUDA_R_8F_E4M3 &&
+          (b == CUDA_R_8F_E4M3 || b == CUDA_R_8F_E5M2)) ||
+         (a == CUDA_R_8F_E5M2 && b == CUDA_R_8F_E4M3);
+}
+
 static struct nvk_cublaslt_gemm_types
 algorithm_types(const struct LtAlgorithm *algorithm) {
   return (struct nvk_cublaslt_gemm_types){
@@ -278,7 +285,12 @@ cublasLtMatmulAlgoCapGetAttribute(const cublasLtMatmulAlgo_t *algo,
     break;
   case CUBLASLT_ALGO_CAP_EPILOGUE_MASK:
     value = CUBLASLT_EPILOGUE_DEFAULT;
-    if (!integer && !fp8)
+    if (fp8 &&
+        nvk_cublaslt_fp8_bias_input_pair_supported(types.a, types.b) &&
+        (types.d == CUDA_R_32F || types.d == CUDA_R_16F ||
+         types.d == CUDA_R_16BF))
+      value |= CUBLASLT_EPILOGUE_BIAS;
+    else if (!integer && !fp8)
       value |= CUBLASLT_EPILOGUE_RELU | CUBLASLT_EPILOGUE_BIAS |
                CUBLASLT_EPILOGUE_GELU;
     break;

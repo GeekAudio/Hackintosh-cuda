@@ -51,7 +51,7 @@ CUPTI启动活动可通过`libcupti_nvk.dylib`和`libcupti.dylib`别名获得。
 | `libnvJitLink_nvk.dylib` | macOS 客户端可以将单独编译的 GPU 代码与 NVIDIA 12.9 设备链接器连接。 公共库及其工作人员在用户空间运行。 |
 | `libnvvm_nvk.dylib` | 公共 NVVM 程序、 模块、 校验、 编译、 结果和诊断 APIs。 默认工人使用Darwin LLVM NVPTX。 设置 `NVK_CUDA_LIBNVVM` 选择 NVIDIA 的 Linux x86-64 编译器。 |
 | `libcublas_nvk.dylib` | `cublasSgemm_v2`、`cublasGemmEx`、`cublasSgemmStridedBatched`和`cublasGemmStridedBatchedEx`使用共享的GEMM内核。 `GemmEx`支持FP32、FP16和BF16输入存储，同时使用`CUBLAS_COMPUTE_32F`和有限的output/algorithm组合。 `cublasStrsmBatched`支持FP32 left/right三角解答、upper/lower矩阵、N/T/C操作、unit/non-unit对角、设备-居住点阵列和处理流。 |
-| `libcublasLt_nvk.dylib` | 16 cuBLASLt 控件、矩阵布局、马图 descriptors/preferences、一个超值结果和 `cublasLtMatmul` 的入口。 GEMM 路径支持 FP32、 FP16 和 BF16 矩阵，并使用 FP32 计算、 row/column-major 版式、 转换和标注 batches/broadcast. |
+| `libcublasLt_nvk.dylib` | 提供 16 个 cuBLASLt 入口，覆盖句柄、矩阵布局、运算描述符与偏好、启发式查询和 `cublasLtMatmul`。GEMM 支持 FP32、FP16、BF16 和 sm_86 上逐张量缩放的 FP8，使用 FP32 计算，并支持行/列主序、转置及步长分批/广播。FP8 的 BIAS 范围见下文。 |
 | `libcudnn_nvk.dylib` | cuDNN 9 遗留的C子集，加上FP32批次(前向和后向)正常化推断和训练的有限后端C操作图路径，变迁、交配和逐点ADD、MUL和ReLU。革命支持 rank-4 和 rank-5 FP32 / FP16 / BF16 数据，并有独立的正面进步，并包装了 OIHW / OHWI 或 OIDHW / ODHWI 过滤器；战斗队支持 2 - 4 级，且不重叠 padded/transposed 矩阵进步和广播批量轴。 前革命支持两种模式、 步态、 对称地划、 放大、 alpha/beta 和隐含- GEMM 组，零相容工作区。后向数据和后向过滤器使用 `ALGO_1`。 遗留的 FP32 批次正常化支持推断、 训练和后向。 遗留的 FP32 激活和 2D 集合支持前向和反向移动 rank-4 调用。 遗留的 FP32 Softmax以 INSTANCE 和 CHANNEL 模式以 FAST、 ACCURATE 和 LOG 支持前向和向后。 图表计划支持虚拟中间体、 engine/heuristic 选择、 工作区和变体组合。 |
 | `libcufft_nvk.dylib` | FP32和FP64 rank-1和rank-2变换、单设备Xt计划和执行、调用员分配的工作区和流选择。 Rank-1支持四轮曲式的批次。 Rank-2和rank-3支持包装或拼装的复杂变换，并在FP32和FP64中包装真正的变换。 Rank-3实际计划还支持加插行的就地执行。见[工作区测试](../tests/fft_xt_workarea.c)和[兼容性矩阵](SDK-API-VALIDATION.md)。 |
 | `libcusolver_nvk.dylib` | 用于打字、 X 和折旧的通用 APIs 的 Real FP32 / FP64 密密库尔斯基和 LU。 LU 支持以可选的 1-based 支流和方解法进行矩形因子化，包括多右侧和 N/T/C 操作。 GPU 测试是 `bin/cusolver_cholesky` 和 `bin/cusolver_lu`。 |
@@ -118,17 +118,25 @@ python3 tests/verify_jit_lto_sample.py /path/to/jitLto.cpp
 
 出口的cuBLASLt API有16入境点：`cublasLtCreate`、`cublasLtDestroy`;`cublasLtMatrixLayoutCreate`、`cublasLtMatrixLayoutDestroy`、`cublasLtMatrixLayoutSetAttribute`、`cublasLtMatrixLayoutGetAttribute`;`cublasLtMatmulDescCreate`、`cublasLtMatmulDescDestroy`、`cublasLtMatmulDescSetAttribute`、`cublasLtMatmulDescGetAttribute`;`cublasLtMatmulPreferenceCreate`、`cublasLtMatmulPreferenceDestroy`、`cublasLtMatmulPreferenceSetAttribute`、`cublasLtMatmulPreferenceGetAttribute`;`cublasLtMatmulAlgoGetHeuristic`和`cublasLtMatmul`。
 
-已经执行的 GEMM 要求 A 和 B 共享 FP32、 FP16 或 BF16 型。 C 和 D 必须共享一个匹配 A/B 或 FP32 型的输出类型。 它在 FP32 中积累，并使用 FP32 主机 alpha/beta 型标。 矩阵布局支持行主矩阵或列主矩阵、 引线尺寸和批次 ;A 或 B 可以从一个批次中广播，零批次可播放。 输出批次不得重叠。 C 和 D 只能用相同的版式描述符；缺少 C 描述符默认为 D。 操作支持 N/T/C 转换真实数据模式、 默认上下文、 主机指针模式以及一种零工作区的超值选择算法。复杂数据、 其他 compute/scale 类型、 其他前言、 设备指针模式、 指针- array/planar 批次、 额外超值算法和不支持的偏好模式都不属于此子集。 捆绑的 `sm_86` 镜像可以用 `NVK_CUBLASLT_GEMM_CUBIN` 取代。
+同类型 GEMM 路径要求 A、B 使用相同的 FP32、FP16 或 BF16 类型；C、D 使用相同的输出类型，该类型须与 A/B 相同或为 FP32。计算采用 FP32，alpha、beta 使用主机标量。矩阵布局支持行主序或列主序、leading dimension 和步长分批；A 或 B 可由单批次或零批次步长进行广播。输出批次不得重叠。C、D 只有在使用同一布局描述符时才能别名；省略 C 描述符时默认使用 D。此路径支持实数的 N/T/C 转置、默认 epilogue、主机指针模式，以及零工作区的一个启发式算法。此路径不支持其他计算/缩放类型、设备指针模式、指针数组/平面批次、额外算法和不支持的偏好模式。已验证的非 FP8 bias 与激活 epilogue 见[API 验证矩阵](SDK-API-VALIDATION.zh-CN.md#cublaslt导出电话和gemm限)；FP8 BIAS 范围见下文。捆绑的 `sm_86` 镜像可通过 `NVK_CUBLASLT_GEMM_CUBIN` 替换。
 
 #### cuBLASLt 逐张量缩放 FP8 矩阵乘法
 
-在 sm_86 上，`cublasLtMatmul` 的 A、B 均支持 E4M3FN 或 E5M2，每个输入张量
-可指定一个设备端 FP32 缩放系数，默认值为 1。alpha、beta 位于主机端，
-C、D 支持 FP32、FP16 或 BF16。内核以 FP32 累加点积，乘以输入缩放系数，
-再加上 beta × C。使用默认 epilogue，并关闭快速累加。
+在 sm_86 上，`cublasLtMatmul` 的 A、B 可使用 E4M3FN 或 E5M2，分别支持设备端
+FP32 标量缩放系数（可省略，默认值为 1）；alpha、beta 使用主机标量，C、D
+使用相同的 FP32、FP16 或 BF16 类型。默认 epilogue 支持四种 A/B 格式组合。
+`CUBLASLT_EPILOGUE_BIAS` 仅支持 E4M3FN×E4M3FN、E4M3FN×E5M2 和 E5M2×E4M3FN，
+不支持 E5M2×E5M2。启用 BIAS 时 D 必须为列主序；FP16 输出对应 FP16 bias，
+BF16 输出对应 BF16 bias，FP32 输出对应 BF16 bias；默认 bias 类型遵循同一映射。
+Bias 是长度为 M 的连续向量，在 N 方向广播；批次步长为 0 时各批次共享，
+正值时各批次使用独立向量。FP8 路径不支持其他 epilogue，并要求 `FAST_ACCUM=0`。
 
 解压 SDK 后运行 `bin/cublaslt_fp8_scaled`，或在源码仓库运行
 `make -C cuda test-cublaslt-fp8`。
+RTX 3080 上，使用 SDK 自带头文件和 NVIDIA CUDA 12.9 官方头文件的回归均通过：
+每种头文件配置各覆盖 36 组 GEMM（18 组默认 epilogue、18 组 BIAS），每组包含
+直接执行和两次图重放；启发式查询还验证了 E5M2×E5M2 BIAS 与 BIAS 下行主序 D
+会被拒绝。详见[API 验证记录](SDK-API-VALIDATION.zh-CN.md#cublaslt-逐张量缩放-fp8-矩阵乘法)。
 
 <a id="cudnn-softmax"></a>
 ### cuDNN Softmax
@@ -186,6 +194,9 @@ Unified SDPA 的前向计算支持 FP32、FP16 和 BF16 张量，统一用 FP32 
 
 为 PyTorch 2.8 应用 sm_86、缩放矩阵乘法和原生 SDPA 补丁。矩阵乘法从显存读取
 每个输入的 FP32 标量系数，使用默认累加方式，可输出 FP32、FP16 或 BF16。
+RTX 3080 上的 PyTorch bias 测试已通过：E4M3FN×E4M3FN、E4M3FN×E5M2 和
+E5M2×E4M3FN 支持匹配的 FP16 或 BF16 输出与 bias；带 bias 的 FP32 输出、类型不匹配、
+FP32 bias、长度错误以及 E5M2×E5M2 仍由框架拒绝。
 注意力补丁让稠密 FP8 输入通过 PyTorch 默认的 SDPA 数学后端执行推理。
 [构建说明](PYTORCH-TOOLCHAIN.zh-CN.md)
 

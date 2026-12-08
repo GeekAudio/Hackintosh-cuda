@@ -502,6 +502,7 @@ prepare_handle_destroy(cublasLtHandle_t candidate, CUcontext current,
 
   CUresult result = CUDA_SUCCESS;
   if (classic_owner || handle->gemm.module || handle->gemm_fp8.module ||
+      handle->gemm_fp8_bias.module ||
       handle->gemm_i8.module ||
       handle->gemm_i8_layout.module || handle->transform.module) {
     result = cuCtxSynchronize();
@@ -511,7 +512,8 @@ prepare_handle_destroy(cublasLtHandle_t candidate, CUcontext current,
     }
   }
   struct nvk_cublaslt_kernel *kernels[] = {
-      &handle->gemm, &handle->gemm_fp8, &handle->gemm_i8,
+      &handle->gemm, &handle->gemm_fp8, &handle->gemm_fp8_bias,
+      &handle->gemm_i8,
       &handle->gemm_i8_layout, &handle->transform};
   for (size_t i = 0; i < sizeof(kernels) / sizeof(kernels[0]); ++i) {
     if (!kernels[i]->module)

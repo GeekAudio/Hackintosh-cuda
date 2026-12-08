@@ -26,6 +26,7 @@
 #define CUBLASLT_GEMM_KERNEL_NAME "nvk_cublaslt_gemm"
 #define CUBLASLT_GEMM_FP8_CUBIN_ENV "NVK_CUBLASLT_GEMM_FP8_CUBIN"
 #define CUBLASLT_GEMM_FP8_KERNEL_NAME "nvk_cublaslt_gemm_fp8"
+#define CUBLASLT_GEMM_FP8_BIAS_KERNEL_NAME "nvk_cublaslt_gemm_fp8_bias"
 #define CUBLASLT_GEMM_BLOCK_SIZE 128u
 
 struct LtGemmPlan {
@@ -135,6 +136,25 @@ type_info(cudaDataType type, uint32_t *kernel_type, size_t *element_size)
   default:
     return false;
   }
+}
+
+/* CUDA 12.9 cuBLASLt Table 3 lists these FP8 input pairs for the regular
+ * tensorwise path. In the supported non-FP8 C==D output subset, bias is BF16
+ * for BF16/FP32 output and F16 for F16 output. */
+static bool
+fp8_bias_type_allowed(const nvk_cublaslt_matmul_snapshot *snapshot,
+                      cudaDataType bias_type)
+{
+  if (!nvk_cublaslt_fp8_bias_input_pair_supported(snapshot->a.type,
+                                                   snapshot->b.type))
+    return false;
+
+  if (snapshot->d.type == CUDA_R_16F)
+    return bias_type == CUDA_R_16F;
+  if (snapshot->d.type == CUDA_R_16BF ||
+      snapshot->d.type == CUDA_R_32F)
+    return bias_type == CUDA_R_16BF;
+  return false;
 }
 
 static bool
@@ -287,7 +307,8 @@ configure_matrix_types(const nvk_cublaslt_matmul_snapshot *snapshot,
 
   if (plan->fp8 &&
       (snapshot->pointer_mode != CUBLASLT_POINTER_MODE_HOST ||
-       snapshot->epilogue != CUBLASLT_EPILOGUE_DEFAULT ||
+       (snapshot->epilogue != CUBLASLT_EPILOGUE_DEFAULT &&
+        snapshot->epilogue != CUBLASLT_EPILOGUE_BIAS) ||
        snapshot->a_scale_mode != CUBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F ||
        snapshot->b_scale_mode != CUBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F ||
        snapshot->alpha_batch_stride != 0 || snapshot->fast_accum != 0))
@@ -384,12 +405,24 @@ build_plan(const nvk_cublaslt_matmul_snapshot *snapshot,
                     snapshot->epilogue == CUBLASLT_EPILOGUE_RELU_BIAS ||
                     snapshot->epilogue == CUBLASLT_EPILOGUE_GELU_BIAS;
   if (plan->read_bias) {
-    cudaDataType bias_data_type = snapshot->bias_data_type == -1
-                                      ? snapshot->d.type
-                                      : (cudaDataType)snapshot->bias_data_type;
+    cudaDataType bias_data_type = (cudaDataType)snapshot->bias_data_type;
+    if (snapshot->bias_data_type == -1) {
+      bias_data_type = snapshot->d.type;
+      if (plan->fp8 && snapshot->d.type == CUDA_R_32F)
+        bias_data_type = CUDA_R_16BF;
+    }
     uint64_t bias_batch_prefix;
     if (!snapshot->bias_pointer)
       return CUBLAS_STATUS_INVALID_VALUE;
+    if (!plan->fp8 &&
+        (bias_data_type == CUDA_R_8F_E4M3 ||
+         bias_data_type == CUDA_R_8F_E5M2))
+      return CUBLAS_STATUS_NOT_SUPPORTED;
+    if (plan->fp8) {
+      if (!fp8_bias_type_allowed(snapshot, bias_data_type) ||
+          snapshot->d.order != CUBLASLT_ORDER_COL)
+        return CUBLAS_STATUS_NOT_SUPPORTED;
+    }
     if (!type_info(bias_data_type, &plan->bias_type,
                    &plan->bias_element_size))
       return CUBLAS_STATUS_NOT_SUPPORTED;
@@ -931,6 +964,27 @@ launch_fp8(struct cublasLtContext *handle, const struct LtGemmPlan *plan,
       .alpha = alpha,
       .beta = beta,
   };
+  if (plan->read_bias) {
+    nvk_cublaslt_gemm_fp8_bias_params bias_params = {
+        .base = params,
+        .bias = (uint64_t)(uintptr_t)s->bias_pointer,
+        .bias_batch_stride = plan->bias_batch_stride,
+        .bias_type = plan->bias_type,
+        .reserved = 0,
+    };
+    CUfunction function = NULL;
+    cublasStatus_t status = nvk_cublaslt_ensure_kernel(
+        handle, &handle->gemm_fp8_bias, "cublaslt/gemm_fp8",
+        CUBLASLT_GEMM_FP8_CUBIN_ENV, CUBLASLT_GEMM_FP8_BIAS_KERNEL_NAME,
+        &function);
+    if (status != CUBLAS_STATUS_SUCCESS)
+      return status;
+    void *arguments[] = {&bias_params};
+    return nvk_cublaslt_map_driver_error(cuLaunchKernel(
+        function, plan->grid_x, 1, 1, CUBLASLT_GEMM_BLOCK_SIZE, 1, 1, 0,
+        (CUstream)stream, arguments, NULL));
+  }
+
   CUfunction function = NULL;
   cublasStatus_t status = nvk_cublaslt_ensure_kernel(
       handle, &handle->gemm_fp8, "cublaslt/gemm_fp8",

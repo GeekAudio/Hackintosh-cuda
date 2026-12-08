@@ -24,6 +24,7 @@ struct cublasLtContext {
   CUcontext context;
   struct nvk_cublaslt_kernel gemm;
   struct nvk_cublaslt_kernel gemm_fp8;
+  struct nvk_cublaslt_kernel gemm_fp8_bias;
   struct nvk_cublaslt_kernel gemm_i8;
   struct nvk_cublaslt_kernel gemm_i8_layout;
   struct nvk_cublaslt_kernel transform;
@@ -98,6 +99,7 @@ enum nvk_cublaslt_algo_id
 nvk_cublaslt_select_algorithm(struct nvk_cublaslt_gemm_types types);
 struct nvk_cublaslt_gemm_types
 nvk_cublaslt_snapshot_types(const nvk_cublaslt_matmul_snapshot *snapshot);
+bool nvk_cublaslt_fp8_bias_input_pair_supported(cudaDataType a, cudaDataType b);
 void nvk_cublaslt_initialize_algorithm(cublasLtMatmulAlgo_t *algo,
                                        struct nvk_cublaslt_gemm_types types,
                                        enum nvk_cublaslt_algo_id id);

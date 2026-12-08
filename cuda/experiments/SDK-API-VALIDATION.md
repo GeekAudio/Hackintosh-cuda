@@ -25,9 +25,9 @@ NVIDIA identifies CUDA 10.2 as the final CUDA Toolkit release with macOS as a CU
 | CUDA C++ / NVRTC | A native Mach-O client passes CUDA C++ source, headers, options and name expressions to NVIDIA NVRTC 12.9.86. It can query compiler architectures and retrieve PTX, CUBIN or device LTO IR, including through the deprecated NVVM getters. | Requires the matching NVIDIA compiler and builtins in the user cache. The compiler advertises 19 target architectures. Hardware execution has been tested on sm_86. The SDK exposes OptiX IR and PCH heap queries. Explicit PCH artifact creation and reuse are verified within one process. Flow callbacks and in-flight cancellation are supported. Vendor PCH lifecycle parity beyond the tested reuse remains open. |
 | Device linking / nvJitLink | A macOS client uses the CUDA 12.9 nvJitLink ABI to link separately compiled inputs. The original NVIDIA x86-64 linker performs device link-time optimization. Its output cubin is loadable through the CUDA Driver API. | Requires the NVIDIA 12.9.86 linker in the user cache. Other header-version ABIs and input formats need separate coverage. |
 | NVVM and Numba | The Mach-O NVVM API accepts eager and lazy IR modules, verifies them, and returns PTX and diagnostics through the public C ABI. Numba 0.59.1 uses this path to compile `@cuda.jit` device code on demand. | Select Darwin LLVM 21 with NVPTX or NVIDIA's original Linux x86-64 libNVVM 12.9.86 through the isolated ELF worker. Both compiled a Python kernel for the RTX 3080. Both accept external NVIDIA libdevice. Python source execution also requires external nvJitLink. CUDA C++ compilation uses the separate NVRTC library. Other Python frameworks require individual validation. |
-| PyTorch CUDA (FP8 inference subset) | PyTorch 2.8 Darwin patches route real sm_86 tensorwise `torch._scaled_mm` to NVK cuBLASLt and enable dense FP8 SDPA through PyTorch's default dispatcher. RTX 3080 checks cover 18 scaled-mm combinations, two graph scale replays, five SDPA dtypes at 1,024 KV tokens, and three synthetic attention blocks. | This is a narrow inference subset. The SDPA probe does not force a backend; profiler evidence identifies the patched math path. The attention blocks are synthetic, not a full model. Explicit cuDNN Backend scale/descale graphs are a separate C API path. |
+| PyTorch CUDA (FP8 inference subset) | PyTorch 2.8 Darwin patches route tensorwise `torch._scaled_mm` to NVK cuBLASLt and enable dense FP8 SDPA through PyTorch's default dispatcher. RTX 3080 checks cover 18 no-bias and 12 bias scaled-mm comparisons, two graph scale replays, two graph bias replays, five SDPA dtypes at 1,024 KV tokens, and three synthetic attention blocks. | This is a narrow inference subset. FP8 bias is limited to three A/B format pairs with matching FP16 or BF16 output and bias. The SDPA probe does not force a backend; profiler evidence identifies the patched math path. The attention blocks are synthetic, not a full model. Explicit cuDNN Backend scale/descale graphs are a separate C API path. |
 | cuBLAS-compatible library (`libcublas_nvk.dylib`) | Direct, strided and pointer-array GEMM accept host or device scalars and standard or 64-bit dimensions. Grouped GEMM accepts host scale arrays. Batched FP32 triangular solves support left/right, upper/lower, N/T/C and unit/non-unit diagonals with device pointer tables. | The GEMM sections below list the tested data types, arithmetic and hardware. |
-| cuBLASLt-compatible library (`libcublasLt_nvk.dylib`) | Handles, layouts, operation descriptors, heuristics and matrix multiplication. | FP32, FP16, BF16 and tensorwise-scaled FP8 matrix products have been tested on the RTX 3080. The FP8 path requires the default epilogue and `FAST_ACCUM=0`. See the per-path coverage below. |
+| cuBLASLt-compatible library (`libcublasLt_nvk.dylib`) | Handles, layouts, operation descriptors, heuristics and matrix multiplication. | FP32, FP16, BF16 and tensorwise-scaled FP8 matrix products have been tested on the RTX 3080. The FP8 regression passed with bundled and NVIDIA CUDA 12.9 headers: 18 default-epilogue and 18 BIAS cases per header set, each with direct execution and two graph replays. BIAS is restricted to the documented format pairs below; `FAST_ACCUM=0`. |
 | cuDNN-compatible library (`libcudnn_nvk.dylib`) | Legacy cuDNN 9 C subset for FP32/FP16/BF16 convolution forward, backward-data, backward-filter and backward-bias, with v7 algorithm queries and timed Find and FindEx; FP32/FP16/BF16 Softmax forward/backward; FP32/FP16/BF16 rank-4 activations, FP32/FP16/BF16 2D and 3D pooling forward/backward, and FP32 batch normalization inference, training and backward. A limited Backend C graph path supports convolution, matmul, pointwise ADD, SUB, MUL, DIV, EXP, LOG, ABS, NEG, IDENTITY, SQRT, RSQRT, RECIPROCAL, MIN, MAX and ReLU, 2D and 3D resample pooling, batch normalization inference and training forward/backward, LayerNorm and RMSNorm forward and backward, and unified SDPA forward and backward. Convolution uses rank-4 or rank-5 data with positive nonoverlapping strides and packed OIHW/OHWI or OIDHW/ODHWI filters. Legacy descriptors use symmetric padding. Backend plans support distinct pre/post padding and infer groups from tensor shapes. Matmul supports FP32, FP16 or BF16 storage with matching input types, FP32 compute and matching or FP32 output. It supports ranks 2–4, row- or column-major final matrix axes with positive nonoverlapping strides and optional pitch, and broadcast leading batch axes. Pointwise supports rank-3 through rank-5 outputs with nonoverlapping strides, broadcast inputs and independent FP32, FP16 or BF16 storage. Binary pointwise operations accept FP32 host scalars. Backend ADD, MIN, and MAX reductions accept FP32, FP16, and BF16 input with FP32 compute and output. Virtual reduction outputs use graph workspace. Heuristic A/INSTANT and engine index 0 produce plans with virtual intermediates, aligned workspace, and variant packs. | Backend C hardware checks covered a shuffled conv+bias+ReLU graph (90 outputs), standalone backward-data (32), backward-filter (54), rank-2 matmul (4), rank-3 broadcast/transposed/pitched matmul (8), rank-3 interleaved output batches (12), and rank-4 two-axis broadcast matmul+bias+ReLU (24). Mismatched shapes/types, nonzero matmul padding, undersized spans, aliasing, pointer-range errors, and colliding output batches were rejected. Legacy activation passed the RTX 3080 ReLU forward/backward tests for NCHW/NHWC strides, alpha/beta, NaN policies, signed zeros, zero-beta NaN targets, exact in-place aliases, and pre-write rejection; all CPU-reference values matched exactly. Sigmoid, tanh, clipped ReLU, ELU and Swish passed the forward and gradient cases below. The standalone activation tests cover positive-stride rank-4 layouts. For IDENTITY, cuDNN defines the fused convolution path described below. Matmul uses FP32 compute with the documented layouts and zero padding; dynamic shapes, run-only intermediates, other engine indices, and the full cuDNN training ecosystem are not implemented or established. |
 | cuFFT-compatible library (`libcufft_nvk.dylib`) | FP32/FP64 `cufftPlan1d`, `cufftPlan2d`, `cufftSetStream`, `cufftDestroy`, `cufftGetVersion`, and `cufftGetProperty` for the pinned cuFFT 11.4.1 ABI, and the C2C/R2C/C2R and Z2Z/D2Z/Z2D execution APIs. Supports contiguous batches, in-place and out-of-place transforms, radix-2 lengths, direct DFT for non-power-of-two lengths through 512, and Bluestein for larger non-power-of-two lengths. | Tested lengths include 1, 7, 15, 16, 511, and 65,536. Radix-2 plan sizes are bounded by device allocation, grid, and 32-bit kernel indexing limits. The FP64 RTX 3080 tests cover lengths 7, 8 and 16 and both in-place and out-of-place storage. Rank-1 PlanMany and MakePlanMany also use out-of-place strided batched layouts. Rank-2 complex and real transforms accept packed batches in PlanMany, MakePlanMany and Plan2d. The RTX 3080 tests cover odd and even axes, both precisions, and in-place FP32 real transforms with padded rows. Packed rank-3 C2C, Z2Z, and in-place and out-of-place FP32 and FP64 real transforms support caller workspace and CUDA Graph replay. Rank-2 and rank-3 C2C and Z2Z also support positive strides and embedded batches. Rank-2 and rank-3 real transforms also support pitched or interleaved batches with distinct real and frequency layouts. Non-power-of-two axes above 512 use Bluestein convolution, with RTX 3080 tests through 65,537 points. [Version metadata test](../tests/cufft_library_metadata.c) · [FP64 test](../tests/fft_double.c) · [PlanMany test](../tests/fft_plan_many.c) |
 | cuSOLVER-compatible library (`libcusolver_nvk.dylib`) | RTX 3080 tests cover real and complex Cholesky, LU, QR, symmetric and Hermitian eigenpairs, legacy S/D/C/Z `gesvd`, and strided-batched `gesvda`. | Legacy `gesvd` supports `0 <= n <= m`, `m <= 32`, and `n <= 16`. Its Jacobi non-convergence diagnostics report Gram residuals in `rwork`. Batched Cholesky solve handles one right-hand side per matrix. |
@@ -300,17 +300,30 @@ The headers in `include/` declare the implemented source-compatible subsets; the
 ### cuBLASLt tensorwise FP8 matrix multiplication
 
 On sm_86, `cublasLtMatmul` accepts E4M3FN or E5M2 A/B, optional device FP32
-scalar scales (default 1), host alpha/beta, and FP32, FP16 or BF16 C/D.
-It accumulates the dot product in FP32 and applies the input scales before
-adding beta × C. Select the default epilogue and disable fast accumulation.
-This path implements one scale per input tensor.
+scalar scales (default 1), host alpha/beta, and matching C/D storage in FP32,
+FP16 or BF16. The default epilogue supports all four A/B format pairs. The
+tensorwise calculation forms an FP32 raw dot product, multiplies it by the
+product of the A and B scales, then applies alpha and beta × C. Select
+`FAST_ACCUM=0`.
 
-On the RTX 3080, all 18 numerical cases passed with both the bundled headers
-and NVIDIA CUDA 12.9 headers. They cover all four input pairs, row and column
-layouts, transposes, strided batches, distinct C/D, invalid scale bounds, and
-two graph replays after updating the same device scales. Tests also cover a
-classic cuBLAS handle, default unity scales, and reciprocal scales of
-2¹²¹ and 2⁻¹²¹. [Regression source](../tests/cublaslt_fp8_scaled.cpp)
+`CUBLASLT_EPILOGUE_BIAS` is supported for E4M3FN×E4M3FN, E4M3FN×E5M2 and
+E5M2×E4M3FN; E5M2×E5M2 does not advertise BIAS support. With BIAS, C and D use
+the same type among FP32, FP16 and BF16, and D must be column-major. The bias
+type mapping is FP16 output → FP16 bias, BF16 output → BF16 bias, and FP32
+output → BF16 bias. The default bias type follows the same mapping. Bias is a
+packed length-M vector broadcast across N; batch stride 0 shares the vector,
+while a positive stride selects per-batch vectors. Other FP8 epilogues are not
+implemented.
+
+On the RTX 3080, the regression passed with both the bundled and NVIDIA CUDA
+12.9 headers: 36 GEMM cases per header set (18 default epilogues and 18 BIAS),
+each with direct execution and two CUDA Graph replays. The cases cover all four
+default-epilogue input pairs, three BIAS input pairs, default and explicit bias
+types, batch/layout/transpose variations, non-unit scales, nonzero beta and
+separate C/D buffers. Heuristic checks reject BIAS for E5M2×E5M2 and row-major
+D. The non-bias cases also cover invalid scale bounds, a classic cuBLAS handle,
+default unity scales, and reciprocal scales of 2¹²¹ and 2⁻¹²¹.
+[Regression source](../tests/cublaslt_fp8_scaled.cpp)
 
 ### CUDA C++ runtime compilation
 
@@ -2417,11 +2430,16 @@ PyTorch's math backend also matches both CPU references in the same two formats.
 
 #### Native PyTorch FP8 matrix multiplication and attention
 
-PyTorch 2.8 on the RTX 3080 reported compute capability 8.6. All 18
+PyTorch 2.8 on the RTX 3080 reported compute capability 8.6. All 18 no-bias
 `torch._scaled_mm` comparisons passed across E4M3FN×E4M3FN, E4M3FN×E5M2 and
-E5M2×E4M3FN, three output types and two scale pairs. Two CUDA Graph replays
-read updated scales on a non-default stream. PyTorch retained its upstream
-E5M2×E5M2 rejection. The C-level cuBLASLt test covers that fourth input pair.
+E5M2×E4M3FN, three output types and two scale pairs. Two non-default-stream
+CUDA Graph replays read updated scales. A relinked PyTorch 2.8 build also
+passed 12 FP8 bias comparisons for those three A/B pairs with matching FP16 or
+BF16 output and bias types, using nonconstant column vectors. Two further
+non-default-stream graph replays read updated bias values. The test records
+rejections for FP32 output with bias, mismatched output/bias types, FP32 bias,
+and a short bias vector. PyTorch retains its upstream E5M2×E5M2 rejection;
+the cuBLASLt C API supports that pair only with the default epilogue.
 
 With ordinary `torch.nn.functional.scaled_dot_product_attention` calls, the
 profiler recorded the ATen math backend. Grouped-query decoding with 32 query

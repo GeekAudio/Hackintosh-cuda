@@ -30,9 +30,9 @@ NVIDIA 以 CUDA 10.2 作为最后支持 macOS 目标的 CUDA Toolkit 版本。�
 | CUDA C++ 编译 | macOS 应用构建器使用 Clang、LLVM NVPTX、nvJitLink 和 nvFatbin 生成可执行文件。`--rdc` 模式会独立编译多个翻译单元，再链接为同一个 sm_86 镜像。 | RTX 3080 测试覆盖跨文件的设备函数调用、同名内部内核、设备符号初值、共享全局变量和常量，以及跨流事件同步。 [RDC 测试](../tests/cuda-rdc/) |
 | 连接 / nvJitLink 的设备 | macOS 客户端使用 CUDA 12.9 nvJitLink ABI 将单独编译的输入链接。 NVIDIA x86-64 原始链接器显示设备连接时间优化。 其输出 Cubain 可经由 CUDA Driver API 装入。 | 需要用户缓存中的 NVIDIA 12.9.86 链接。其他标题版本 ABIs 和输入格式需要单独覆盖。 |
 | NVVM和Numba | Mach-O NVVM API 接收热心和懒惰的IR模块，进行校验，并返回 PTX 和通过公众的 C ABI 进行诊断。 Numba 0.59.1 使用此路径根据需要编译 `@cuda.jit` 设备代码。 | 选择Darwin LLVM 21 和 NVPTX 或 NVIDIA 原 Linux x86-64 libNVVM 12.9.86 , 由孤立的 ELF 工人完成。 两人都为 RTX 3080. 编译了一个 Python 内核。 双方都接受外部 NVIDIA libdevice。 Python 源的执行也需要外部 nvJitLink。 CUDA C++ 编集使用单独的 NVRTC 库。 其他 Python 框架需要单独验证。 |
-| PyTorch CUDA（FP8 候选路径） | 已准备 PyTorch 2.8 补丁和测试夹具，用于 Darwin sm_86 上的逐张量 `torch._scaled_mm` 和合成 FP8 注意力块。 | PyTorch 候选构建和 RTX 3080 硬件执行尚未完成。直接 cuDNN Backend 客户端调用的是显式 C API，不代表 SDPA 自动分派。 |
+| PyTorch CUDA（FP8 推理子集） | PyTorch 2.8 的 Darwin 补丁将逐张量 `torch._scaled_mm` 调用接入 NVK cuBLASLt，并启用 PyTorch 默认分派器中的稠密 FP8 SDPA。RTX 3080 测试覆盖 18 组无 bias、12 组有 bias 的缩放矩阵乘法比对，更新缩放值的两次图重放、更新 bias 的两次图重放、KV 长度 1,024 的五种 SDPA 类型，以及三个合成注意力块。 | 这是有限的推理子集。FP8 bias 仅支持下文列出的三种 A/B 格式组合，并要求 FP16 或 BF16 的输出与 bias 类型匹配。SDPA 测试没有强制指定后端；分析器记录了补丁中的数学后端。注意力块是合成用例，并非完整模型。显式 cuDNN Backend 缩放/反缩放图是独立的 C API 路径。 |
 | cuBLAS 兼容库（`libcublas_nvk.dylib`） | 直接、步长分批和指针表分批 GEMM 接受主机或设备标量，提供标准和 64 位入口。分组 GEMM 使用主机缩放系数数组。FP32 分批三角求解使用设备指针表，支持左侧或右侧、上三角或下三角、N/T/C 和单位或非单位对角线。 | 下方各 GEMM 小节列出已验证的数据类型、运算精度和显卡。 |
-| cuBLASLt 兼容库（`libcublasLt_nvk.dylib`） | 句柄、矩阵布局、运算描述符、启发式算法选择和矩阵乘法。 | RTX 3080 上已验证 FP32、FP16、BF16 矩阵乘法和按张量缩放的 FP8 矩阵乘法。FP8 路径要求默认 epilogue 和 `FAST_ACCUM=0`。下文列出各路径的输入组合及验证范围。 |
+| cuBLASLt 兼容库（`libcublasLt_nvk.dylib`） | 句柄、矩阵布局、运算描述符、启发式算法选择和矩阵乘法。 | RTX 3080 上已验证 FP32、FP16、BF16 和逐张量缩放 FP8 矩阵乘法。FP8 回归使用 SDK 自带头文件及 NVIDIA CUDA 12.9 头文件均通过；每种头文件配置覆盖 18 组默认 epilogue 和 18 组 BIAS，每组均直接执行并重放两次 CUDA Graph。BIAS 仅支持下文列出的格式组合；需设 `FAST_ACCUM=0`。 |
 | cuDNN - 兼容的库(`libcudnn_nvk.dylib`) | 遗产 cuDNN 9 C子集用于 FP32 / FP16 / BF16 向前、向后数据、向后过滤和向后偏移， v7 算法查询和计时 FindEx ; FP32 / FP16 / BF16 Softmax forward/backward ; FP32 / FP16 / BF16 rank-4 启动 FP32 / FP16 / BF16 2D 和 3D 集合 forward/backward ,并 FP32 批次正常化推理、 训练及后退。 有限的后端 C 图形路径支持 Convolution, matmul, pointwise ADD , SUB , MUL , DIV , EXP , LOG , ABS , NEG , IDENTITY , SQRT , RSQRT , RECIPROCAL , MIN , MAX 和 ReLU , 2D 和 3D 重新标本的集合、批次正常化推理和训练 forward/backward , LayerNorm 和 RMSNorm 前向和后向，并统一 SDPA 前向和后向。 rank-4 或 rank-5 数据具有积极的不重叠的步进和打包 OIHW / OHWI 或 OIDHW / ODHWI 过滤器。 遗留描述符使用对称地划。 后端计划支持区分 pre/post 从 ARW 形状中绘制和推断组。 Matmul 支持 FP32 , FP16 或 BF16 带有匹配输入类型的存储， FP32 计算和匹配或 FP32 输出。它支持列 2 – 4, 行或列主控最后矩阵轴，有积极的不重叠步进和可选投法，并播放前导批次轴。 rank-3 通过 rank-5 产出，不重叠的长步、广播投入和独立 FP32 , FP16 或 BF16 存储。 二进制操作接受 FP32 主机卡路里。 后端 ADD , MIN ,并 MAX 接受削减 FP32 , FP16 ,并 BF16 输入 FP32 计算和输出。 虚拟减少输出使用图形工作区。 Heuristic A/INSTANT 和引擎索引 0 生成虚拟中间体、对齐工作区和变体包的计划。 | 后端 C 硬件检查覆盖了一个打碎的螺旋+bias + ReLU 图( 90 输出)、 独立的后向数据 ( 32 )、 后向过滤器 ( 54 )、 rank-2 matmul ( 4 )、 rank-3 broadcast/transposed/pitched matmul ( 8)、 rank-3 间断输出批次 ( 12 ) 和 rank-4 双轴广播 matmul+bias + ReLU ( 24 )。错误的 shapes/types、非零交织板、尺寸过低、别名、指针差错和对齐输出批次被拒绝。 NCHW/ NHWC 长步的RTX 3080 ReLU forward/backward测试通过了传统激活，alpha/beta、NAN政策、签署的零、零比塔纳恩目标、准确的内置别名和预写拒绝；CPU-参考值完全吻合。Sigmoid、tanh、剪辑的ReLU、ELU和Swish在下面传递了前向输出和梯度。 剩余激活 IDENTITY 和正轴 rank-4子集外的布局仍然打开。 Matmul 使用有文件记录的布局和零板进行 FP32 计算；没有执行或建立动态形状、 仅运行的中间体、 其他引擎索引和完整的 cuDNN 训练生态系统。 |
 | cuFFT 兼容库（`libcufft_nvk.dylib`） | 支持 cuFFT 11.4.1 ABI 的 FP32 和 FP64 一维、二维和三维实数及复数变换，包括 C2C/R2C/C2R 和 Z2Z/D2Z/Z2D。 | 支持紧凑、带跨距和批次交错的布局，以及匹配布局的原地变换。RTX 3080 测试覆盖奇偶长度、用户工作区和 CUDA Graph 重放。非 2 的幂长度不超过 512 时使用直接 DFT，更长的轴使用 Bluestein 算法。 |
 | cuSOLVER - 兼容的库(`libcusolver_nvk.dylib`) | RTX 3080测试涵盖实数和复数的Cholesky、LU、QR、对称和Hermitian eigenpairs、遗留的S/D/C/Z `gesvd`, 以及被划过的`gesvda`。 | 遗留的 `gesvd` 支持 `0 <= n <= m`、 `m <= 32` 和 `n <= 16`。 它的 Jacobi 非聚合性诊断报告在 `rwork` 中存在 Gram 残留物。 Batched Clolesky 解答处理每个矩阵的右侧。 |
@@ -229,15 +229,25 @@ GEMM 路径接受 2D 行主体或列主体布局，布局具有领先尺寸和�
 
 ### cuBLASLt 逐张量缩放 FP8 矩阵乘法
 
-在 sm_86 上，`cublasLtMatmul` 的 A、B 均支持 E4M3FN 或 E5M2，每个输入张量
-可指定一个设备端 FP32 缩放系数，默认值为 1。alpha、beta 位于主机端，
-C、D 支持 FP32、FP16 或 BF16。内核以 FP32 累加点积，乘以输入缩放系数，
-再加上 beta × C。使用默认 epilogue，并关闭快速累加。
+在 sm_86 上，`cublasLtMatmul` 的 A、B 可使用 E4M3FN 或 E5M2，并可分别提供
+设备端 FP32 标量缩放系数（省略时默认为 1）；alpha、beta 使用主机标量，C、D
+使用相同的 FP32、FP16 或 BF16 类型。默认 epilogue 支持四种 A/B 格式组合。
+逐张量缩放的计算先以 FP32 累加原始点积，再乘以 A、B 缩放系数的乘积，然后
+应用 alpha 与 beta × C。快速累加须关闭，即 `FAST_ACCUM=0`。
 
-在 RTX 3080 上，分别使用随附头文件和 NVIDIA CUDA 12.9 官方头文件编译，
-18 组数值测试均通过。覆盖全部四种输入组合、行主序与列主序、转置、分批、
-独立的 C/D 缓冲区、缩放缓冲区越界，以及原地更新缩放系数后的两次图重放。
-测试还覆盖经典 cuBLAS 句柄、默认系数 1 和互为倒数的 2¹²¹ 与 2⁻¹²¹。
+`CUBLASLT_EPILOGUE_BIAS` 支持 E4M3FN×E4M3FN、E4M3FN×E5M2 和 E5M2×E4M3FN；
+E5M2×E5M2 不提供 BIAS 能力。启用 BIAS 时 C、D 使用相同的 FP32、FP16 或 BF16
+类型，且 D 必须为列主序。bias 类型映射为：FP16 输出使用 FP16 bias、BF16 输出
+使用 BF16 bias、FP32 输出使用 BF16 bias。默认 bias 类型遵循相同映射。bias 是
+长度为 M 的连续向量，并沿 N 方向广播；批次步长为 0 时共享向量，正值时每批次
+使用独立向量。FP8 路径不支持其他 epilogue。
+
+RTX 3080 上，SDK 自带头文件和 NVIDIA CUDA 12.9 官方头文件配置均通过回归；
+每种配置有 36 组 GEMM（18 组默认 epilogue、18 组 BIAS），每组都直接执行并
+重放两次 CUDA Graph。用例覆盖四种默认 epilogue 输入组合、三种 BIAS 输入组合、
+默认及显式 bias 类型、批次/布局/转置变化、非单位缩放、非零 beta 和独立 C/D。
+启发式查询拒绝 E5M2×E5M2 BIAS 及 BIAS 下的行主序 D。无 bias 用例还覆盖无效
+缩放范围、经典 cuBLAS 句柄、默认单位缩放，以及互为倒数的 2¹²¹ 和 2⁻¹²¹。
 [回归测试源码](../tests/cublaslt_fp8_scaled.cpp)
 
 <a id="cuda-c-runtime-compilation"></a>
@@ -1065,10 +1075,14 @@ PyTorch 2.8 ' s `BatchNorm2d`训练选择cuDNN为毗连区和频道Last FP32 和
 
 #### PyTorch 原生 FP8 矩阵乘法与注意力
 
-PyTorch 2.8 在 RTX 3080 上报告计算能力 8.6。`torch._scaled_mm` 的 18 组比对均通过，
-覆盖 E4M3FN×E4M3FN、E4M3FN×E5M2 和 E5M2×E4M3FN、三种输出类型及两组缩放值。
-非默认流上的两次 CUDA Graph 重放都读到了更新后的缩放值。PyTorch 保留上游对
-E5M2×E5M2 的限制，底层 cuBLASLt C 接口已单独验证这第四种组合。
+PyTorch 2.8 在 RTX 3080 上报告计算能力 8.6。18 组无 bias 的 `torch._scaled_mm`
+比对均通过，覆盖 E4M3FN×E4M3FN、E4M3FN×E5M2 和 E5M2×E4M3FN、三种输出类型及
+两组缩放值。非默认流上的两次 CUDA Graph 重放都读到了更新后的缩放值。重链接的
+PyTorch 2.8 候选库还通过了 12 组 FP8 bias 比对，覆盖上述三种 A/B 格式组合与匹配的
+FP16 或 BF16 输出和 bias 类型，并使用非恒定列向量。另有两次非默认流图重放读取了
+更新后的 bias。测试验证框架拒绝带 bias 的 FP32 输出、输出/bias 类型不匹配、FP32
+bias 和长度不足的 bias。PyTorch 仍拒绝 E5M2×E5M2；cuBLASLt C API 仅支持该组合的
+默认 epilogue。
 
 常规调用 `torch.nn.functional.scaled_dot_product_attention` 时，
 分析器记录了 ATen 数学后端。32 个查询头、8 个 KV 头、1 个查询 token、
