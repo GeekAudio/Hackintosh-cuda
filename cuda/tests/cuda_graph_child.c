@@ -52,6 +52,103 @@ static cudaGraph_t capture_add(CUfunction kernel, cudaStream_t stream,
     return graph;
 }
 
+static cudaGraph_t wrap_child(cudaGraph_t child, cudaGraphNode_t *node)
+{
+    cudaGraph_t graph = NULL;
+    RT(cudaGraphCreate(&graph, 0));
+    RT(cudaGraphAddChildGraphNode(node, graph, NULL, 0, child));
+    return graph;
+}
+
+static cudaGraphNode_t child_node(cudaGraph_t graph)
+{
+    cudaGraphNode_t node = NULL;
+    size_t count = 1;
+    RT(cudaGraphGetNodes(graph, &node, &count));
+    ASSERT(count == 1 && node);
+    return node;
+}
+
+static void test_nested_exec_update(CUfunction kernel, cudaStream_t stream,
+                                    void *a, void *b, void *c, void *d,
+                                    uint32_t left, uint32_t right)
+{
+    cudaGraph_t first_leaf = capture_add(kernel, stream, (uintptr_t)a,
+                                        (uintptr_t)b, (uintptr_t)c);
+    cudaGraph_t next_leaf = capture_add(kernel, stream, (uintptr_t)a,
+                                        (uintptr_t)a, (uintptr_t)d);
+    cudaGraphNode_t first_child, next_child, first_parent, next_parent;
+    cudaGraph_t first_middle = wrap_child(first_leaf, &first_child);
+    cudaGraph_t next_middle = wrap_child(next_leaf, &next_child);
+    cudaGraph_t original = wrap_child(first_middle, &first_parent);
+    cudaGraph_t replacement = wrap_child(next_middle, &next_parent);
+    cudaGraphNode_t first_fill, next_fill;
+    const struct cudaMemsetParams fill = {
+        .dst = d, .value = 0, .elementSize = sizeof(uint32_t),
+        .width = 1, .height = 1
+    };
+    RT(cudaGraphAddMemsetNode(&first_fill, original, &first_parent, 1, &fill));
+    RT(cudaGraphAddMemsetNode(&next_fill, replacement, &next_parent, 1, &fill));
+    RT(cudaMemset(c, 0, sizeof(uint32_t)));
+    RT(cudaMemset(d, 0, sizeof(uint32_t)));
+
+    cudaGraphExec_t exec = NULL;
+    RT(cudaGraphInstantiateWithFlags(&exec, original, 0));
+    RT(cudaGraphNodeSetEnabled(exec, first_fill, 0));
+    RT(cudaGraphLaunch(exec, stream));
+
+    CUgraphExecUpdateResultInfo driver_info;
+    DR(cuGraphExecUpdate_v2((CUgraphExec)exec, (CUgraph)replacement, &driver_info));
+    ASSERT(driver_info.result == CU_GRAPH_EXEC_UPDATE_SUCCESS &&
+           !driver_info.errorNode && !driver_info.errorFromNode);
+    unsigned int enabled = 1;
+    RT(cudaGraphNodeGetEnabled(exec, first_fill, &enabled));
+    ASSERT(enabled == 0);
+    RT(cudaGraphLaunch(exec, stream));
+
+    /* The original child handle still resolves after whole-graph update.
+     * Further updates must preserve the arguments of both queued launches. */
+    RT(cudaGraphExecChildGraphNodeSetParams(exec, first_parent, first_middle));
+    cudaGraphExecUpdateResultInfo runtime_info;
+    RT(cudaGraphExecUpdate(exec, replacement, &runtime_info));
+    ASSERT(runtime_info.result == cudaGraphExecUpdateSuccess);
+    RT(cudaGraphDestroy(first_leaf));
+    RT(cudaGraphDestroy(next_leaf));
+    RT(cudaGraphDestroy(first_middle));
+    RT(cudaGraphDestroy(next_middle));
+
+    cudaGraph_t incompatible = NULL;
+    cudaGraphNode_t incompatible_parent = NULL, found_middle, incompatible_node;
+    cudaGraph_t incompatible_middle, incompatible_leaf;
+    RT(cudaGraphClone(&incompatible, replacement));
+    RT(cudaGraphNodeFindInClone(&incompatible_parent, next_parent, incompatible));
+    RT(cudaGraphChildGraphNodeGetGraph(incompatible_parent, &incompatible_middle));
+    found_middle = child_node(incompatible_middle);
+    RT(cudaGraphChildGraphNodeGetGraph(found_middle, &incompatible_leaf));
+    RT(cudaGraphAddEmptyNode(&incompatible_node, incompatible_leaf, NULL, 0));
+    ASSERT(cudaGraphExecUpdate(exec, incompatible, &runtime_info) ==
+           cudaErrorGraphExecUpdateFailure);
+    ASSERT(runtime_info.result == cudaGraphExecUpdateErrorTopologyChanged &&
+           runtime_info.errorNode == found_middle && !runtime_info.errorFromNode);
+    RT(cudaGraphDestroy(incompatible));
+
+    RT(cudaStreamSynchronize(stream));
+    uint32_t first = 0, next = 0;
+    RT(cudaMemcpy(&first, c, sizeof(first), cudaMemcpyDeviceToHost));
+    RT(cudaMemcpy(&next, d, sizeof(next), cudaMemcpyDeviceToHost));
+    ASSERT(first == left + right && next == 2 * left);
+
+    RT(cudaGraphDestroy(original));
+    RT(cudaGraphDestroy(replacement));
+    RT(cudaMemset(d, 0, sizeof(next)));
+    RT(cudaGraphLaunch(exec, stream));
+    RT(cudaStreamSynchronize(stream));
+    RT(cudaMemcpy(&next, d, sizeof(next), cudaMemcpyDeviceToHost));
+    ASSERT(next == 2 * left);
+    RT(cudaGraphExecDestroy(exec));
+    puts("PASS nested whole graph update preserves queued launches, original handles and failed-update rollback");
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -196,6 +293,7 @@ int main(int argc, char **argv)
     executable = NULL;
     count = 0;
     ASSERT(cudaGraphGetNodes(embedded_source, NULL, &count) == cudaErrorInvalidValue);
+    test_nested_exec_update(kernel, stream, a, b, c, d, left, right);
     DR(cuModuleUnload(module));
     RT(cudaStreamDestroy(stream));
     RT(cudaFree(a));

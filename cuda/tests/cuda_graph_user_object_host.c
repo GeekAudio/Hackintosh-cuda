@@ -220,19 +220,32 @@ static int test_exec_update_and_failed_update(void)
     CUuserObject new_object = create_object(&new_probe);
     CUuserObject failed_object = create_object(&failed_probe);
     CUgraph original = NULL, replacement = NULL, incompatible = NULL;
+    CUgraph original_child = NULL, replacement_child = NULL;
+    CUgraphNode child = NULL;
     CUgraphExec exec = NULL;
     CUgraphExecUpdateResultInfo info;
 
     passed &= check(cuGraphCreate(&original, 0) == CUDA_SUCCESS &&
-                    cuGraphRetainUserObject(original, old_object, 1,
-                                            CU_GRAPH_USER_OBJECT_MOVE) == CUDA_SUCCESS,
-                    "original graph owns old exec reference");
+                    cuGraphCreate(&original_child, 0) == CUDA_SUCCESS &&
+                    cuGraphRetainUserObject(original_child, old_object, 1,
+                                            CU_GRAPH_USER_OBJECT_MOVE) == CUDA_SUCCESS &&
+                    cuGraphAddChildGraphNode(&child, original, NULL, 0,
+                                            original_child) == CUDA_SUCCESS &&
+                    cuGraphDestroy(original_child) == CUDA_SUCCESS,
+                    "original nested graph owns old exec reference");
     passed &= check(cuGraphInstantiateWithFlags(&exec, original, 0) == CUDA_SUCCESS,
                     "instantiate original user-object graph");
+    fixture_submission = 200;
+    passed &= check(cuGraphLaunch(exec, NULL) == CUDA_SUCCESS,
+                    "launch original nested graph before whole update");
     passed &= check(cuGraphCreate(&replacement, 0) == CUDA_SUCCESS &&
-                    cuGraphRetainUserObject(replacement, new_object, 1,
-                                            CU_GRAPH_USER_OBJECT_MOVE) == CUDA_SUCCESS,
-                    "replacement graph owns new reference");
+                    cuGraphCreate(&replacement_child, 0) == CUDA_SUCCESS &&
+                    cuGraphRetainUserObject(replacement_child, new_object, 1,
+                                            CU_GRAPH_USER_OBJECT_MOVE) == CUDA_SUCCESS &&
+                    cuGraphAddChildGraphNode(&child, replacement, NULL, 0,
+                                            replacement_child) == CUDA_SUCCESS &&
+                    cuGraphDestroy(replacement_child) == CUDA_SUCCESS,
+                    "replacement nested graph owns new reference");
     passed &= check(cuGraphExecUpdate_v2(exec, replacement, &info) == CUDA_SUCCESS &&
                     info.result == CU_GRAPH_EXEC_UPDATE_SUCCESS,
                     "successful exec update replaces object references");
@@ -241,10 +254,6 @@ static int test_exec_update_and_failed_update(void)
                     cuGraphRetainUserObject(incompatible, failed_object, 1,
                                             CU_GRAPH_USER_OBJECT_MOVE) == CUDA_SUCCESS,
                     "incompatible graph owns failure-case reference");
-    CUgraphNode empty_node = NULL;
-    passed &= check(cuGraphAddEmptyNode(&empty_node, incompatible, NULL, 0) ==
-                        CUDA_SUCCESS,
-                    "make candidate topology incompatible");
     passed &= check(cuGraphExecUpdate_v2(exec, incompatible, &info) != CUDA_SUCCESS &&
                     info.result == CU_GRAPH_EXEC_UPDATE_ERROR_TOPOLOGY_CHANGED,
                     "failed exec update reports topology change");
@@ -252,8 +261,13 @@ static int test_exec_update_and_failed_update(void)
     passed &= check(cuGraphDestroy(original) == CUDA_SUCCESS,
                     "destroy original source after update");
     original = NULL;
+    nvk_graph_reap_user_object_leases(fixture_context, 199);
+    passed &= check(!probe_called(&old_probe),
+                    "successful update retains old nested reference during launch");
+    nvk_graph_reap_user_object_leases(fixture_context, 200);
     passed &= check(wait_for_probe(&old_probe),
-                    "successful update releases old exec reference");
+                    "old nested reference is released at launch completion");
+    fixture_submission = 0;
     passed &= check(cuGraphDestroy(incompatible) == CUDA_SUCCESS,
                     "destroy failed candidate source graph");
     incompatible = NULL;
@@ -1049,6 +1063,13 @@ CUresult cuLaunchKernel(CUfunction function, unsigned int gx, unsigned int gy,
     memcpy(&fixture_kernel_value1, parameters[1], sizeof(fixture_kernel_value1));
     ++fixture_kernel_launches;
     return CUDA_SUCCESS;
+}
+
+CUresult cuMemcpy3DAsync_v2(const CUDA_MEMCPY3D *copy, CUstream stream)
+{
+    (void)copy;
+    (void)stream;
+    return CUDA_ERROR_NOT_SUPPORTED;
 }
 
 CUresult cuMemcpyHtoDAsync_v2(CUdeviceptr destination, const void *source,

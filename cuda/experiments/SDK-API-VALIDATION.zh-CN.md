@@ -193,7 +193,19 @@ Kernel 节点查询报告支持的集、 合作启动和优先属性。 Driver �
 
 Driver 和 Runtime 子节点嵌入其输入图的深处副本。 验证快照将嵌入节点和依赖性，而执行文件保留了在源图销毁后重播所需的工作。 RTX 3080 回归将两个独立的矢量进行跨子边界的添加，并检查嵌入的克隆映射和所有权。 嵌入的图形不包括分配和自由节点。 [子图回归](../tests/cuda_graph_child.c)
 
-图节点删除后，事件边缘将被删除，并保留在编辑前的即时执行。 节点删除可以在图表中找到，没有分配或空节点。 可执行的子参数替换会接受相同的节点顺序、 类型和边缘。 它会保留以前的快照，直到执行文件被销毁。RTX 3080 回归校验了两个围绕替换键排队的启动。 即使当源图被编辑和销毁时 , 也会出现不同的字节。 以子节点的全可执行更新仍然打开。 [图形突变回归](../tests/cuda_graph_mutation.c) / [CUDA 12.9 Runtime 图APIs](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__GRAPH.html)
+删除图节点时会移除与其相连的依赖边，已实例化的可执行图仍可运行。
+无内存分配和释放节点的图支持节点删除。替换可执行图中的子图要求节点
+顺序、类型和依赖一致。RTX 3080 回归测试验证了替换前后排队的两次启动，
+即使源图被编辑和销毁，各自仍写入预期的字节。
+[图变更回归测试](../tests/cuda_graph_mutation.c)
+
+Driver `cuGraphExecUpdate` 和 Runtime `cudaGraphExecUpdate` 支持整体更新
+可执行图中的多层子图。更新成功时安装完整的执行快照，并保留原始节点句柄
+和启用状态。子图拓扑不兼容时，原执行图仍可启动。替换下来的快照在已排队
+的启动完成后释放。使用 NVIDIA CUDA 12.9 官方头文件的 RTX 3080 测试覆盖
+两层子图、更新前后不同的 GPU 输出，以及拒绝更新且销毁源图后的重放。
+主机测试验证了嵌套用户对象的生命周期。
+[RTX 3080 测试](../tests/cuda_graph_child.c) · [主机测试](../tests/cuda_graph_user_object_host.c) · [CUDA 12.9 Runtime 图接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__GRAPH.html)
 
 通用 Driver 和 Runtime 节点设置器可以在克隆所有权下替换源子子图。 先前的即时执行器保留了它们的快照。 RTX 3080 测试检查了重新恢复之前和之后的嵌套启动输出以及保留参数字节的处理。 [源子节点更新测试](../tests/cuda_graph_node_set_params.c)
 

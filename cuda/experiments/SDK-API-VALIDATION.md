@@ -377,13 +377,22 @@ exclude allocation and free nodes.
 
 Graph node deletion removes the incident edges and preserves executions
 instantiated before the edit. Node deletion is available on graphs without
-allocation or free nodes. Executable child parameter replacement accepts the
-same node order, types and edges. It keeps previous snapshots until the
-executable is destroyed. The RTX 3080 regression verifies that two launches
-queued around a replacement write different expected bytes, even when the
-source graph is edited and destroyed. Whole-executable update with child
-nodes remains open.
-[Graph mutation regression](../tests/cuda_graph_mutation.c) · [CUDA 12.9 Runtime Graph APIs](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__GRAPH.html)
+allocation or free nodes. Executable child replacement accepts the same
+node order, types and dependencies. The RTX 3080 regression verifies that
+two launches queued around a replacement write different expected bytes
+after source graph edits and destruction.
+[Graph mutation regression](../tests/cuda_graph_mutation.c)
+
+Driver `cuGraphExecUpdate` and Runtime `cudaGraphExecUpdate` also accept
+compatible changes inside nested child graphs. The update installs a
+complete snapshot and preserves the original node handles and enabled
+states. An incompatible child topology leaves the live executable intact.
+Replaced snapshots are reclaimed after their queued launches complete.
+Tests against NVIDIA CUDA 12.9 headers cover two levels of child graphs,
+distinct GPU outputs for launches queued before and after an update,
+and relaunch after a rejected update and source destruction. A host test
+checks nested user-object lifetimes at launch completion.
+[RTX 3080 test](../tests/cuda_graph_child.c) · [Host test](../tests/cuda_graph_user_object_host.c) · [CUDA 12.9 Runtime Graph APIs](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__GRAPH.html)
 
 The generic Driver and Runtime node setters can replace a source child
 graph under clone ownership. Previously instantiated executables retain
