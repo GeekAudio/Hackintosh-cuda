@@ -318,8 +318,74 @@ double gelu_reference(double x, bool tanh_approximation, bool backward) {
     return cdf + 0.5 * x * k * (1.0 + 3.0 * 0.044715 * x * x) * sech * sech;
 }
 
-template <typename Storage, cudnnDataType_t Type>
-void run_pointwise_gelu(Handle &handle, const char *name, int rank, bool backward) {
+constexpr float kReluLower = -0.5f;
+constexpr float kReluUpper = 1.75f;
+constexpr float kReluSlope = 0.125f;
+constexpr float kEluAlpha = 1.5f;
+constexpr float kSoftplusBeta = 1.75f;
+constexpr float kSwishBeta = 1.25f;
+
+cudnn_frontend::graph::Pointwise_attributes activation_attributes(
+    cudnn_frontend::PointwiseMode_t mode) {
+    using Mode = cudnn_frontend::PointwiseMode_t;
+    cudnn_frontend::graph::Pointwise_attributes attributes;
+    attributes.set_mode(mode);
+    switch (mode) {
+    case Mode::RELU_BWD:
+        attributes.set_relu_lower_clip(kReluLower).set_relu_upper_clip(kReluUpper)
+                  .set_relu_lower_clip_slope(kReluSlope);
+        break;
+    case Mode::ELU_BWD:
+        attributes.set_elu_alpha(kEluAlpha);
+        break;
+    case Mode::SOFTPLUS_FWD:
+    case Mode::SOFTPLUS_BWD:
+        attributes.set_softplus_beta(kSoftplusBeta);
+        break;
+    case Mode::SWISH_BWD:
+        attributes.set_swish_beta(kSwishBeta);
+        break;
+    default:
+        break;
+    }
+    return attributes;
+}
+
+double activation_reference(cudnn_frontend::PointwiseMode_t mode, double x) {
+    using Mode = cudnn_frontend::PointwiseMode_t;
+    if (std::isnan(x))
+        return x;
+    switch (mode) {
+    case Mode::GELU_FWD: return gelu_reference(x, false, false);
+    case Mode::GELU_APPROX_TANH_FWD: return gelu_reference(x, true, false);
+    case Mode::GELU_BWD: return gelu_reference(x, false, true);
+    case Mode::GELU_APPROX_TANH_BWD: return gelu_reference(x, true, true);
+    case Mode::RELU_BWD: return x < kReluLower ? kReluSlope : (x < kReluUpper ? 1.0 : 0.0);
+    case Mode::ELU_BWD: return x >= 0.0 ? 1.0 : kEluAlpha * std::exp(x);
+    case Mode::TANH_BWD: {
+        const double cosh_x = std::cosh(x);
+        return 1.0 / (cosh_x * cosh_x);
+    }
+    case Mode::SIGMOID_BWD: {
+        const double cosh_half_x = std::cosh(x / 2.0);
+        return 1.0 / (4.0 * cosh_half_x * cosh_half_x);
+    }
+    case Mode::SOFTPLUS_FWD:
+        return std::max(0.0, x) + std::log1p(std::exp(-kSoftplusBeta * std::abs(x))) / kSoftplusBeta;
+    case Mode::SOFTPLUS_BWD: return 1.0 / (1.0 + std::exp(-kSoftplusBeta * x));
+    case Mode::SWISH_BWD: {
+        const double scaled = kSwishBeta * x;
+        const double sigmoid = 1.0 / (1.0 + std::exp(-scaled));
+        return std::isinf(scaled) ? sigmoid : sigmoid + scaled * sigmoid * (1.0 - sigmoid);
+    }
+    default: throw std::runtime_error("unexpected activation in reference calculation");
+    }
+}
+
+template <typename Storage, cudnnDataType_t Type, size_t ModeCount>
+void run_pointwise_activation(Handle &handle, const char *name, int rank,
+                              bool backward, const char *label,
+                              const std::array<cudnn_frontend::PointwiseMode_t, ModeCount> &modes) {
     namespace fe = cudnn_frontend;
     constexpr size_t columns = 8, input_stride = 10, output_stride = 12;
     const float inf = std::numeric_limits<float>::infinity();
@@ -363,14 +429,9 @@ void run_pointwise_gelu(Handle &handle, const char *name, int rank, bool backwar
         dy = graph.tensor(fe::graph::Tensor_attributes().set_dim(gradient_shape)
             .set_stride(strides(2 * columns, 2)).set_data_type(fe::DataType_t::FLOAT));
     }
-    constexpr std::array forward_modes{fe::PointwiseMode_t::GELU_FWD,
-                                       fe::PointwiseMode_t::GELU_APPROX_TANH_FWD};
-    constexpr std::array backward_modes{fe::PointwiseMode_t::GELU_BWD,
-                                        fe::PointwiseMode_t::GELU_APPROX_TANH_BWD};
-    const auto &modes = backward ? backward_modes : forward_modes;
-    std::array<std::shared_ptr<fe::graph::Tensor_attributes>, forward_modes.size()> outputs;
+    std::array<std::shared_ptr<fe::graph::Tensor_attributes>, ModeCount> outputs;
     for (size_t op = 0; op < modes.size(); ++op) {
-        auto attributes = fe::graph::Pointwise_attributes().set_mode(modes[op]);
+        auto attributes = activation_attributes(modes[op]);
         outputs[op] = backward ? graph.pointwise(dy, x, attributes) : graph.pointwise(x, attributes);
         outputs[op]->set_output(true).set_data_type(storage).set_dim(dimensions)
             .set_stride(strides(output_stride, 1));
@@ -396,28 +457,30 @@ void run_pointwise_gelu(Handle &handle, const char *name, int rank, bool backwar
     std::array<Storage, output_stride * 2> actual;
     const Storage sentinel = encode(99.0f);
     actual.fill(sentinel);
-    Buffer exact_device(sizeof(actual)), tanh_device(sizeof(actual));
-    const std::array devices{exact_device.ptr, tanh_device.ptr};
-    for (void *ptr : devices)
-        check(cudaMemcpy(ptr, actual.data(), sizeof(actual), cudaMemcpyHostToDevice));
+    std::array<std::unique_ptr<Buffer>, ModeCount> devices;
     std::unordered_map<std::shared_ptr<fe::graph::Tensor_attributes>, void *> bindings{
-        {x, x_device.ptr}, {outputs[0], devices[0]}, {outputs[1], devices[1]}};
+        {x, x_device.ptr}};
+    for (size_t op = 0; op < modes.size(); ++op) {
+        devices[op] = std::make_unique<Buffer>(sizeof(actual));
+        check(cudaMemcpy(devices[op]->ptr, actual.data(), sizeof(actual), cudaMemcpyHostToDevice));
+        bindings.emplace(outputs[op], devices[op]->ptr);
+    }
     if (backward) {
         check(cudaMemcpy(dy_device.ptr, gradient.data(), sizeof(gradient), cudaMemcpyHostToDevice));
         bindings.emplace(dy, dy_device.ptr);
     }
     auto verify = [&] {
         for (size_t op = 0; op < modes.size(); ++op) {
-            check(cudaMemcpy(actual.data(), devices[op], sizeof(actual), cudaMemcpyDeviceToHost));
+            check(cudaMemcpy(actual.data(), devices[op]->ptr, sizeof(actual), cudaMemcpyDeviceToHost));
             for (size_t i = 0; i < actual.size(); ++i) {
                 const size_t column = i % output_stride, row = i / output_stride;
                 if (column >= columns) {
                     if (actual[i] != sentinel)
-                        throw std::runtime_error("GELU modified output padding");
+                        throw std::runtime_error("pointwise activation modified output padding");
                     continue;
                 }
                 const double value = decode(input[row * input_stride + column]);
-                const double reference = gelu_reference(value, op != 0, backward) *
+                const double reference = activation_reference(modes[op], value) *
                                          (backward ? gradient[2 * column] : 1.0);
                 const float expected = decode(encode(static_cast<float>(reference)));
                 const float result = decode(actual[i]);
@@ -430,9 +493,9 @@ void run_pointwise_gelu(Handle &handle, const char *name, int rank, bool backwar
                 else if (std::isfinite(expected) && std::isfinite(result))
                     matches = std::fabs(result - expected) <= tolerance;
                 if (!matches) {
-                    std::fprintf(stderr, "GELU %s mode %zu input %.9g: %.9g, expected %.9g\n",
-                                 name, op, value, result, expected);
-                    throw std::runtime_error("cuDNN Frontend GELU numerical mismatch");
+                    std::fprintf(stderr, "%s %s mode %zu input %.9g: %.9g, expected %.9g\n",
+                                 label, name, op, value, result, expected);
+                    throw std::runtime_error("cuDNN Frontend activation numerical mismatch");
                 }
             }
         }
@@ -456,8 +519,32 @@ void run_pointwise_gelu(Handle &handle, const char *name, int rank, bool backwar
         check(cudnnSetStream(handle.value, nullptr));
     }
     std::printf("PASS NVIDIA cuDNN Frontend %s, %s rank-%d strided tensors, %zu values per mode%s\n",
-                backward ? "GELU_BWD/GELU_APPROX_TANH_BWD" : "GELU_FWD/GELU_APPROX_TANH_FWD",
+                label,
                 name, rank, values.size(), backward ? ", broadcast FP32 dY and CUDA Graph replay" : "");
+}
+
+template <typename Storage, cudnnDataType_t Type>
+void run_pointwise_gelu(Handle &handle, const char *name, int rank, bool backward) {
+    using Mode = cudnn_frontend::PointwiseMode_t;
+    if (backward)
+        run_pointwise_activation<Storage, Type>(handle, name, rank, true,
+            "GELU_BWD/GELU_APPROX_TANH_BWD",
+            std::array{Mode::GELU_BWD, Mode::GELU_APPROX_TANH_BWD});
+    else
+        run_pointwise_activation<Storage, Type>(handle, name, rank, false,
+            "GELU_FWD/GELU_APPROX_TANH_FWD",
+            std::array{Mode::GELU_FWD, Mode::GELU_APPROX_TANH_FWD});
+}
+
+template <typename Storage, cudnnDataType_t Type>
+void run_other_pointwise_activations(Handle &handle, const char *name, int rank) {
+    using Mode = cudnn_frontend::PointwiseMode_t;
+    run_pointwise_activation<Storage, Type>(handle, name, rank, false,
+        "SOFTPLUS_FWD", std::array{Mode::SOFTPLUS_FWD});
+    run_pointwise_activation<Storage, Type>(handle, name, rank, true,
+        "RELU/TANH/SIGMOID/ELU/SOFTPLUS/SWISH_BWD",
+        std::array{Mode::RELU_BWD, Mode::TANH_BWD, Mode::SIGMOID_BWD,
+                   Mode::ELU_BWD, Mode::SOFTPLUS_BWD, Mode::SWISH_BWD});
 }
 
 template <typename Destination = uint16_t>
@@ -1589,6 +1676,9 @@ void run() {
     run_pointwise_gelu<float, CUDNN_DATA_FLOAT>(handle, "FP32", 2, true);
     run_pointwise_gelu<uint16_t, CUDNN_DATA_HALF>(handle, "FP16", 4, true);
     run_pointwise_gelu<uint16_t, CUDNN_DATA_BFLOAT16>(handle, "BF16", 5, true);
+    run_other_pointwise_activations<float, CUDNN_DATA_FLOAT>(handle, "FP32", 2);
+    run_other_pointwise_activations<uint16_t, CUDNN_DATA_HALF>(handle, "FP16", 4);
+    run_other_pointwise_activations<uint16_t, CUDNN_DATA_BFLOAT16>(handle, "BF16", 5);
     run_convolution_gradients(handle, CUDNN_DATA_HALF);
     run_convolution_gradients(handle, CUDNN_DATA_BFLOAT16);
     run_convolution_gradients(handle, CUDNN_DATA_HALF, true);

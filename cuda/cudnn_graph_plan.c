@@ -1495,8 +1495,8 @@ static cudnnStatus_t read_operation(cudnnBackendDescriptor_t descriptor,
                 node->view.pointwise_mode != CUDNN_POINTWISE_SWISH_FWD &&
                 node->view.pointwise_mode != CUDNN_POINTWISE_GELU_FWD &&
                 node->view.pointwise_mode != CUDNN_POINTWISE_GELU_APPROX_TANH_FWD &&
-                node->view.pointwise_mode != CUDNN_POINTWISE_GELU_BWD &&
-                node->view.pointwise_mode != CUDNN_POINTWISE_GELU_APPROX_TANH_BWD &&
+                node->view.pointwise_mode != CUDNN_POINTWISE_SOFTPLUS_FWD &&
+                !nvk_cudnn_pointwise_mode_is_backward(node->view.pointwise_mode) &&
                 !pointwise_mode_is_comparison(node->view.pointwise_mode) &&
                 node->view.pointwise_mode != CUDNN_POINTWISE_GEN_INDEX &&
                 node->view.pointwise_mode != CUDNN_POINTWISE_BINARY_SELECT)
@@ -1579,6 +1579,14 @@ static cudnnStatus_t read_operation(cudnnBackendDescriptor_t descriptor,
                                         1.0f, &node->view.swish_beta);
             if (status != CUDNN_STATUS_SUCCESS)
                 return status;
+            if (node->view.pointwise_mode == CUDNN_POINTWISE_SOFTPLUS_FWD ||
+                node->view.pointwise_mode == CUDNN_POINTWISE_SOFTPLUS_BWD) {
+                status = get_optional_float(pointwise_descriptor,
+                                            CUDNN_ATTR_POINTWISE_SOFTPLUS_BETA,
+                                            1.0f, &node->view.softplus_beta);
+                if (status != CUDNN_STATUS_SUCCESS)
+                    return status;
+            }
             status = get_optional_float(descriptor,
                                         CUDNN_ATTR_OPERATION_POINTWISE_ALPHA1,
                                         1.0f, &node->view.alpha1);
@@ -2265,7 +2273,8 @@ static cudnnStatus_t validate_pointwise_node(const nvk_cudnn_graph_node_view *no
         !tensor_has_nonoverlapping_positive_strides(&node->y))
         return CUDNN_STATUS_NOT_SUPPORTED;
 
-    if (!generate_index && !comparison && !select && !backward && rank < 3)
+    if (!generate_index && !comparison && !select && !backward &&
+        mode != CUDNN_POINTWISE_SOFTPLUS_FWD && rank < 3)
         return CUDNN_STATUS_NOT_SUPPORTED;
 
     if (generate_index) {
@@ -4800,9 +4809,10 @@ static cudnnStatus_t finalize_engine_heuristics(
     return CUDNN_STATUS_SUCCESS;
 }
 
-/* The value encodes a one-byte kernel ABI mask followed by the image SHA-256.
-   Keep the bit assignments stable within this cache format version. */
-static const char cache_json_key[] = "\"nvk-cudnn-kernel-cache-v1\"";
+/* V1 uses one mask byte. V2 adds a high byte before the existing low
+   byte. Both retain stable bit assignments and the image SHA-256. */
+static const char cache_json_key_v1[] = "\"nvk-cudnn-kernel-cache-v1\"";
+static const char cache_json_key_v2[] = "\"nvk-cudnn-kernel-cache-v2\"";
 static const char cache_hex[] = "0123456789abcdef";
 
 static bool cache_json_consume(const char **position, const char *end,
@@ -4820,8 +4830,8 @@ static bool cache_json_consume(const char **position, const char *end,
 static cudnnStatus_t parse_kernel_cache_json(
     nvk_compiled_kernel_cache *cache, const char *json, size_t length)
 {
-    _Static_assert(NVK_CUDNN_POINTWISE_KERNEL_COUNT <= CHAR_BIT,
-                   "cache format stores one byte of kernel kinds");
+    _Static_assert(NVK_CUDNN_POINTWISE_KERNEL_COUNT <= 16,
+                   "cache format stores at most two mask bytes");
     if (!json || !length)
         return CUDNN_STATUS_INVALID_VALUE;
     const char *end = json + length;
@@ -4829,16 +4839,21 @@ static cudnnStatus_t parse_kernel_cache_json(
         --end;
     if (!cache_json_consume(&json, end, "{"))
         return CUDNN_STATUS_INVALID_VALUE;
-    if (!cache_json_consume(&json, end, cache_json_key))
-        return CUDNN_STATUS_SERIALIZATION_VERSION_MISMATCH;
+    size_t mask_bytes = 1;
+    if (!cache_json_consume(&json, end, cache_json_key_v1)) {
+        if (!cache_json_consume(&json, end, cache_json_key_v2))
+            return CUDNN_STATUS_SERIALIZATION_VERSION_MISMATCH;
+        mask_bytes = 2;
+    }
     if (!cache_json_consume(&json, end, ":") ||
         !cache_json_consume(&json, end, "\""))
         return CUDNN_STATUS_INVALID_VALUE;
 
-    unsigned char record[1 + NVK_CUDA_MODULE_SHA256_SIZE];
-    if ((size_t)(end - json) < 2 * sizeof(record))
+    unsigned char record[2 + NVK_CUDA_MODULE_SHA256_SIZE];
+    const size_t record_size = mask_bytes + NVK_CUDA_MODULE_SHA256_SIZE;
+    if ((size_t)(end - json) < 2 * record_size)
         return CUDNN_STATUS_INVALID_VALUE;
-    for (size_t i = 0; i < sizeof(record); ++i) {
+    for (size_t i = 0; i < record_size; ++i) {
         const char *high = memchr(cache_hex, *json++, 16);
         const char *low = memchr(cache_hex, *json++, 16);
         if (!high || !low)
@@ -4848,11 +4863,13 @@ static cudnnStatus_t parse_kernel_cache_json(
     if (json == end || *json++ != '"' || !cache_json_consume(&json, end, "}") ||
         !cache_json_consume(&json, end, "") || json != end)
         return CUDNN_STATUS_INVALID_VALUE;
-    const unsigned mask = record[0];
+    unsigned mask = record[0];
+    if (mask_bytes == 2)
+        mask = (mask << 8) | record[1];
     if (mask >= (1u << NVK_CUDNN_POINTWISE_KERNEL_COUNT))
         return CUDNN_STATUS_SERIALIZATION_VERSION_MISMATCH;
     if (!mask) {
-        for (size_t i = 1; i < sizeof(record); ++i)
+        for (size_t i = mask_bytes; i < record_size; ++i)
             if (record[i] != 0)
                 return CUDNN_STATUS_INVALID_VALUE;
     }
@@ -4860,7 +4877,7 @@ static cudnnStatus_t parse_kernel_cache_json(
     cache->kernel_mask = mask;
     cache->entry_count = __builtin_popcount(mask);
     cache->pending_restore = mask != 0;
-    memcpy(cache->image_digest, record + 1, sizeof(cache->image_digest));
+    memcpy(cache->image_digest, record + mask_bytes, sizeof(cache->image_digest));
     return CUDNN_STATUS_SUCCESS;
 }
 
@@ -4868,14 +4885,20 @@ static cudnnStatus_t get_kernel_cache_json(
     const nvk_compiled_kernel_cache *cache, int64_t *element_count, void *output)
 {
     const int64_t capacity = *element_count;
-    char json[sizeof(cache_json_key) + 5 + 2 * (1 + NVK_CUDA_MODULE_SHA256_SIZE)];
+    char json[sizeof(cache_json_key_v2) + 5 + 2 * (2 + NVK_CUDA_MODULE_SHA256_SIZE)];
     char *cursor = json;
+    const bool wide_mask = cache->kernel_mask > UINT8_MAX;
+    const char *key = wide_mask ? cache_json_key_v2 : cache_json_key_v1;
     *cursor++ = '{';
-    memcpy(cursor, cache_json_key, sizeof(cache_json_key) - 1);
-    cursor += sizeof(cache_json_key) - 1;
+    memcpy(cursor, key, sizeof(cache_json_key_v2) - 1);
+    cursor += sizeof(cache_json_key_v2) - 1;
     *cursor++ = ':';
     *cursor++ = '"';
-    *cursor++ = cache_hex[cache->kernel_mask >> 4];
+    if (wide_mask) {
+        *cursor++ = cache_hex[(cache->kernel_mask >> 12) & 15];
+        *cursor++ = cache_hex[(cache->kernel_mask >> 8) & 15];
+    }
+    *cursor++ = cache_hex[(cache->kernel_mask >> 4) & 15];
     *cursor++ = cache_hex[cache->kernel_mask & 15];
     for (size_t i = 0; i < sizeof(cache->image_digest); ++i) {
         unsigned char byte = cache->image_digest[i];

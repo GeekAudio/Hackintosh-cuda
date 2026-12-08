@@ -169,6 +169,16 @@ forward and backward GELU entries and reuses them for other shapes.
 Run `make -C cuda test-cudnn-frontend test-cudnn-dynamic-shape` with
 `CUDNN_FRONTEND_CPPFLAGS` pointing to the official headers.
 
+The `nvk_cudnn_pointwise_activation_v1` entry executes Softplus forward and
+ReLU, tanh, sigmoid, ELU, Softplus and Swish backward. It uses the existing
+160-byte strided parameter block with Softplus beta in the former trailing
+padding. It supports FP32, FP16 and BF16 storage with FP32 arithmetic.
+Backward operations take separate X and dY tensors and support dY
+broadcast. Tests use rank-2, rank-4 and rank-5 tensors and cover padded
+strides, infinities, NaNs and CUDA Graph replay after changing dY. Dynamic
+kernel caches use the two-byte v2 mask when they contain the new entry.
+Caches containing only the previous entries keep the one-byte v1 format.
+
 The pointwise image was built with Apple Clang 21.0.0, NVPTX-enabled LLVM
 `llc` 22.1.8 and nvJitLink 12.9.86.
 
@@ -181,10 +191,10 @@ CLANG=clang LLC=llc ./cuda/kernels/cudnn/build_pointwise_ptx.sh
 | File | SHA-256 |
 | --- | --- |
 | `cuda/kernels/philox4x32.h` | `6fcf360b96937075c35ba4cfb7f5267b0d0807822e18d34009e33d5d52c1bab6` |
-| `pointwise_f32.cu` | `d048b173d5b81a656fd34dfd6cf1d710195d71f2aa60a2073bd4e049649e419f` |
-| `pointwise_abi.h` | `6df792ca5be80ac87243bf68defd20980efc64736ca0e70be0eb21efdf105430` |
-| `pointwise_f32.ptx` | `f88d2879afa97d74a9f4de5fde696dfe54d31ef3dbc0aef512ac184762719f17` |
-| `pointwise_f32.sm_86.cubin` | `f455184d592b20c08928649f04a82bbed9b9f6408d0d75999b555f63f4846bec` |
+| `pointwise_f32.cu` | `2b7eb093b970a5d549b3f81458885b5515f5ff0905a01cb0fd547a22a8c8d909` |
+| `pointwise_abi.h` | `3c01bd8057287b1369db9ca04e49c83d31141533d71f3a6721068d83fb47ca3e` |
+| `pointwise_f32.ptx` | `cdfc429e11e893710bf6744c6629456b245e7d86e6d3caa63457a2ef4a60f4b3` |
+| `pointwise_f32.sm_86.cubin` | `1941076ca4b6f8c3ee517b3cc553c6020bc2e16da384283ca20acdab2a4aba14` |
 
 ## Legacy activation forward and backward
 

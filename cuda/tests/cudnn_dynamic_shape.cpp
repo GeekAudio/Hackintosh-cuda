@@ -633,7 +633,9 @@ void run_cached_pointwise(cudnnHandle_t handle, cudaStream_t stream,
                 expected.logical()[index] = input.logical()[index] * (cdf + x * density);
             } else {
                 expected.logical()[index] = activation == fe::PointwiseMode_t::GELU_FWD
-                    ? static_cast<float>(x * cdf) : std::max(0.0f, x);
+                    ? static_cast<float>(x * cdf) : activation == fe::PointwiseMode_t::SOFTPLUS_FWD
+                    ? static_cast<float>(std::log1p(std::exp(static_cast<double>(x))))
+                    : std::max(0.0f, x);
             }
             logical[index] = true;
         }
@@ -801,9 +803,25 @@ void restore_kernel_cache(const char *path) {
     run_cached_pointwise(handle.value, stream.value, reread, 4, 6, 9, true, gelu_backward);
     std::puts("PASS extended cache reserializes dense, strided and GELU forward/backward entries");
 
+    const auto softplus = fe::PointwiseMode_t::SOFTPLUS_FWD;
+    run_cached_pointwise(handle.value, stream.value, reread, 4, 7, 9, false, softplus);
+    expect_cache(*reread, 5, 1);
+    std::string wide_record;
+    check(reread->to_json(wide_record), "serialize cache containing softplus");
+    if (wide_record.find("nvk-cudnn-kernel-cache-v2") == std::string::npos)
+        throw std::runtime_error("activation cache did not serialize the wider mask");
+    auto wide_cache = std::make_shared<fe::KernelCache>();
+    check(wide_cache->from_json(wide_record), "read cache containing softplus");
+    check(wide_cache->build(nullptr), "finalize cache containing softplus");
+    expect_cache(*wide_cache, 5, 0);
+    run_cached_pointwise(handle.value, stream.value, wide_cache, 7, 9, 11, true, softplus);
+    run_cached_pointwise(handle.value, stream.value, wide_cache, 4, 6, 9, true, gelu_backward);
+    expect_cache(*wide_cache, 5, 0);
+    std::puts("PASS activation cache restores a wider mask with prior kernel entries");
+
     expect_restore_rejection(record.substr(0, record.size() - 1), CUDNN_STATUS_INVALID_VALUE);
     std::string other_version = record;
-    other_version.at(other_version.find("-v1") + 2) = '2';
+    other_version.at(other_version.find("-v1") + 2) = '3';
     expect_restore_rejection(other_version, CUDNN_STATUS_SERIALIZATION_VERSION_MISMATCH);
     std::string wrong_digest = record;
     char &digit = wrong_digest.at(wrong_digest.size() - 3);

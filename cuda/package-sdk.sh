@@ -2727,10 +2727,11 @@ verify_nvptx_fixture "$pointwise_fixture.ptx" nvk_cudnn_pointwise_softmax_v1
 verify_nvptx_fixture "$pointwise_fixture.ptx" nvk_cudnn_rng_bernoulli_v1
 verify_nvptx_fixture "$pointwise_fixture.ptx" nvk_cudnn_pointwise_gelu_v1
 verify_nvptx_fixture "$pointwise_fixture.ptx" nvk_cudnn_pointwise_gelu_backward_v1
-verify_sha256 "$pointwise_fixture.cu" d048b173d5b81a656fd34dfd6cf1d710195d71f2aa60a2073bd4e049649e419f
-verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/pointwise_abi.h" 6df792ca5be80ac87243bf68defd20980efc64736ca0e70be0eb21efdf105430
-verify_sha256 "$pointwise_fixture.ptx" f88d2879afa97d74a9f4de5fde696dfe54d31ef3dbc0aef512ac184762719f17
-verify_sha256 "$pointwise_fixture.sm_86.cubin" f455184d592b20c08928649f04a82bbed9b9f6408d0d75999b555f63f4846bec
+verify_nvptx_fixture "$pointwise_fixture.ptx" nvk_cudnn_pointwise_activation_v1
+verify_sha256 "$pointwise_fixture.cu" 2b7eb093b970a5d549b3f81458885b5515f5ff0905a01cb0fd547a22a8c8d909
+verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/pointwise_abi.h" 3c01bd8057287b1369db9ca04e49c83d31141533d71f3a6721068d83fb47ca3e
+verify_sha256 "$pointwise_fixture.ptx" cdfc429e11e893710bf6744c6629456b245e7d86e6d3caa63457a2ef4a60f4b3
+verify_sha256 "$pointwise_fixture.sm_86.cubin" 1941076ca4b6f8c3ee517b3cc553c6020bc2e16da384283ca20acdab2a4aba14
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_pointwise_strided_v3 --parameter-size 160 \
     --ptx "$pointwise_fixture.ptx" --cubin "$pointwise_fixture.sm_86.cubin" ||
@@ -2759,6 +2760,10 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_pointwise_gelu_backward_v1 --parameter-size 160 \
     --ptx "$pointwise_fixture.ptx" --cubin "$pointwise_fixture.sm_86.cubin" ||
     fail 'cuDNN GELU backward PTX/cubin ABI verification failed'
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cudnn_pointwise_activation_v1 --parameter-size 160 \
+    --ptx "$pointwise_fixture.ptx" --cubin "$pointwise_fixture.sm_86.cubin" ||
+    fail 'cuDNN activation PTX/cubin ABI verification failed'
 spmv_fixture="$REPO_ROOT/cuda/kernels/cusparse/spmv"
 verify_nvptx_fixture "$spmv_fixture.ptx" nvk_cusparse_spmv
 verify_sha256 "$spmv_fixture.ptx" 82712766492255a9ad974ef8c3ef6f86de72e2a50dd08f456492166fd2560181

@@ -427,6 +427,80 @@ extern "C" __global__ void nvk_cudnn_pointwise_gelu_backward_v1(
     nvk_gemm_store(p.z, dx_offset, p.z_type, dy * pointwise_gelu_derivative(x, p.kind));
 }
 
+NVK_DEVICE_INLINE float pointwise_softplus(float x, float beta)
+{
+    const float scaled = beta * x;
+    const float exponent = nvk_gemm_exp(-__builtin_fabsf(scaled));
+    // Compensate for rounding in 1 + exponent, including when it rounds to 1.
+    const float sum = 1.0f + exponent;
+    const float correction = sum == 1.0f ? exponent
+        : pointwise_log(sum) * (exponent / (sum - 1.0f));
+    return scaled > 0.0f ? x + correction / beta : correction / beta;
+}
+
+NVK_DEVICE_INLINE float pointwise_activation_derivative(
+    const nvk_cudnn_pointwise_params &p, float x)
+{
+    switch (p.kind) {
+    case NVK_CUDNN_POINTWISE_RELU_BWD:
+        if (x != x)
+            return p.propagate_nan ? x : 0.0f;
+        if (x <= p.relu_lower)
+            return p.relu_slope;
+        return x < p.relu_upper ? 1.0f : 0.0f;
+    case NVK_CUDNN_POINTWISE_ELU_BWD:
+        return x >= 0.0f ? 1.0f : p.elu_alpha * nvk_gemm_exp(x);
+    case NVK_CUDNN_POINTWISE_TANH_BWD: {
+        const float exponent = nvk_gemm_exp(-2.0f * __builtin_fabsf(x));
+        const float inv = 1.0f / (1.0f + exponent);
+        return 4.0f * exponent * inv * inv;
+    }
+    case NVK_CUDNN_POINTWISE_SIGMOID_BWD:
+    case NVK_CUDNN_POINTWISE_SOFTPLUS_BWD:
+    case NVK_CUDNN_POINTWISE_SWISH_BWD: {
+        float scaled = x;
+        if (p.kind == NVK_CUDNN_POINTWISE_SOFTPLUS_BWD)
+            scaled = p.softplus_beta * x;
+        if (p.kind == NVK_CUDNN_POINTWISE_SWISH_BWD)
+            scaled = p.swish_beta == 0.0f ? 0.0f : p.swish_beta * x;
+
+        const float exponent = nvk_gemm_exp(-__builtin_fabsf(scaled));
+        const float inv = 1.0f / (1.0f + exponent);
+        const float probability = scaled < 0.0f ? exponent * inv : inv;
+        const float derivative = exponent * inv * inv;
+        if (p.kind == NVK_CUDNN_POINTWISE_SIGMOID_BWD)
+            return derivative;
+        if (p.kind == NVK_CUDNN_POINTWISE_SOFTPLUS_BWD || __builtin_isinf(scaled))
+            return probability;
+        return nvk_gemm_fma(scaled, derivative, probability);
+    }
+    default:
+        return 0.0f;
+    }
+}
+
+// Keep the three strided tensor slots: X, optional dY, and Y or dX.
+extern "C" __global__ void nvk_cudnn_pointwise_activation_v1(
+    const nvk_cudnn_pointwise_params p)
+{
+    const uint32_t index = (uint32_t)blockIdx.x * (uint32_t)blockDim.x +
+                           (uint32_t)threadIdx.x;
+    if (index >= p.count)
+        return;
+    uint64_t x_offset, dy_offset, output_offset;
+    if (!pointwise_strided_offsets(p, index, &x_offset, &dy_offset, &output_offset))
+        return;
+    const float x = p.alpha1 * nvk_gemm_load(p.x, x_offset, p.x_type);
+    float result;
+    if (p.kind == NVK_CUDNN_POINTWISE_SOFTPLUS_FWD) {
+        result = pointwise_softplus(x, p.softplus_beta);
+    } else {
+        const float dy = p.alpha2 * nvk_gemm_load(p.b, dy_offset, p.b_type);
+        result = dy * pointwise_activation_derivative(p, x);
+    }
+    nvk_gemm_store(p.z, output_offset, p.z_type, result);
+}
+
 NVK_DEVICE_INLINE void pointwise_softmax_element(
     const nvk_cudnn_pointwise_softmax_params p, uint32_t index)
 {

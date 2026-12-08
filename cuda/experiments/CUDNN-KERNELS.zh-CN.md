@@ -127,6 +127,15 @@ CLANG=/usr/bin/clang LLC=/path/to/llvm-22/bin/llc ./cuda/kernels/cudnn/build_sof
 前向和反向入口，并在其他形状中复用。设置 `CUDNN_FRONTEND_CPPFLAGS`
 以使用官方头文件后，运行 `make -C cuda test-cudnn-frontend test-cudnn-dynamic-shape` 复测。
 
+`nvk_cudnn_pointwise_activation_v1` 支持 Softplus 前向，以及 ReLU、tanh、
+sigmoid、ELU、Softplus 和 Swish 反向。它沿用 160 字节的跨距参数布局，
+在原有尾部填充位置传递 Softplus 的 beta。支持 FP32、FP16 和 BF16
+存储类型，使用 FP32 计算。反向运算从独立的 X 和 dY 计算 dX，并支持
+dY 广播。FP32、FP16 和 BF16 测试分别使用 2、4 和 5 维张量，
+覆盖行填充、无穷、NaN 和修改 dY 后的 CUDA Graph 重放。
+动态内核缓存在包含新入口时使用 v2 双字节掩码，原有入口集合
+仍可使用 v1 单字节掩码。
+
 逐点运算镜像使用 Apple Clang 21.0.0、支持 NVPTX 的 LLVM
 `llc` 22.1.8 和 nvJitLink 12.9.86 构建。
 
@@ -139,10 +148,10 @@ CLANG=clang LLC=llc ./cuda/kernels/cudnn/build_pointwise_ptx.sh
 | 文件 | SHA - 256 |
 | --- | --- |
 | `cuda/kernels/philox4x32.h` | `6fcf360b96937075c35ba4cfb7f5267b0d0807822e18d34009e33d5d52c1bab6` |
-| `pointwise_f32.cu` | `d048b173d5b81a656fd34dfd6cf1d710195d71f2aa60a2073bd4e049649e419f` |
-| `pointwise_abi.h` | `6df792ca5be80ac87243bf68defd20980efc64736ca0e70be0eb21efdf105430` |
-| `pointwise_f32.ptx` | `f88d2879afa97d74a9f4de5fde696dfe54d31ef3dbc0aef512ac184762719f17` |
-| `pointwise_f32.sm_86.cubin` | `f455184d592b20c08928649f04a82bbed9b9f6408d0d75999b555f63f4846bec` |
+| `pointwise_f32.cu` | `2b7eb093b970a5d549b3f81458885b5515f5ff0905a01cb0fd547a22a8c8d909` |
+| `pointwise_abi.h` | `3c01bd8057287b1369db9ca04e49c83d31141533d71f3a6721068d83fb47ca3e` |
+| `pointwise_f32.ptx` | `cdfc429e11e893710bf6744c6629456b245e7d86e6d3caa63457a2ef4a60f4b3` |
+| `pointwise_f32.sm_86.cubin` | `1941076ca4b6f8c3ee517b3cc553c6020bc2e16da384283ca20acdab2a4aba14` |
 
 <a id="legacy-activation-forward-and-backward"></a>
 ## 遗产前向后向激活

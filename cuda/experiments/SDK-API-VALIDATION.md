@@ -1425,6 +1425,14 @@ cuDNN handle and the buffers alive through replay. The test also updates a
 clone and replays a second-generation clone after the source graph and its
 plan reference have been released. [Native graph regression](../tests/cudnn_graph_cuda.c)
 
+Backend pointwise plans execute Softplus forward and ReLU, tanh, sigmoid,
+ELU, Softplus and Swish backward. The RTX 3080 tests use NVIDIA Frontend
+v1.33.0 with rank-2 FP32, rank-4 FP16 and rank-5 BF16 strided tensors. The
+tests check CPU reference values, output padding, broadcast FP32 gradients
+and CUDA Graph replay with changed gradient data. The dynamic-shape test
+restores the activation entry alongside earlier pointwise entries.
+[Pointwise kernels](CUDNN-KERNELS.md) · [Frontend test](../tests/cudnn_frontend.cpp)
+
 Legacy Spatial Transformer supports FP32 2D affine-grid and bilinear-sampler
 forward and backward. The RTX 3080 regression built with the official headers
 checks rectangular input and output, NCHW-to-NHWC sampling, explicit streams,

@@ -175,6 +175,7 @@ typedef struct nvk_cudnn_graph_node_view {
     float relu_lower_slope;
     float elu_alpha;
     float swish_beta;
+    float softplus_beta;
     size_t workspace_size;
 } nvk_cudnn_graph_node_view;
 

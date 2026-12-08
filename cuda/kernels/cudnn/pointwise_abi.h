@@ -37,7 +37,14 @@ typedef enum nvk_cudnn_pointwise_kind {
     NVK_CUDNN_POINTWISE_GELU_FWD,
     NVK_CUDNN_POINTWISE_GELU_APPROX_TANH_FWD,
     NVK_CUDNN_POINTWISE_GELU_BWD,
-    NVK_CUDNN_POINTWISE_GELU_APPROX_TANH_BWD
+    NVK_CUDNN_POINTWISE_GELU_APPROX_TANH_BWD,
+    NVK_CUDNN_POINTWISE_SOFTPLUS_FWD,
+    NVK_CUDNN_POINTWISE_RELU_BWD,
+    NVK_CUDNN_POINTWISE_TANH_BWD,
+    NVK_CUDNN_POINTWISE_SIGMOID_BWD,
+    NVK_CUDNN_POINTWISE_ELU_BWD,
+    NVK_CUDNN_POINTWISE_SOFTPLUS_BWD,
+    NVK_CUDNN_POINTWISE_SWISH_BWD,
 } nvk_cudnn_pointwise_kind;
 
 /* Reserved storage code used only by the versioned host-value kernel entry.
@@ -51,7 +58,7 @@ typedef struct nvk_cudnn_pointwise_params {
     uint32_t dimensions[5], x_strides[5], b_strides[5], z_strides[5];
     uint32_t count, kind, x_type, b_type, z_type, propagate_nan;
     float alpha1, alpha2, relu_lower, relu_upper, relu_slope;
-    float elu_alpha, swish_beta;
+    float elu_alpha, swish_beta, softplus_beta;
 } nvk_cudnn_pointwise_params;
 
 /* Versioned softmax pointwise entry: identical 160-byte strided layout, with
@@ -89,6 +96,7 @@ static_assert(offsetof(nvk_cudnn_pointwise_params, count) == 104, "cuDNN pointwi
 static_assert(offsetof(nvk_cudnn_pointwise_params, alpha1) == 128, "cuDNN pointwise alpha layout");
 static_assert(offsetof(nvk_cudnn_pointwise_params, elu_alpha) == 148, "cuDNN pointwise ELU layout");
 static_assert(offsetof(nvk_cudnn_pointwise_params, swish_beta) == 152, "cuDNN pointwise Swish layout");
+static_assert(offsetof(nvk_cudnn_pointwise_params, softplus_beta) == 156, "cuDNN pointwise softplus layout");
 static_assert(sizeof(nvk_cudnn_pointwise_softmax_params) == 160, "cuDNN softmax pointwise ABI size");
 static_assert(offsetof(nvk_cudnn_pointwise_softmax_params, count) == 104, "cuDNN softmax pointwise ABI layout");
 static_assert(sizeof(nvk_cudnn_pointwise_predicate_params) == 160, "cuDNN pointwise predicate ABI size");
@@ -105,6 +113,7 @@ _Static_assert(offsetof(nvk_cudnn_pointwise_params, count) == 104, "cuDNN pointw
 _Static_assert(offsetof(nvk_cudnn_pointwise_params, alpha1) == 128, "cuDNN pointwise alpha layout");
 _Static_assert(offsetof(nvk_cudnn_pointwise_params, elu_alpha) == 148, "cuDNN pointwise ELU layout");
 _Static_assert(offsetof(nvk_cudnn_pointwise_params, swish_beta) == 152, "cuDNN pointwise Swish layout");
+_Static_assert(offsetof(nvk_cudnn_pointwise_params, softplus_beta) == 156, "cuDNN pointwise softplus layout");
 _Static_assert(sizeof(nvk_cudnn_pointwise_softmax_params) == 160, "cuDNN softmax pointwise ABI size");
 _Static_assert(offsetof(nvk_cudnn_pointwise_softmax_params, count) == 104, "cuDNN softmax pointwise ABI layout");
 _Static_assert(sizeof(nvk_cudnn_pointwise_predicate_params) == 160, "cuDNN pointwise predicate ABI size");

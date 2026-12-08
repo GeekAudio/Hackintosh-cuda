@@ -558,6 +558,15 @@ M/K/N = 9/5/7，A/B/Y 行跨度为 8/9/10。同一计划还执行了较小的 3/
 运行 `make -C cuda test-cudnn-dynamic-shape` 复测。
 [测试夹具](../tests/cudnn_dynamic_shape.cpp)
 
+### cuDNN Graph 逐元素激活
+
+Backend 计划支持 Softplus 前向，以及 ReLU、tanh、sigmoid、ELU、Softplus
+和 Swish 反向。RTX 3080 上使用 NVIDIA Frontend v1.33.0，验证了带跨距的
+2 维 FP32、4 维 FP16 和 5 维 BF16 张量。测试对照 CPU 参考值，并检查
+输出填充区、广播的 FP32 梯度以及修改梯度数据后的 CUDA Graph 重放。
+动态形状测试还验证了激活算子与已有逐元素算子的内核缓存可以一并恢复。
+[逐元素内核](CUDNN-KERNELS.zh-CN.md) · [Frontend 测试](../tests/cudnn_frontend.cpp)
+
 ### cuDNN Frontend 动态形状内核缓存
 
 用 `CUDNN_ATTR_OPERATIONGRAPH_IS_DYNAMIC_SHAPE_ENABLED` 构建的图可以在同一

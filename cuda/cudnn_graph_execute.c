@@ -1326,6 +1326,27 @@ static cudnnStatus_t make_pointwise_arguments(
   case CUDNN_POINTWISE_GELU_APPROX_TANH_BWD:
     p->kind = NVK_CUDNN_POINTWISE_GELU_APPROX_TANH_BWD;
     break;
+  case CUDNN_POINTWISE_SOFTPLUS_FWD:
+    p->kind = NVK_CUDNN_POINTWISE_SOFTPLUS_FWD;
+    break;
+  case CUDNN_POINTWISE_RELU_BWD:
+    p->kind = NVK_CUDNN_POINTWISE_RELU_BWD;
+    break;
+  case CUDNN_POINTWISE_TANH_BWD:
+    p->kind = NVK_CUDNN_POINTWISE_TANH_BWD;
+    break;
+  case CUDNN_POINTWISE_SIGMOID_BWD:
+    p->kind = NVK_CUDNN_POINTWISE_SIGMOID_BWD;
+    break;
+  case CUDNN_POINTWISE_ELU_BWD:
+    p->kind = NVK_CUDNN_POINTWISE_ELU_BWD;
+    break;
+  case CUDNN_POINTWISE_SOFTPLUS_BWD:
+    p->kind = NVK_CUDNN_POINTWISE_SOFTPLUS_BWD;
+    break;
+  case CUDNN_POINTWISE_SWISH_BWD:
+    p->kind = NVK_CUDNN_POINTWISE_SWISH_BWD;
+    break;
   case CUDNN_POINTWISE_GEN_INDEX:
     return make_pointwise_predicate_arguments(node, arguments, NVK_CUDNN_POINTWISE_GEN_INDEX);
   case CUDNN_POINTWISE_CMP_EQ:
@@ -1345,17 +1366,18 @@ static cudnnStatus_t make_pointwise_arguments(
   default:
     return CUDNN_STATUS_NOT_SUPPORTED;
   }
-  const bool gelu_backward = nvk_cudnn_pointwise_is_gelu_backward(p->kind);
-  const bool binary = gelu_backward || pointwise_mode_uses_b(
+  const bool backward = nvk_cudnn_pointwise_is_backward(p->kind);
+  const bool activation_kernel = nvk_cudnn_pointwise_uses_activation_kernel(p->kind);
+  const bool binary = backward || pointwise_mode_uses_b(
       (cudnnPointwiseMode_t)node->pointwise_mode);
   const int rank = node->y.rank;
-  if (rank < (gelu_backward ? 2 : 3) || rank > 5 || !node->x.present || !node->y.present ||
+  if (rank < (backward || activation_kernel ? 2 : 3) || rank > 5 || !node->x.present || !node->y.present ||
       node->x.rank != rank || binary != node->b.present ||
       (binary && node->b.rank != rank))
     return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
   const bool x_host_value = node->x.is_by_value;
   const bool b_host_value = binary && node->b.is_by_value;
-  if ((gelu_backward && (x_host_value || b_host_value)) ||
+  if (((backward || activation_kernel) && (x_host_value || b_host_value)) ||
       (x_host_value && (!binary || node->x.data_type != CUDNN_DATA_FLOAT)) ||
       (b_host_value && node->b.data_type != CUDNN_DATA_FLOAT))
     return CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE;
@@ -1370,13 +1392,18 @@ static cudnnStatus_t make_pointwise_arguments(
     p->b_type = NVK_CUDNN_POINTWISE_HOST_VALUE_F32;
   if (node->nan_propagation != 0 && node->nan_propagation != 1)
     return CUDNN_STATUS_NOT_SUPPORTED;
-  if (p->kind == NVK_CUDNN_POINTWISE_RELU_FWD &&
+  if ((p->kind == NVK_CUDNN_POINTWISE_RELU_FWD || p->kind == NVK_CUDNN_POINTWISE_RELU_BWD) &&
       (isnan(node->relu_lower) || isnan(node->relu_upper) ||
                   node->relu_lower > node->relu_upper || !isfinite(node->relu_lower_slope)))
     return CUDNN_STATUS_BAD_PARAM;
 
+  if ((p->kind == NVK_CUDNN_POINTWISE_SOFTPLUS_FWD ||
+       p->kind == NVK_CUDNN_POINTWISE_SOFTPLUS_BWD) &&
+      (!isfinite(node->softplus_beta) || node->softplus_beta == 0.0f))
+    return CUDNN_STATUS_BAD_PARAM;
+
   uint64_t count = 1;
-  bool dense = !gelu_backward && !nvk_cudnn_pointwise_is_gelu(p->kind) &&
+  bool dense = !backward && !activation_kernel && !nvk_cudnn_pointwise_is_gelu(p->kind) &&
                !node->pointwise_safe_softmax && !x_host_value && !b_host_value && rank < 5 &&
                p->x_type == NVK_GEMM_TYPE_F32 &&
                p->b_type == NVK_GEMM_TYPE_F32 && p->z_type == NVK_GEMM_TYPE_F32 &&
@@ -1414,6 +1441,7 @@ static cudnnStatus_t make_pointwise_arguments(
   p->relu_slope = node->relu_lower_slope;
   p->elu_alpha = node->elu_alpha;
   p->swish_beta = node->swish_beta;
+  p->softplus_beta = node->softplus_beta;
   p->propagate_nan = (uint32_t)node->nan_propagation;
   arguments->strided = !dense;
   arguments->host_value = x_host_value || b_host_value;
@@ -1796,6 +1824,8 @@ static nvk_cudnn_pointwise_kernel_kind pointwise_kernel_kind(
     return NVK_CUDNN_POINTWISE_GELU_KERNEL;
   if (nvk_cudnn_pointwise_is_gelu_backward(arguments->params.kind))
     return NVK_CUDNN_POINTWISE_GELU_BACKWARD_KERNEL;
+  if (nvk_cudnn_pointwise_uses_activation_kernel(arguments->params.kind))
+    return NVK_CUDNN_POINTWISE_ACTIVATION_KERNEL;
   if (arguments->host_value)
     return NVK_CUDNN_POINTWISE_HOST_VALUE_KERNEL;
   return arguments->strided ? NVK_CUDNN_POINTWISE_STRIDED_KERNEL

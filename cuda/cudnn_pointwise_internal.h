@@ -16,6 +16,7 @@ typedef enum nvk_cudnn_pointwise_kernel_kind {
   NVK_CUDNN_POINTWISE_BERNOULLI_KERNEL,
   NVK_CUDNN_POINTWISE_GELU_KERNEL,
   NVK_CUDNN_POINTWISE_GELU_BACKWARD_KERNEL,
+  NVK_CUDNN_POINTWISE_ACTIVATION_KERNEL,
   NVK_CUDNN_POINTWISE_KERNEL_COUNT
 } nvk_cudnn_pointwise_kernel_kind;
 
@@ -29,6 +30,19 @@ static inline bool nvk_cudnn_pointwise_is_gelu_backward(uint32_t kind)
 {
   return kind == NVK_CUDNN_POINTWISE_GELU_BWD ||
          kind == NVK_CUDNN_POINTWISE_GELU_APPROX_TANH_BWD;
+}
+
+static inline bool nvk_cudnn_pointwise_uses_activation_kernel(uint32_t kind)
+{
+  return kind >= NVK_CUDNN_POINTWISE_SOFTPLUS_FWD &&
+         kind <= NVK_CUDNN_POINTWISE_SWISH_BWD;
+}
+
+static inline bool nvk_cudnn_pointwise_is_backward(uint32_t kind)
+{
+  return nvk_cudnn_pointwise_is_gelu_backward(kind) ||
+         (kind >= NVK_CUDNN_POINTWISE_RELU_BWD &&
+          kind <= NVK_CUDNN_POINTWISE_SWISH_BWD);
 }
 
 typedef struct nvk_cudnn_pointwise_kernel {
