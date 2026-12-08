@@ -338,7 +338,7 @@ $(RUNTIME): Makefile $(RUNTIME_SOURCES) runtime_internal.h fatbin_image.h includ
 	    '-Wl,-exported_symbol,_cuda[A-Z]*' '-Wl,-exported_symbol,___cuda*' \
 	    $(RUNTIME_SOURCES) $(LOCAL_LINK) -lcuda_nvk $(LDFLAGS) -o "$@"
 
-$(BLAS): Makefile cublas_api.c cublaslt_classic.h kernels/cublas/gemm_i8_abi.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h cuda_subset.h kernels/cublas/reductions_abi.h kernels/cublas/reductions_double_abi.h kernels/cublas/vectors_abi.h kernels/cublas/vectors_double_abi.h kernels/cublas/strsm_batched_abi.h kernels/cublas/geqrf_batched_abi.h kernels/cublas/gels_batched_abi.h kernels/cublaslt/gemm_batched_ptrarray_abi.h kernels/cublaslt/gemm_type_codes.h $(RUNTIME) $(LIB) $(BLASLT)
+$(BLAS): Makefile cublas_api.c cublaslt_classic.h kernels/cublas/gemm_i8_abi.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h cuda_subset.h kernels/cublas/reductions_abi.h kernels/cublas/reductions_double_abi.h kernels/cublas/vectors_abi.h kernels/cublas/vectors_double_abi.h kernels/cublas/strsm_batched_abi.h kernels/cublas/geqrf_batched_abi.h kernels/cublas/gels_batched_abi.h kernels/cublaslt/gemm_batched_ptrarray_abi.h kernels/cublas/gemm_batched_wide_abi.h kernels/cublaslt/gemm_type_codes.h $(RUNTIME) $(LIB) $(BLASLT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) -dynamiclib \
 	    -Wl,-install_name,@rpath/libcublas_nvk.dylib '-Wl,-exported_symbol,_cublas*' \
 	    cublas_api.c $(LOCAL_LINK) -Wl,-weak-lcublasLt_nvk -lcudart_nvk -lcuda_nvk $(LDFLAGS) -o "$@"
@@ -1829,8 +1829,13 @@ test-cublas-batched: $(OUT)/cublas_gemm_batched_ex $(BLAS_KERNEL) $(BLAS_BATCHED
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEMM_BATCHED_EX_CUBIN="$(abspath $(BLAS_BATCHED_KERNEL))" "$(OUT)/cublas_gemm_batched_ex"
 
 .PHONY: test-cublas-batched-wide
-test-cublas-batched-wide: $(OUT)/cublas_gemm_batched_wide_gpu $(BLAS_KERNEL) $(BLAS_BATCHED_KERNEL) $(BLAS_BATCHED_WIDE_KERNEL) $(BLAS_GEMM_I8_KERNEL)
-	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEMM_BATCHED_EX_CUBIN="$(abspath $(BLAS_BATCHED_KERNEL))" NVK_CUBLAS_GEMM_BATCHED_WIDE_CUBIN="$(abspath $(BLAS_BATCHED_WIDE_KERNEL))" NVK_CUBLAS_GEMM_I8_CUBIN="$(abspath $(BLAS_GEMM_I8_KERNEL))" "$(OUT)/cublas_gemm_batched_wide_gpu"
+test-cublas-batched-wide: $(OUT)/cublas_gemm_batched_wide_gpu $(BLAS_KERNEL) $(BLAS_BATCHED_KERNEL) $(BLAS_BATCHED_WIDE_KERNEL) $(BLAS_GEMM_I8_KERNEL) $(BLAS_GEMM_DOUBLE_KERNEL) $(BLAS_GEMM_COMPLEX_KERNEL)
+	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" \
+	NVK_CUBLAS_GEMM_BATCHED_EX_CUBIN="$(abspath $(BLAS_BATCHED_KERNEL))" \
+	NVK_CUBLAS_GEMM_BATCHED_WIDE_CUBIN="$(abspath $(BLAS_BATCHED_WIDE_KERNEL))" \
+	NVK_CUBLAS_GEMM_I8_CUBIN="$(abspath $(BLAS_GEMM_I8_KERNEL))" \
+	NVK_CUBLAS_GEMM_DOUBLE_CUBIN="$(abspath $(BLAS_GEMM_DOUBLE_KERNEL))" \
+	NVK_CUBLAS_GEMM_COMPLEX_CUBIN="$(abspath $(BLAS_GEMM_COMPLEX_KERNEL))" "$(OUT)/cublas_gemm_batched_wide_gpu"
 
 .PHONY: test-cublas-grouped
 test-cublas-grouped: $(OUT)/cublas_gemm_grouped_gpu $(BLAS_KERNEL) $(BLAS_GEMM_GROUPED_KERNEL)

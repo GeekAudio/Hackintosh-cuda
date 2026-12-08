@@ -168,13 +168,20 @@ struct ComplexGemm {
     }
 };
 
-template <typename Math>
-NVK_DEVICE_INLINE void batched_gemm(const nvk_cublas_gemm_batched_wide_params &p)
+template <bool Strided>
+NVK_DEVICE_INLINE uint64_t matrix_address(uint64_t address, uint64_t batch, uint64_t stride)
+{
+    if constexpr (Strided)
+        return address + batch * stride;
+    else
+        return ((const uint64_t *)(uintptr_t)address)[batch];
+}
+
+template <typename Math, bool Strided>
+NVK_DEVICE_INLINE void batched_gemm(const nvk_cublas_gemm_batched_wide_params &p,
+                                    uint64_t stride_a, uint64_t stride_b, uint64_t stride_c)
 {
     using Value = typename Math::Value;
-    const uint64_t *a_array = (const uint64_t *)(uintptr_t)p.a_array;
-    const uint64_t *b_array = (const uint64_t *)(uintptr_t)p.b_array;
-    const uint64_t *c_array = (const uint64_t *)(uintptr_t)p.c_array;
     const Value alpha = Math::scale(p.device_alpha, p.alpha[0], p.alpha[1]);
     const Value beta = Math::scale(p.device_beta, p.beta[0], p.beta[1]);
     const bool use_inputs = p.k != 0 && Math::nonzero(alpha);
@@ -189,8 +196,8 @@ NVK_DEVICE_INLINE void batched_gemm(const nvk_cublas_gemm_batched_wide_params &p
         Value result{};
 
         if (use_inputs) {
-            const uint64_t a = a_array[batch];
-            const uint64_t b = b_array[batch];
+            const uint64_t a = matrix_address<Strided>(p.a_array, batch, stride_a);
+            const uint64_t b = matrix_address<Strided>(p.b_array, batch, stride_b);
             Value sum{};
             for (uint64_t inner = 0; inner < p.k; ++inner) {
                 const uint64_t a_index = p.op_a == 0
@@ -204,7 +211,7 @@ NVK_DEVICE_INLINE void batched_gemm(const nvk_cublas_gemm_batched_wide_params &p
             result = Math::mul(alpha, sum);
         }
 
-        const uint64_t c = c_array[batch];
+        const uint64_t c = matrix_address<Strided>(p.c_array, batch, stride_c);
         const uint64_t c_index = row + column * p.ldc;
         if (Math::nonzero(beta)) {
             const Value old_c = Math::output(c, c_index, p.output_type);
@@ -222,7 +229,12 @@ NVK_DEVICE_INLINE void batched_gemm(const nvk_cublas_gemm_batched_wide_params &p
     extern "C" __attribute__((global)) void \
     nvk_cublas_gemm_batched_##name(nvk_cublas_gemm_batched_wide_params params) \
     { \
-        batched_gemm<__VA_ARGS__>(params); \
+        batched_gemm<__VA_ARGS__, false>(params, 0, 0, 0); \
+    } \
+    extern "C" __attribute__((global)) void \
+    nvk_cublas_gemm_strided_##name(nvk_cublas_gemm_strided_wide_params params) \
+    { \
+        batched_gemm<__VA_ARGS__, true>(params.matrix, params.step_a, params.step_b, params.step_c); \
     }
 
 NVK_BATCHED_ENTRY(f32, RealGemm<float>)

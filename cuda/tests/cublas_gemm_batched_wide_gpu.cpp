@@ -268,6 +268,75 @@ submit(cublasHandle_t handle, const struct format *format, const struct invocati
     }
 }
 
+template <typename T, typename Direct, typename Direct64, typename Strided, typename Strided64>
+static cublasStatus_t
+submit_linear_typed(cublasHandle_t handle, const invocation &p,
+                    const void *a, const void *b, void *c,
+                    long long stride_a, long long stride_b, long long stride_c,
+                    bool strided, Direct direct, Direct64 direct64, Strided batch, Strided64 batch64)
+{
+    const auto *alpha = static_cast<const T *>(p.alpha);
+    const auto *beta = static_cast<const T *>(p.beta);
+    const auto *matrix_a = static_cast<const T *>(a);
+    const auto *matrix_b = static_cast<const T *>(b);
+    auto *matrix_c = static_cast<T *>(c);
+    if (strided) {
+        if (p.wide)
+            return batch64(handle, p.op_a, p.op_b, p.m, p.n, p.k, alpha,
+                           matrix_a, p.lda, stride_a, matrix_b, p.ldb, stride_b, beta,
+                           matrix_c, p.ldc, stride_c, p.batch);
+        return batch(handle, p.op_a, p.op_b, (int)p.m, (int)p.n, (int)p.k, alpha,
+                     matrix_a, (int)p.lda, stride_a, matrix_b, (int)p.ldb, stride_b, beta,
+                     matrix_c, (int)p.ldc, stride_c, (int)p.batch);
+    }
+    if (p.wide)
+        return direct64(handle, p.op_a, p.op_b, p.m, p.n, p.k, alpha,
+                        matrix_a, p.lda, matrix_b, p.ldb, beta, matrix_c, p.ldc);
+    return direct(handle, p.op_a, p.op_b, (int)p.m, (int)p.n, (int)p.k, alpha,
+                  matrix_a, (int)p.lda, matrix_b, (int)p.ldb, beta, matrix_c, (int)p.ldc);
+}
+
+static cublasStatus_t
+submit_linear(cublasHandle_t handle, const format &fmt, const invocation &p,
+              const void *a, const void *b, void *c, bool strided)
+{
+    const long long stride_a = -STRIDE;
+    const long long stride_b = STRIDE;
+    const long long stride_c = STRIDE;
+    if (!fmt.typed) {
+        if (strided && p.wide)
+            return cublasGemmStridedBatchedEx_64(handle, p.op_a, p.op_b, p.m, p.n, p.k,
+                p.alpha, a, fmt.input, p.lda, stride_a, b, fmt.input, p.ldb, stride_b,
+                p.beta, c, fmt.output, p.ldc, stride_c, p.batch,
+                fmt.compute, CUBLAS_GEMM_DEFAULT);
+        if (strided)
+            return cublasGemmStridedBatchedEx(handle, p.op_a, p.op_b, (int)p.m, (int)p.n,
+                (int)p.k, p.alpha, a, fmt.input, (int)p.lda, stride_a,
+                b, fmt.input, (int)p.ldb, stride_b, p.beta, c, fmt.output, (int)p.ldc,
+                stride_c, (int)p.batch, fmt.compute, CUBLAS_GEMM_DEFAULT);
+        if (p.wide)
+            return cublasGemmEx_64(handle, p.op_a, p.op_b, p.m, p.n, p.k,
+                p.alpha, a, fmt.input, p.lda, b, fmt.input, p.ldb,
+                p.beta, c, fmt.output, p.ldc, fmt.compute, CUBLAS_GEMM_DEFAULT);
+        return cublasGemmEx(handle, p.op_a, p.op_b, (int)p.m, (int)p.n, (int)p.k,
+            p.alpha, a, fmt.input, (int)p.lda, b, fmt.input, (int)p.ldb,
+            p.beta, c, fmt.output, (int)p.ldc, fmt.compute, CUBLAS_GEMM_DEFAULT);
+    }
+
+#define TEST_LINEAR(type, name) \
+    submit_linear_typed<type>(handle, p, a, b, c, stride_a, stride_b, stride_c, strided, \
+                              name, name##_64, name##StridedBatched, name##StridedBatched_64)
+    switch (fmt.input) {
+    case CUDA_R_16F: return TEST_LINEAR(__half, cublasHgemm);
+    case CUDA_R_32F: return TEST_LINEAR(float, cublasSgemm);
+    case CUDA_R_64F: return TEST_LINEAR(double, cublasDgemm);
+    case CUDA_C_32F: return TEST_LINEAR(cuComplex, cublasCgemm);
+    case CUDA_C_64F: return TEST_LINEAR(cuDoubleComplex, cublasZgemm);
+    default: abort();
+    }
+#undef TEST_LINEAR
+}
+
 static void
 check_outputs(const struct format *format, const void *a, const void *b,
               const void *c, const void *initial, struct value alpha, struct value beta,
@@ -335,6 +404,7 @@ run_format(cublasHandle_t handle, cudaStream_t stream, const struct format *form
     auto *b_storage = static_cast<char *>(upload(b, BATCH * input_slot));
     auto *c_storage = static_cast<char *>(upload(initial, BATCH * output_slot));
     int a_order[BATCH] = {2, 0, 1};
+    const int reversed_a[BATCH] = {2, 1, 0};
     const void *a_entries[BATCH], *b_entries[BATCH];
     void *c_entries[BATCH];
     for (int i = 0; i < BATCH; ++i) {
@@ -360,6 +430,19 @@ run_format(cublasHandle_t handle, cudaStream_t stream, const struct format *form
         call.wide = device;
         CUDA(cudaMemcpy(c_storage, initial, BATCH * output_slot, cudaMemcpyHostToDevice));
         BLAS(submit(handle, format, &call));
+        CUDA(cudaStreamSynchronize(stream));
+        CUDA(cudaMemcpy(c, c_storage, BATCH * output_slot, cudaMemcpyDeviceToHost));
+        check_outputs(format, a, b, c, initial, host_alpha, host_beta, a_order);
+
+        CUDA(cudaMemcpy(c_storage, initial, BATCH * output_slot, cudaMemcpyHostToDevice));
+        BLAS(submit_linear(handle, *format, call, a_entries[0], b_storage, c_storage, true));
+        CUDA(cudaStreamSynchronize(stream));
+        CUDA(cudaMemcpy(c, c_storage, BATCH * output_slot, cudaMemcpyDeviceToHost));
+        check_outputs(format, a, b, c, initial, host_alpha, host_beta, reversed_a);
+
+        CUDA(cudaMemcpy(c_storage, initial, BATCH * output_slot, cudaMemcpyHostToDevice));
+        for (int i = 0; i < BATCH; ++i)
+            BLAS(submit_linear(handle, *format, call, a_entries[i], b_entries[i], c_entries[i], false));
         CUDA(cudaStreamSynchronize(stream));
         CUDA(cudaMemcpy(c, c_storage, BATCH * output_slot, cudaMemcpyDeviceToHost));
         check_outputs(format, a, b, c, initial, host_alpha, host_beta, a_order);
@@ -413,6 +496,7 @@ run_format(cublasHandle_t handle, cudaStream_t stream, const struct format *form
     CUDA(cudaFree(a_storage));
     printf("PASS pointer-array %s, 32-bit host and 64-bit device scalars%s\n",
            format->name, replay ? ", two event-ordered graph replays" : "");
+    printf("PASS direct and strided %s, 32-bit host and 64-bit device scalars\n", format->name);
 }
 
 static void
@@ -433,6 +517,13 @@ run_large_leading_dimensions(cublasHandle_t handle, cudaStream_t stream)
     BLAS(submit(handle, &fp32, &call));
     CUDA(cudaStreamSynchronize(stream));
     float value;
+    CUDA(cudaMemcpy(&value, dc, sizeof(value), cudaMemcpyDeviceToHost));
+    CHECK(value == 24);
+
+    CUDA(cudaMemcpy(dc, &poison, sizeof(poison), cudaMemcpyHostToDevice));
+    BLAS(cublasSgemmEx_64(handle, CUBLAS_OP_N, CUBLAS_OP_N, 1, 1, 1, &alpha,
+            da, CUDA_R_32F, huge, db, CUDA_R_32F, huge, &beta, dc, CUDA_R_32F, huge));
+    CUDA(cudaStreamSynchronize(stream));
     CUDA(cudaMemcpy(&value, dc, sizeof(value), cudaMemcpyDeviceToHost));
     CHECK(value == 24);
 
@@ -501,6 +592,18 @@ run_half_precision_mode(cublasHandle_t handle, cudaStream_t stream)
     CUDA(cudaStreamSynchronize(stream));
     CUDA(cudaMemcpy(&actual, dc, sizeof(actual), cudaMemcpyDeviceToHost));
     CHECK(actual == 2048);
+    BLAS(cublasGemmEx_64(handle, CUBLAS_OP_N, CUBLAS_OP_N, 1, 1, 3, &alpha,
+        da, CUDA_R_16F, 1, db, CUDA_R_16F, 3, &beta, dc, CUDA_R_16F, 1,
+        CUBLAS_COMPUTE_16F_PEDANTIC, CUBLAS_GEMM_DEFAULT));
+    CUDA(cudaStreamSynchronize(stream));
+    CUDA(cudaMemcpy(&actual, dc, sizeof(actual), cudaMemcpyDeviceToHost));
+    CHECK(actual == 2048);
+    BLAS(cublasGemmStridedBatchedEx(handle, CUBLAS_OP_N, CUBLAS_OP_N, 1, 1, 3, &alpha,
+        da, CUDA_R_16F, 1, 3, db, CUDA_R_16F, 3, 3, &beta, dc, CUDA_R_16F, 1, 1,
+        1, CUBLAS_COMPUTE_16F_PEDANTIC, CUBLAS_GEMM_DEFAULT));
+    CUDA(cudaStreamSynchronize(stream));
+    CUDA(cudaMemcpy(&actual, dc, sizeof(actual), cudaMemcpyDeviceToHost));
+    CHECK(actual == 2048);
 
     CUDA(cudaFree(ac));
     CUDA(cudaFree((void *)ab));
@@ -544,12 +647,13 @@ run_sparse_wide_input(cublasHandle_t handle, cudaStream_t stream)
     DRIVER(cuMemSetAccess(a, page, &access, 1));
     DRIVER(cuMemSetAccess(a + offset, page, &access, 1));
 
-    const int8_t a0 = 2, a1 = -5, b[] = {3, 7, 0, 0};
+    const int8_t a0 = 2, a1 = -5, b[] = {3, 7, 0, 0, 11, 0, 0, 0, -1, 0, 0, 0};
     const int32_t alpha = 16777217, beta = 0;
+    const int32_t initial_c[] = {0, 0, 0};
     DRIVER(cuMemcpyHtoD(a, &a0, sizeof(a0)));
     DRIVER(cuMemcpyHtoD(a + offset, &a1, sizeof(a1)));
     auto *db = upload(b, sizeof(b));
-    auto *dc = upload(&beta, sizeof(beta));
+    auto *dc = static_cast<int32_t *>(upload(initial_c, sizeof(initial_c)));
     auto *aa = static_cast<const void *const *>(upload(&a, sizeof(a)));
     auto *ab = static_cast<const void *const *>(upload(&db, sizeof(db)));
     auto *ac = static_cast<void *const *>(upload(&dc, sizeof(dc)));
@@ -560,6 +664,84 @@ run_sparse_wide_input(cublasHandle_t handle, cudaStream_t stream)
     int32_t result;
     CUDA(cudaMemcpy(&result, dc, sizeof(result), cudaMemcpyDeviceToHost));
     CHECK(result == (int32_t)(((int64_t)a0 * b[0] + (int64_t)a1 * b[1]) * alpha));
+
+    const auto *matrix_a = (const void *)(uintptr_t)a;
+    BLAS(cublasGemmEx_64(handle, CUBLAS_OP_N, CUBLAS_OP_N, 1, 1, 2, &alpha,
+        matrix_a, CUDA_R_8I, (int64_t)offset, db, CUDA_R_8I, 4,
+        &beta, dc, CUDA_R_32I, 1, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT));
+    CUDA(cudaStreamSynchronize(stream));
+    int32_t direct;
+    CUDA(cudaMemcpy(&direct, dc, sizeof(direct), cudaMemcpyDeviceToHost));
+    CHECK(direct == result);
+
+    const int64_t lda = INT64_C(1) << 32;
+    BLAS(cublasGemmStridedBatchedEx_64(handle, CUBLAS_OP_N, CUBLAS_OP_N, 1, 1, 1,
+        &alpha, matrix_a, CUDA_R_8I, lda, (long long)offset, db, CUDA_R_8I, 4, 4,
+        &beta, dc + 1, CUDA_R_32I, 1, -1, 2, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT));
+    CUDA(cudaStreamSynchronize(stream));
+    int32_t strided[3];
+    CUDA(cudaMemcpy(strided, dc, sizeof(strided), cudaMemcpyDeviceToHost));
+    CHECK(strided[0] == (int32_t)((int64_t)a1 * b[4] * alpha));
+    CHECK(strided[1] == (int32_t)((int64_t)a0 * b[0] * alpha));
+    CHECK(strided[2] == 0);
+    STATUS(cublasGemmStridedBatchedEx_64(handle, CUBLAS_OP_N, CUBLAS_OP_N, 1, 1, 1,
+        &alpha, matrix_a, CUDA_R_8I, lda, (long long)(offset / 2), db, CUDA_R_8I, 4, 4,
+        &beta, dc, CUDA_R_32I, 1, 1, 3, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT),
+        CUBLAS_STATUS_INVALID_VALUE);
+    STATUS(cublasGemmEx_64(handle, CUBLAS_OP_N, CUBLAS_OP_N, 1, 1, 3, &alpha,
+        matrix_a, CUDA_R_8I, (int64_t)(offset / 2), db, CUDA_R_8I, 4, &beta,
+        dc, CUDA_R_32I, 1, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT), CUBLAS_STATUS_INVALID_VALUE);
+    const int32_t guard = 12345678;
+    CUdeviceptr end_guard = a + page - sizeof(guard);
+    DRIVER(cuMemcpyHtoD(end_guard, &guard, sizeof(guard)));
+    STATUS(cublasGemmEx_64(handle, CUBLAS_OP_N, CUBLAS_OP_N, 2, 1, 0, &alpha,
+        nullptr, CUDA_R_8I, 4, nullptr, CUDA_R_8I, 4, &beta, (void *)(uintptr_t)end_guard,
+        CUDA_R_32I, 2, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT), CUBLAS_STATUS_INVALID_VALUE);
+    CUmemAccessDesc revoked = access;
+    revoked.flags = CU_MEM_ACCESS_FLAGS_PROT_NONE;
+    DRIVER(cuMemSetAccess(a + offset, page, &revoked, 1));
+    STATUS(cublasGemmEx_64(handle, CUBLAS_OP_N, CUBLAS_OP_N, 1, 1, 2, &alpha,
+        matrix_a, CUDA_R_8I, (int64_t)offset, db, CUDA_R_8I, 4, &beta,
+        dc, CUDA_R_32I, 1, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT), CUBLAS_STATUS_INVALID_VALUE);
+    int32_t after_rejection[3];
+    CUDA(cudaStreamSynchronize(stream));
+    CUDA(cudaMemcpy(after_rejection, dc, sizeof(after_rejection), cudaMemcpyDeviceToHost));
+    CHECK(memcmp(strided, after_rejection, sizeof(strided)) == 0);
+    int32_t actual_guard;
+    DRIVER(cuMemcpyDtoH(&actual_guard, end_guard, sizeof(actual_guard)));
+    CHECK(actual_guard == guard);
+
+    DRIVER(cuMemSetAccess(a + offset, page, &access, 1));
+    const cuDoubleComplex x[] = {{1, 2}, {-2, 3}}, y[] = {{2, -1}, {3, 0}, {0, 0}};
+    const cuDoubleComplex one = {1, 0}, zero = {0, 0};
+    DRIVER(cuMemcpyHtoD(a, x, sizeof(x[0])));
+    DRIVER(cuMemcpyHtoD(a + offset, x + 1, sizeof(x[1])));
+    auto *dy = static_cast<cuDoubleComplex *>(upload(y, sizeof(y)));
+    auto *dz = static_cast<cuDoubleComplex *>(upload(&zero, sizeof(zero)));
+    const auto *x_real = static_cast<const double *>(matrix_a);
+    const auto *y_real = reinterpret_cast<const double *>(dy);
+    auto *z_real = reinterpret_cast<double *>(dz);
+    const int ld_real = (int)(offset / sizeof(double));
+    BLAS(cublasDgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, 1, 1, 2, &one.x,
+        x_real, ld_real, y_real, 2, &zero.x, z_real, 1));
+    STATUS(cublasDgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, 1, 1, 3, &one.x,
+        x_real, ld_real / 2, y_real, 3, &zero.x, z_real, 1), CUBLAS_STATUS_INVALID_VALUE);
+    CUDA(cudaStreamSynchronize(stream));
+    double d_result;
+    CUDA(cudaMemcpy(&d_result, dz, sizeof(d_result), cudaMemcpyDeviceToHost));
+    CHECK(d_result == 4);
+    const auto *x_complex = static_cast<const cuDoubleComplex *>(matrix_a);
+    const int ld_complex = (int)(offset / sizeof(cuDoubleComplex));
+    BLAS(cublasZgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, 1, 1, 2, &one,
+        x_complex, ld_complex, dy, 2, &zero, dz, 1));
+    STATUS(cublasZgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, 1, 1, 3, &one,
+        x_complex, ld_complex / 2, dy, 3, &zero, dz, 1), CUBLAS_STATUS_INVALID_VALUE);
+    CUDA(cudaStreamSynchronize(stream));
+    cuDoubleComplex z_result;
+    CUDA(cudaMemcpy(&z_result, dz, sizeof(z_result), cudaMemcpyDeviceToHost));
+    CHECK(z_result.x == -2 && z_result.y == 12);
+    CUDA(cudaFree(dz));
+    CUDA(cudaFree(dy));
 
     CUDA(cudaFree((void *)ac));
     CUDA(cudaFree((void *)ab));
@@ -572,6 +754,9 @@ run_sparse_wide_input(cublasHandle_t handle, cudaStream_t stream)
     DRIVER(cuMemRelease(first));
     DRIVER(cuMemAddressFree(a, offset + page));
     puts("PASS INT8 GEMM reads a second CUDA VMM page at byte offset 2^31");
+    puts("PASS direct and strided GEMM at byte offset 2^31, with negative output stride and unmapped batch rejection");
+    puts("PASS unmapped input column, partially mapped output and revoked access rejected before writes");
+    puts("PASS typed FP64 and complex FP64 GEMM across mapped pages with an unmapped-column guard");
 }
 
 int
@@ -595,5 +780,6 @@ main(void)
     BLAS(cublasDestroy(handle));
     CUDA(cudaStreamDestroy(stream));
     puts("PASS cuBLAS pointer-array GEMM");
+    puts("PASS cuBLAS direct and strided GEMM");
     return EXIT_SUCCESS;
 }

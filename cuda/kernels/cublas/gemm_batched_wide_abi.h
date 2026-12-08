@@ -27,10 +27,18 @@ typedef struct {
     uint32_t op_a, op_b, input_type, output_type;
 } nvk_cublas_gemm_batched_wide_params;
 
+/* Byte strides are encoded modulo 2^64 after the host checks the endpoints. */
+typedef struct {
+    nvk_cublas_gemm_batched_wide_params matrix;
+    uint64_t step_a, step_b, step_c;
+} nvk_cublas_gemm_strided_wide_params;
+
 #if defined(__cplusplus)
 static_assert(sizeof(nvk_cublas_gemm_batched_wide_params) == 144, "batched GEMM parameter ABI");
+static_assert(sizeof(nvk_cublas_gemm_strided_wide_params) == 168, "strided GEMM parameter ABI");
 #else
 _Static_assert(sizeof(nvk_cublas_gemm_batched_wide_params) == 144, "batched GEMM parameter ABI");
+_Static_assert(sizeof(nvk_cublas_gemm_strided_wide_params) == 168, "strided GEMM parameter ABI");
 #endif
 
 #endif

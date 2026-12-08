@@ -2164,15 +2164,18 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --cubin "$REPO_ROOT/cuda/kernels/cublaslt/gemm_batched_ptrarray.sm_86.cubin" ||
     fail 'batched GEMM PTX/cubin ABI verification failed'
 wide_batched_fixture="$REPO_ROOT/cuda/kernels/cublas/gemm_batched_wide"
-verify_sha256 "$wide_batched_fixture.ptx" f9ce9e6734ed20e33e7ab0e507c7a6d2f3968fb92dfb2cbe7cd607f808e0c315
-verify_sha256 "$wide_batched_fixture.sm_86.cubin" 45bfc797015c1df7a40e195bc0d9c8a29a1490ccd982096aa8dfdc446605a301
-for precision in f32 f32_half_scale f16 i32 f64 c32 c64; do
-    entry="nvk_cublas_gemm_batched_$precision"
-    verify_nvptx_fixture "$wide_batched_fixture.ptx" "$entry" 8
-    python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
-        --entry "$entry" --parameter-size 144 \
-        --ptx "$wide_batched_fixture.ptx" --cubin "$wide_batched_fixture.sm_86.cubin" ||
-        fail "cuBLAS wide batched GEMM PTX/cubin ABI verification failed for $entry"
+verify_sha256 "$wide_batched_fixture.ptx" 91fbdf6f17bf81277bd1ec454789240bebcbf6e4cb49310691eecd9c43832cc3
+verify_sha256 "$wide_batched_fixture.sm_86.cubin" 351004ed24b5292d59ddcb60637475d5120d99fc526487d2f670107ad8528207
+for layout in batched strided; do
+    case "$layout" in batched) size=144 ;; strided) size=168 ;; esac
+    for precision in f32 f32_half_scale f16 i32 f64 c32 c64; do
+        entry="nvk_cublas_gemm_${layout}_$precision"
+        verify_nvptx_fixture "$wide_batched_fixture.ptx" "$entry" 8
+        python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+            --entry "$entry" --parameter-size "$size" \
+            --ptx "$wide_batched_fixture.ptx" --cubin "$wide_batched_fixture.sm_86.cubin" ||
+            fail "cuBLAS wide GEMM PTX/cubin ABI verification failed for $entry"
+    done
 done
 gemm_i8_fixture="$REPO_ROOT/cuda/kernels/cublas/gemm_i8"
 verify_nvptx_fixture "$gemm_i8_fixture.ptx" nvk_cublas_gemm_i8

@@ -30,7 +30,7 @@ NVIDIA 以 CUDA 10.2 作为最后支持 macOS 目标的 CUDA Toolkit 版本。�
 | CUDA C++ 编译 | macOS 应用构建器使用 Clang、LLVM NVPTX、nvJitLink 和 nvFatbin 生成可执行文件。`--rdc` 模式会独立编译多个翻译单元，再链接为同一个 sm_86 镜像。 | RTX 3080 测试覆盖跨文件的设备函数调用、同名内部内核、设备符号初值、共享全局变量和常量，以及跨流事件同步。 [RDC 测试](../tests/cuda-rdc/) |
 | 连接 / nvJitLink 的设备 | macOS 客户端使用 CUDA 12.9 nvJitLink ABI 将单独编译的输入链接。 NVIDIA x86-64 原始链接器显示设备连接时间优化。 其输出 Cubain 可经由 CUDA Driver API 装入。 | 需要用户缓存中的 NVIDIA 12.9.86 链接。其他标题版本 ABIs 和输入格式需要单独覆盖。 |
 | NVVM和Numba | Mach-O NVVM API 接收热心和懒惰的IR模块，进行校验，并返回 PTX 和通过公众的 C ABI 进行诊断。 Numba 0.59.1 使用此路径根据需要编译 `@cuda.jit` 设备代码。 | 选择Darwin LLVM 21 和 NVPTX 或 NVIDIA 原 Linux x86-64 libNVVM 12.9.86 , 由孤立的 ELF 工人完成。 两人都为 RTX 3080. 编译了一个 Python 内核。 双方都接受外部 NVIDIA libdevice。 Python 源的执行也需要外部 nvJitLink。 CUDA C++ 编集使用单独的 NVRTC 库。 其他 Python 框架需要单独验证。 |
-| cuBLAS - 兼容的库(`libcublas_nvk.dylib`) | `cublasSgemm_v2`、`cublasGemmEx`、`cublasSgemmStridedBatched`和`cublasGemmStridedBatchedEx`使用共享的GEMM内核。 `GemmEx`接受 FP32、FP16或BF16输入存储，并使用`CUBLAS_COMPUTE_32F`、主机卡路里和默认算法；输出存储组合是有限的。 `cublasStrsmBatched`10支持 FP32 left/right、upper/lower、N/T/C、unit/non-unit解答 GPU - 居民指针阵列。 | 这是一个小的 cuBLAS 子集。 其它常规、 计算模式、 算法、 指针模式和一般库兼容性没有被执行。 |
+| cuBLAS 兼容库（`libcublas_nvk.dylib`） | 直接、步长分批和指针表分批 GEMM 接受主机或设备标量，提供标准和 64 位入口。分组 GEMM 使用主机缩放系数数组。FP32 分批三角求解使用设备指针表，支持左侧或右侧、上三角或下三角、N/T/C 和单位或非单位对角线。 | 下方各 GEMM 小节列出已验证的数据类型、运算精度和显卡。 |
 | cuBLASLt - 兼容的库(`libcublasLt_nvk.dylib`) | 16 导出 cuBLASLt 控点，矩阵布局，matmul descriptors/preferences、 一位超常候选和矩阵乘法。 GEMM 路径使用专用 `sm_86` 镜像。 | A/B 必须共享 FP32、 FP16 或 BF16 类型；C/D 必须共享一个匹配 A/B 或 FP32 的类型。 它支持 FP32 compute/scale、 row/column-major 2D 版式、 转换、 分批和有文件记录的广播、 默认、 偏向、 ReLU、 GELU 及其偏差、 主机卡路里模式以及一个零工作区算法。其他 compute/scale 模式、 类型、 前言、 指针模式、 批量模式、 偏好和算法均不支持。 |
 | cuDNN - 兼容的库(`libcudnn_nvk.dylib`) | 遗产 cuDNN 9 C子集用于 FP32 / FP16 / BF16 向前、向后数据、向后过滤和向后偏移， v7 算法查询和计时 FindEx ; FP32 / FP16 / BF16 Softmax forward/backward ; FP32 / FP16 / BF16 rank-4 启动 FP32 / FP16 / BF16 2D 和 3D 集合 forward/backward ,并 FP32 批次正常化推理、 训练及后退。 有限的后端 C 图形路径支持 Convolution, matmul, pointwise ADD , SUB , MUL , DIV , EXP , LOG , ABS , NEG , IDENTITY , SQRT , RSQRT , RECIPROCAL , MIN , MAX 和 ReLU , 2D 和 3D 重新标本的集合、批次正常化推理和训练 forward/backward , LayerNorm 和 RMSNorm 前向和后向，并统一 SDPA 前向和后向。 rank-4 或 rank-5 数据具有积极的不重叠的步进和打包 OIHW / OHWI 或 OIDHW / ODHWI 过滤器。 遗留描述符使用对称地划。 后端计划支持区分 pre/post 从 ARW 形状中绘制和推断组。 Matmul 支持 FP32 , FP16 或 BF16 带有匹配输入类型的存储， FP32 计算和匹配或 FP32 输出。它支持列 2 – 4, 行或列主控最后矩阵轴，有积极的不重叠步进和可选投法，并播放前导批次轴。 rank-3 通过 rank-5 产出，不重叠的长步、广播投入和独立 FP32 , FP16 或 BF16 存储。 二进制操作接受 FP32 主机卡路里。 后端 ADD , MIN ,并 MAX 接受削减 FP32 , FP16 ,并 BF16 输入 FP32 计算和输出。 虚拟减少输出使用图形工作区。 Heuristic A/INSTANT 和引擎索引 0 生成虚拟中间体、对齐工作区和变体包的计划。 | 后端 C 硬件检查覆盖了一个打碎的螺旋+bias + ReLU 图( 90 输出)、 独立的后向数据 ( 32 )、 后向过滤器 ( 54 )、 rank-2 matmul ( 4 )、 rank-3 broadcast/transposed/pitched matmul ( 8)、 rank-3 间断输出批次 ( 12 ) 和 rank-4 双轴广播 matmul+bias + ReLU ( 24 )。错误的 shapes/types、非零交织板、尺寸过低、别名、指针差错和对齐输出批次被拒绝。 NCHW/ NHWC 长步的RTX 3080 ReLU forward/backward测试通过了传统激活，alpha/beta、NAN政策、签署的零、零比塔纳恩目标、准确的内置别名和预写拒绝；CPU-参考值完全吻合。Sigmoid、tanh、剪辑的ReLU、ELU和Swish在下面传递了前向输出和梯度。 剩余激活 IDENTITY 和正轴 rank-4子集外的布局仍然打开。 Matmul 使用有文件记录的布局和零板进行 FP32 计算；没有执行或建立动态形状、 仅运行的中间体、 其他引擎索引和完整的 cuDNN 训练生态系统。 |
 | cuFFT 兼容库（`libcufft_nvk.dylib`） | 支持 cuFFT 11.4.1 ABI 的 FP32 和 FP64 一维、二维和三维实数及复数变换，包括 C2C/R2C/C2R 和 Z2Z/D2Z/Z2D。 | 支持紧凑、带跨距和批次交错的布局，以及匹配布局的原地变换。RTX 3080 测试覆盖奇偶长度、用户工作区和 CUDA Graph 重放。非 2 的幂长度不超过 512 时使用直接 DFT，更长的轴使用 Bluestein 算法。 |
@@ -171,6 +171,23 @@ cuBLAS 句柄、张量和流调用复数 FP64 的 `_64` 入口。运行
 `make -C cuda test-cublas-batched-wide` 可以复测独立客户端。
 [独立测试](../tests/cublas_gemm_batched_wide_gpu.cpp) ·
 [PyTorch 客户端](../tests/pytorch-toolchain/pytorch_cublas_batched.py)
+
+### cuBLAS 直接和步长分批矩阵乘法
+
+`cublasGemmEx`、`cublasGemmStridedBatchedEx`、`cublasSgemmEx` 以及
+H/S/D/C/Z 各类型的直接和步长分批函数均提供标准与 `_64` 入口。Ex 系列与上文的
+指针表分批 GEMM 支持相同的精度组合。批次步长以元素计数，可以取正值或负值。
+输出矩阵的有效元素不能重叠。矩阵列之间以及批次之间可以留出填充区域，其中可包含
+未映射的虚拟内存。快速 FP32 和 BF16x9 计算模式均使用 FP32 运算。
+
+RTX 3080 测试对照 CPU 参考值检查 18 组精度配置，分别使用主机和设备标量，
+覆盖负步长、2³² 的前导维度和相距 2 GiB 的两个已映射输入页。当某个输入批次、
+输入列或输出页不可访问时，调用在写入首个结果前返回错误。运行
+`make -C cuda test-cublas-batched-wide`，或解压 sm_86 SDK 后执行
+`bin/cublas_gemm_batched_wide_gpu` 即可复测。PyTorch 2.8 客户端将 FP16、
+BF16 的 `torch.mm` 和 `torch.baddbmm` 结果与 FP64 CPU 参考值逐项比对，
+还在一条流更新设备标量后，在另一条流上两次重放调用 `cublasZgemmStridedBatched_64`
+的 CUDA Graph。[显卡测试](../tests/cublas_gemm_batched_wide_gpu.cpp) · [PyTorch 客户端](../tests/pytorch-toolchain/pytorch_cublas_batched.py)
 
 ### cuFFT Xt和调用员分配的工作区
 
