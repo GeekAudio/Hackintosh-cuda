@@ -209,3 +209,34 @@ nvk_cudnn_paged_cache_load(nvk_cudnn_paged_cache_load_params p) {
     ((uint16_t *)p.output)[dest] = bits;
   }
 }
+
+extern "C" __global__ void
+nvk_cudnn_paged_cache_load_fp8(nvk_cudnn_paged_cache_load_fp8_params p) {
+  const uint64_t step = (uint64_t)gridDim.x * blockDim.x;
+  for (uint64_t i = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
+       i < p.elements; i += step) {
+    const unsigned d = i % p.depth;
+    const uint64_t row = i / p.depth;
+    const unsigned token = row % p.tokens;
+    const uint64_t group = row / p.tokens;
+    const unsigned head = group % p.heads;
+    const uint64_t batch = group / p.heads;
+    const unsigned valid = sequence_length(p.lengths, p.length_stride,
+        p.length_type, batch, p.tokens, p.tokens);
+    uint8_t value = 0;
+    if (token < valid) {
+      const int32_t block = cache_block(p.table, batch, token);
+      if (block >= 0) {
+        const uint64_t source = (uint64_t)block * p.pool_strides[0] +
+            head * p.pool_strides[1] +
+            (token % p.table.block_size) * p.pool_strides[2] +
+            d * p.pool_strides[3];
+        value = ((const uint8_t *)p.pool)[source];
+      }
+    }
+    const uint64_t dest = batch * p.output_strides[0] +
+        head * p.output_strides[1] + token * p.output_strides[2] +
+        d * p.output_strides[3];
+    ((uint8_t *)p.output)[dest] = value;
+  }
+}

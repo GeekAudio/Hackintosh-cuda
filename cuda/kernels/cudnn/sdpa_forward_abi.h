@@ -90,8 +90,14 @@ typedef struct nvk_cudnn_paged_cache_load_params {
   uint32_t heads, tokens, depth, length_type;
 } nvk_cudnn_paged_cache_load_params;
 
+/* Byte-preserving gather for FP8 E4M3/E5M2 cache storage. The launch layout
+ * matches the 16-bit gather so page, length, and stride arithmetic stays ABI
+ * compatible while the kernel transfers one byte per logical element. */
+typedef nvk_cudnn_paged_cache_load_params nvk_cudnn_paged_cache_load_fp8_params;
+
 #ifdef __cplusplus
 static_assert(sizeof(nvk_cudnn_paged_cache_load_params) == 152, "paged cache load ABI");
+static_assert(sizeof(nvk_cudnn_paged_cache_load_fp8_params) == 152, "FP8 paged cache load ABI");
 static_assert(sizeof(nvk_cudnn_sdpa_forward_paged_params) == 704, "SDPA paged launch ABI");
 static_assert(sizeof(nvk_cudnn_sdpa_forward_params) == 576, "SDPA launch ABI");
 static_assert(offsetof(nvk_cudnn_sdpa_forward_params, bands) == 384, "SDPA band offsets");
@@ -103,6 +109,7 @@ static_assert(offsetof(nvk_cudnn_sdpa_forward_sink_params, sink_address) == 624,
 static_assert(offsetof(nvk_cudnn_sdpa_forward_sink_params, sink_head_stride) == 632, "SDPA forward sink stride offset");
 #else
 _Static_assert(sizeof(nvk_cudnn_paged_cache_load_params) == 152, "paged cache load ABI");
+_Static_assert(sizeof(nvk_cudnn_paged_cache_load_fp8_params) == 152, "FP8 paged cache load ABI");
 _Static_assert(sizeof(nvk_cudnn_sdpa_forward_paged_params) == 704, "SDPA paged launch ABI");
 _Static_assert(sizeof(nvk_cudnn_sdpa_forward_params) == 576, "SDPA launch ABI");
 _Static_assert(offsetof(nvk_cudnn_sdpa_forward_params, bands) == 384, "SDPA band offsets");

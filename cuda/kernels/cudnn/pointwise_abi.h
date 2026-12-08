@@ -79,6 +79,21 @@ typedef struct nvk_cudnn_pointwise_predicate_params {
 } nvk_cudnn_pointwise_predicate_params;
 
 enum {
+    NVK_CUDNN_FP8_E4M3 = 0,
+    NVK_CUDNN_FP8_E5M2 = 1
+};
+
+/* Byte-preserving same-format FP8 identity and numerical FP8-to-FP32
+ * conversion. Coordinates and strides use logical elements, with the shape
+ * right-aligned to five dimensions. */
+typedef struct nvk_cudnn_pointwise_fp8_identity_params {
+    uint64_t x, z;
+    uint64_t dimensions[5], x_strides[5], z_strides[5];
+    uint64_t count;
+    uint32_t format, output_f32;
+} nvk_cudnn_pointwise_fp8_identity_params;
+
+enum {
     NVK_CUDNN_RNG_SEED_INT32 = 1u,
     NVK_CUDNN_RNG_OFFSET_INT32 = 2u,
     NVK_CUDNN_RNG_SEED_IMMEDIATE = 4u,
@@ -107,6 +122,10 @@ static_assert(sizeof(nvk_cudnn_pointwise_predicate_params) == 160, "cuDNN pointw
 static_assert(offsetof(nvk_cudnn_pointwise_predicate_params, dimensions) == 32, "cuDNN pointwise predicate dimensions layout");
 static_assert(offsetof(nvk_cudnn_pointwise_predicate_params, count) == 132, "cuDNN pointwise predicate count layout");
 static_assert(offsetof(nvk_cudnn_pointwise_predicate_params, z_type) == 152, "cuDNN pointwise predicate type layout");
+static_assert(sizeof(nvk_cudnn_pointwise_fp8_identity_params) == 152, "cuDNN FP8 identity ABI size");
+static_assert(offsetof(nvk_cudnn_pointwise_fp8_identity_params, dimensions) == 16, "cuDNN FP8 identity dimensions layout");
+static_assert(offsetof(nvk_cudnn_pointwise_fp8_identity_params, count) == 136, "cuDNN FP8 identity count layout");
+static_assert(offsetof(nvk_cudnn_pointwise_fp8_identity_params, format) == 144, "cuDNN FP8 identity format layout");
 static_assert(sizeof(nvk_cudnn_rng_bernoulli_params) == 80, "cuDNN RNG ABI size");
 static_assert(offsetof(nvk_cudnn_rng_bernoulli_params, dimensions) == 24, "cuDNN RNG dimensions layout");
 static_assert(offsetof(nvk_cudnn_rng_bernoulli_params, count) == 64, "cuDNN RNG count layout");
@@ -124,6 +143,10 @@ _Static_assert(sizeof(nvk_cudnn_pointwise_predicate_params) == 160, "cuDNN point
 _Static_assert(offsetof(nvk_cudnn_pointwise_predicate_params, dimensions) == 32, "cuDNN pointwise predicate dimensions layout");
 _Static_assert(offsetof(nvk_cudnn_pointwise_predicate_params, count) == 132, "cuDNN pointwise predicate count layout");
 _Static_assert(offsetof(nvk_cudnn_pointwise_predicate_params, z_type) == 152, "cuDNN pointwise predicate type layout");
+_Static_assert(sizeof(nvk_cudnn_pointwise_fp8_identity_params) == 152, "cuDNN FP8 identity ABI size");
+_Static_assert(offsetof(nvk_cudnn_pointwise_fp8_identity_params, dimensions) == 16, "cuDNN FP8 identity dimensions layout");
+_Static_assert(offsetof(nvk_cudnn_pointwise_fp8_identity_params, count) == 136, "cuDNN FP8 identity count layout");
+_Static_assert(offsetof(nvk_cudnn_pointwise_fp8_identity_params, format) == 144, "cuDNN FP8 identity format layout");
 _Static_assert(sizeof(nvk_cudnn_rng_bernoulli_params) == 80, "cuDNN RNG ABI size");
 _Static_assert(offsetof(nvk_cudnn_rng_bernoulli_params, dimensions) == 24, "cuDNN RNG dimensions layout");
 _Static_assert(offsetof(nvk_cudnn_rng_bernoulli_params, count) == 64, "cuDNN RNG count layout");

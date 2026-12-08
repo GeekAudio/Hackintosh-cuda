@@ -46,8 +46,10 @@ typedef struct pointwise_arguments {
   union {
     nvk_cudnn_pointwise_params params;
     nvk_cudnn_pointwise_predicate_params predicate_params;
+    nvk_cudnn_pointwise_fp8_identity_params fp8_identity_params;
   };
   bool predicate;
+  bool fp8_identity;
   bool strided;
   bool host_value;
 } pointwise_arguments;
@@ -1261,8 +1263,30 @@ static cudnnStatus_t make_pointwise_predicate_arguments(
 static cudnnStatus_t make_pointwise_arguments(
     const nvk_cudnn_graph_node_view *node, pointwise_arguments *arguments)
 {
-  nvk_cudnn_pointwise_params *p = &arguments->params;
   memset(arguments, 0, sizeof(*arguments));
+  if (node->x.data_type == CUDNN_DATA_FP8_E4M3 ||
+      node->x.data_type == CUDNN_DATA_FP8_E5M2) {
+    nvk_cudnn_pointwise_fp8_identity_params *p = &arguments->fp8_identity_params;
+    arguments->fp8_identity = true;
+    p->format = node->x.data_type == CUDNN_DATA_FP8_E4M3
+                    ? NVK_CUDNN_FP8_E4M3 : NVK_CUDNN_FP8_E5M2;
+    p->output_f32 = node->y.data_type == CUDNN_DATA_FLOAT;
+    p->count = 1;
+    const int leading = 5 - node->y.rank;
+    for (int axis = 0; axis < 5; ++axis) {
+      if (axis < leading) {
+        p->dimensions[axis] = 1;
+        continue;
+      }
+      const int source_axis = axis - leading;
+      p->dimensions[axis] = (uint64_t)node->y.dimensions[source_axis];
+      p->x_strides[axis] = (uint64_t)node->x.strides[source_axis];
+      p->z_strides[axis] = (uint64_t)node->y.strides[source_axis];
+      p->count *= p->dimensions[axis];
+    }
+    return CUDNN_STATUS_SUCCESS;
+  }
+  nvk_cudnn_pointwise_params *p = &arguments->params;
   switch ((cudnnPointwiseMode_t)node->pointwise_mode) {
   case CUDNN_POINTWISE_ADD:
     p->kind = NVK_CUDNN_POINTWISE_ADD;
@@ -1947,6 +1971,8 @@ static cudnnStatus_t create_convolution_descriptor(
 static nvk_cudnn_pointwise_kernel_kind pointwise_kernel_kind(
     const nvk_cudnn_graph_node_view *node, const pointwise_arguments *arguments)
 {
+  if (arguments->fp8_identity)
+    return NVK_CUDNN_POINTWISE_FP8_IDENTITY_KERNEL;
   if (arguments->predicate)
     return NVK_CUDNN_POINTWISE_PREDICATE_KERNEL;
   if (node->pointwise_safe_softmax)
@@ -2155,7 +2181,10 @@ static cudnnStatus_t prepare_graph_modules(const nvk_cudnn_graph_plan_view *view
         return status;
     }
     if (node->op_kind == NVK_CUDNN_GRAPH_PAGED_CACHE_LOAD) {
-      status = nvk_cudnn_graph_paged_cache_prepare(handle);
+      status = node->x.data_type == CUDNN_DATA_FP8_E4M3 ||
+                       node->x.data_type == CUDNN_DATA_FP8_E5M2
+                   ? nvk_cudnn_graph_paged_cache_fp8_prepare(handle)
+                   : nvk_cudnn_graph_paged_cache_prepare(handle);
       if (status != CUDNN_STATUS_SUCCESS)
         return status;
     }
@@ -2378,6 +2407,14 @@ static cudnnStatus_t execute_node(cudnnHandle_t handle,
         resolve_tensor(bindings, binding_count, &node->b),
         alpha, beta, NVK_CUDNN_CONV_FILTER_GRADIENT);
   case NVK_CUDNN_GRAPH_POINTWISE: {
+    if (prepared->pointwise.fp8_identity) {
+      nvk_cudnn_pointwise_fp8_identity_params p =
+          prepared->pointwise.fp8_identity_params;
+      p.x = (uintptr_t)resolve_tensor(bindings, binding_count, &node->x);
+      p.z = (uintptr_t)resolve_tensor(bindings, binding_count, &node->y);
+      return nvk_cudnn_pointwise_fp8_identity_execute(&p, stream,
+                                                       &prepared->kernel);
+    }
     const nvk_cudnn_tensor_view *inputs[] = {&node->x, &node->b};
     uint64_t values[2] = {0};
     for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); ++i) {
@@ -2438,6 +2475,10 @@ static cudnnStatus_t execute_node(cudnnHandle_t handle,
     return nvk_cudnn_graph_norm_backward_launch(handle,
                                                 &prepared->norm_backward);
   case NVK_CUDNN_GRAPH_PAGED_CACHE_LOAD:
+    if (node->x.data_type == CUDNN_DATA_FP8_E4M3 ||
+        node->x.data_type == CUDNN_DATA_FP8_E5M2)
+      return nvk_cudnn_graph_paged_cache_fp8_launch(handle,
+          (const nvk_cudnn_paged_cache_load_fp8_params *)&prepared->paged_cache);
     return nvk_cudnn_graph_paged_cache_launch(handle, &prepared->paged_cache);
   case NVK_CUDNN_GRAPH_DIAGONAL_BAND_MASK:
     return nvk_cudnn_graph_diagonal_band_mask_launch(

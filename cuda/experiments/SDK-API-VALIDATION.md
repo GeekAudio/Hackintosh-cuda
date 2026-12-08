@@ -1378,6 +1378,25 @@ page tables are read again on every replay. The standalone gather preserves
 the storage bits and zero-fills out-of-range page IDs and tokens past the
 sequence length. The operation checks its tensor descriptors at finalization.
 
+Applications can store the cache pool in `CUDNN_DATA_FP8_E4M3` or
+`CUDNN_DATA_FP8_E5M2` on `sm_86`. Set the virtual output of
+`PAGED_CACHE_LOAD` to the same type as the pool. A same-type
+`CUDNN_POINTWISE_IDENTITY` copies the encoding, including signed zeros and
+NaN payloads. For a floating-point consumer, use an FP32 output tensor on
+the identity node. The GPU decodes the stored bytes to FP32. The conversion
+applies no scale. A model with a quantization scale can apply it explicitly
+in the FP32 graph.
+
+On RTX 3080, the Backend tests exercise all 256 byte patterns for each
+format in both K and V layouts. The numerical check compares FP32 bits
+for finite results and signed zero, checks infinity signs and classifies
+NaNs. A separate NVIDIA Frontend graph converts 24 FP8 activations to
+FP32 per format, multiplies by two batches of FP32 weights and checks
+all 18 output values against a CPU projection. The dynamic-shape regression
+serializes the identity kernel in a v2 cache, restores it and executes a
+second FP8 input through the restored kernel.
+[Backend regression](../tests/cudnn_fp8_decode.cpp) · [Frontend projection](../tests/cudnn_fp8_frontend.cpp)
+
 The expanded graph uses runtime M/N/K dimensions in its two matrix products.
 Grouped-query heads may share K and V heads. M/N select the logical output
 region, with zero padding outside it. K selects the contraction prefix. Tensor
@@ -1404,7 +1423,7 @@ Embedded diagonal band masks use by-value bounds and a by-value negative
 infinity fill. Seeded Bernoulli dropout accepts device INT64 seed and offset and an optional
 FP32 RNG dump. The paged path uses fixed-stride tensors. Packed ragged
 offsets, arbitrary score
-modifiers, block-sparse attention and FP8 are outside this coverage.
+modifiers, block-sparse attention and native FP8 attention arithmetic remain outside this coverage.
 
 The RTX 3080 tests compare FP32 Backend and NVIDIA Frontend v1.33.0
 FP16/BF16 results with a double-precision CPU reference built from the

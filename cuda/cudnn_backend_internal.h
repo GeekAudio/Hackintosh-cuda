@@ -5,6 +5,7 @@
 #include "cuda_subset.h"
 #include "kernels/cudnn/norm_backward_abi.h"
 #include "kernels/cudnn/norm_forward_abi.h"
+#include "kernels/cudnn/pointwise_abi.h"
 #include "kernels/cudnn/sdpa_forward_abi.h"
 #include "kernels/cudnn/sdpa_backward_abi.h"
 #include "kernels/cudnn/softmax_f32_abi.h"
@@ -147,8 +148,11 @@ cudnnStatus_t nvk_cudnn_graph_softmax_launch(
 
 cudnnStatus_t nvk_cudnn_graph_sdpa_forward_prepare(cudnnHandle_t candidate, bool bias, bool sink, bool paged);
 cudnnStatus_t nvk_cudnn_graph_paged_cache_prepare(cudnnHandle_t candidate);
+cudnnStatus_t nvk_cudnn_graph_paged_cache_fp8_prepare(cudnnHandle_t candidate);
 cudnnStatus_t nvk_cudnn_validate_paged_cache_load(struct cudnnBackendDescriptorStruct *operation);
 cudnnStatus_t nvk_cudnn_graph_paged_cache_launch(cudnnHandle_t candidate, const nvk_cudnn_paged_cache_load_params *params);
+cudnnStatus_t nvk_cudnn_graph_paged_cache_fp8_launch(
+    cudnnHandle_t candidate, const nvk_cudnn_paged_cache_load_fp8_params *params);
 cudnnStatus_t nvk_cudnn_graph_matmul_override_prepare(cudnnHandle_t candidate);
 cudnnStatus_t nvk_cudnn_graph_matmul_override_launch(
     cudnnHandle_t candidate, const nvk_cudnn_matmul_override_params *params);

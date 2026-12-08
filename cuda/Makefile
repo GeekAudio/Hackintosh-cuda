@@ -288,7 +288,7 @@ all: $(OUT)/cuda_multihost_graph
 all: $(OUT)/generic_address_spaces
 all: $(OUT)/cudnn_rnn_tanh_training_f32_cuda
 all: $(OUT)/cudnn_rnn_dynamic_f32_cuda
-all: $(OUT)/cudnn_matmul_overrides $(OUT)/cudnn_diagonal_band
+all: $(OUT)/cudnn_matmul_overrides $(OUT)/cudnn_diagonal_band $(OUT)/cudnn_fp8_decode
 all: $(OUT)/driver_link $(OUT)/nvvm_abi $(OUT)/nvvm_compile $(OUT)/nvvm_vector $(OUT)/device_va_guard
 all: $(OUT)/blas_handle $(OUT)/pitched_copy $(OUT)/pitched_alloc $(OUT)/device_pci $(OUT)/device_attributes $(OUT)/default_stream_handles $(OUT)/device_flags $(OUT)/runtime_capabilities $(OUT)/occupancy
 all: $(OUT)/graph_memory $(OUT)/memory_pools $(OUT)/device_max_allocation_size $(OUT)/cusparse_spmv $(OUT)/cusparse_spmm $(OUT)/cusolver_cholesky $(OUT)/cusolver_lu $(OUT)/device_reset $(OUT)/cuda_graph
@@ -1330,15 +1330,24 @@ test-cudnn-sdpa: $(OUT)/cudnn_sdpa
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_SDPA_FORWARD_CUBIN="$(abspath $(DNN_SDPA_KERNEL))" \
 	    NVK_CUDNN_SDPA_BACKWARD_CUBIN="$(abspath $(DNN_SDPA_BACKWARD_KERNEL))" NVK_CUDNN_POINTWISE_CUBIN="$(abspath $(DNN_POINTWISE_KERNEL))" "$(OUT)/cudnn_sdpa"
 
-$(OUT)/cudnn_matmul_overrides $(OUT)/cudnn_diagonal_band: $(OUT)/%: tests/%.cpp tests/cudnn_test_float16.h $(DNN_HEADERS) include/cuda_runtime_api.h $(OUT)/libcudnn.dylib $(OUT)/libcudart.dylib $(DNN_KERNEL) $(DNN_SDPA_KERNEL)
+$(OUT)/cudnn_matmul_overrides $(OUT)/cudnn_diagonal_band $(OUT)/cudnn_fp8_decode: $(OUT)/%: tests/%.cpp tests/cudnn_test_float16.h $(DNN_HEADERS) include/cuda_runtime_api.h $(OUT)/libcudnn.dylib $(OUT)/libcudart.dylib $(DNN_KERNEL) $(DNN_SDPA_KERNEL)
 	$(CXX) $(CPPFLAGS) $(CFLAGS) -std=c++17 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcudnn -lcudart $(LDFLAGS) -o "$@"
 
-.PHONY: test-cudnn-matmul-overrides test-cudnn-diagonal-band
+.PHONY: test-cudnn-matmul-overrides test-cudnn-diagonal-band test-cudnn-fp8-decode
 test-cudnn-matmul-overrides: $(OUT)/cudnn_matmul_overrides
 test-cudnn-diagonal-band: $(OUT)/cudnn_diagonal_band
-test-cudnn-matmul-overrides test-cudnn-diagonal-band:
-	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_SDPA_FORWARD_CUBIN="$(abspath $(DNN_SDPA_KERNEL))" "$<"
+test-cudnn-fp8-decode: $(OUT)/cudnn_fp8_decode $(DNN_POINTWISE_KERNEL)
+test-cudnn-matmul-overrides test-cudnn-diagonal-band test-cudnn-fp8-decode:
+	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_SDPA_FORWARD_CUBIN="$(abspath $(DNN_SDPA_KERNEL))" NVK_CUDNN_POINTWISE_CUBIN="$(abspath $(DNN_POINTWISE_KERNEL))" "$<"
+
+.PHONY: test-cudnn-fp8-frontend
+test-cudnn-fp8-frontend: tests/cudnn_fp8_frontend.cpp $(DNN) $(RUNTIME) $(BLAS_KERNEL) $(BLASLT_KERNEL) $(DNN_KERNEL) $(DNN_POINTWISE_KERNEL) $(DNN_SDPA_KERNEL)
+	$(CXX) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -std=c++17 $(CUDNN_FRONTEND_CPPFLAGS) "$<" \
+	    $(LOCAL_LINK) -lcudnn_nvk -lcudart_nvk $(LDFLAGS) -o "$(OUT)/cudnn_fp8_frontend"
+	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLASLT_GEMM_CUBIN="$(abspath $(BLASLT_KERNEL))" \
+	    NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_POINTWISE_CUBIN="$(abspath $(DNN_POINTWISE_KERNEL))" \
+	    NVK_CUDNN_SDPA_FORWARD_CUBIN="$(abspath $(DNN_SDPA_KERNEL))" "$(OUT)/cudnn_fp8_frontend"
 
 test-cudnn-sdpa-frontend: $(DNN) $(RUNTIME) $(DNN_SDPA_KERNEL) $(DNN_SDPA_BACKWARD_KERNEL) $(BLAS_KERNEL) $(BLASLT_KERNEL) $(DNN_POINTWISE_KERNEL) $(DNN_SOFTMAX_KERNEL) tests/cudnn_sdpa.cpp tests/cudnn_test_float16.h $(DNN_HEADERS)
 	$(CXX) $(CPPFLAGS) $(CFLAGS) -std=c++17 $(WARNINGS) -DNVK_TEST_FRONTEND $(CUDNN_FRONTEND_CPPFLAGS) tests/cudnn_sdpa.cpp \
@@ -1759,6 +1768,7 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	$(MAKE) test-cudnn-sdpa
 	$(MAKE) test-cudnn-matmul-overrides
 	$(MAKE) test-cudnn-diagonal-band
+	$(MAKE) test-cudnn-fp8-decode
 	"$(CLANG_HOST_TEST)"
 	"$(OUT)/runtime_launch_config" "$(KERNEL)"
 	"$(OUT)/legacy_argument_sizes"

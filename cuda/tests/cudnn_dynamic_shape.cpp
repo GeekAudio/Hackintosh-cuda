@@ -17,6 +17,7 @@
 #include <cstring>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -691,6 +692,151 @@ void expect_cache(const fe::KernelCache &cache, int64_t expected_size,
                                  std::to_string(size) + "/" + std::to_string(revision));
 }
 
+float decode_e4m3fn(uint8_t bits) {
+    const bool negative = (bits & 0x80u) != 0;
+    const unsigned exponent = (bits >> 3) & 0x0fu;
+    const unsigned mantissa = bits & 0x07u;
+    if (exponent == 15 && mantissa == 7)
+        return std::copysign(std::numeric_limits<float>::quiet_NaN(),
+                             negative ? -1.0f : 1.0f);
+    const float magnitude = exponent == 0
+        ? std::ldexp(static_cast<float>(mantissa), -9)
+        : std::ldexp(1.0f + static_cast<float>(mantissa) / 8.0f,
+                     static_cast<int>(exponent) - 7);
+    return negative ? -magnitude : magnitude;
+}
+
+void run_cached_fp8_identity(cudnnHandle_t handle, cudaStream_t stream,
+                             const std::shared_ptr<fe::KernelCache> &cache,
+                             bool already_cached, unsigned seed) {
+    constexpr int64_t rows = 16;
+    constexpr int64_t columns = 16;
+    constexpr int64_t input_pitch = 19;
+    constexpr int64_t output_pitch = 21;
+    constexpr size_t guard_bytes = 32;
+    constexpr uint8_t canary = 0xa7;
+    constexpr int64_t input_uid = 3201;
+    constexpr int64_t output_uid = 3203;
+    const std::vector<int64_t> dimensions{1, 1, rows, columns};
+    const std::vector<int64_t> input_strides{
+        rows * input_pitch, rows * input_pitch, input_pitch, 1};
+    const std::vector<int64_t> output_strides{
+        rows * output_pitch, rows * output_pitch, output_pitch, 1};
+    const size_t input_span = static_cast<size_t>((rows - 1) * input_pitch + columns);
+    const size_t output_span = static_cast<size_t>((rows - 1) * output_pitch + columns);
+
+    CacheTestGraph graph;
+    graph.set_io_data_type(fe::DataType_t::FLOAT)
+         .set_intermediate_data_type(fe::DataType_t::FLOAT)
+         .set_compute_data_type(fe::DataType_t::FLOAT)
+         .set_dynamic_shape_enabled(true)
+         .set_kernel_cache(cache);
+    auto input = graph.tensor(fg::Tensor_attributes()
+        .set_name("cache_fp8_identity_input")
+        .set_uid(input_uid)
+        .set_dim(dimensions)
+        .set_stride(input_strides)
+        .set_data_type(fe::DataType_t::FP8_E4M3));
+    auto output = graph.pointwise(input, fg::Pointwise_attributes()
+        .set_name("cache_fp8_identity_to_float")
+        .set_mode(fe::PointwiseMode_t::IDENTITY));
+    output->set_uid(output_uid)
+           .set_output(true)
+           .set_dim(dimensions)
+           .set_stride(output_strides)
+           .set_data_type(fe::DataType_t::FLOAT);
+
+    check(graph.validate(), "validate FP8 identity cache graph");
+    check(graph.build_operation_graph(handle), "build FP8 identity cache graph");
+    expect_cached_config(graph, *cache, already_cached);
+    check(graph.create_execution_plans({fe::HeurMode_t::A}),
+          "create FP8 identity cache plan");
+    check(graph.build_plans(fe::BuildPlanPolicy_t::HEURISTICS_CHOICE),
+          "build FP8 identity cache plan");
+    expect_cached_config(graph, *cache, true);
+
+    int64_t workspace_size = 0;
+    check(graph.get_workspace_size(workspace_size), "query FP8 identity workspace");
+    if (workspace_size < 0)
+        throw std::runtime_error("negative FP8 identity workspace size");
+    DeviceBuffer device_input(2 * guard_bytes + input_span);
+    DeviceBuffer device_output(2 * guard_bytes + output_span * sizeof(float));
+    DeviceBuffer workspace(static_cast<size_t>(workspace_size));
+    std::vector<uint8_t> host_input(2 * guard_bytes + input_span, canary);
+    std::vector<uint8_t> initial_output(
+        2 * guard_bytes + output_span * sizeof(float), canary);
+    std::vector<uint8_t> expected_output = initial_output;
+    std::vector<uint8_t> logical_output(expected_output.size(), 0);
+
+    for (int64_t row = 0; row < rows; ++row) {
+        for (int64_t column = 0; column < columns; ++column) {
+            const size_t index = static_cast<size_t>(row * columns + column);
+            const uint8_t encoded = static_cast<uint8_t>(index * 73u + seed * 19u);
+            const size_t input_offset = guard_bytes +
+                static_cast<size_t>(row * input_pitch + column);
+            const size_t output_offset = guard_bytes +
+                static_cast<size_t>(row * output_pitch + column) * sizeof(float);
+            host_input[input_offset] = encoded;
+            const float expected = decode_e4m3fn(encoded);
+            std::memcpy(expected_output.data() + output_offset, &expected, sizeof(expected));
+            std::fill(logical_output.begin() + output_offset,
+                      logical_output.begin() + output_offset + sizeof(float), 1);
+        }
+    }
+    check(cudaMemcpy(device_input.value, host_input.data(), host_input.size(),
+                     cudaMemcpyHostToDevice), "upload FP8 cache input");
+    check(cudaMemcpy(device_output.value, initial_output.data(), initial_output.size(),
+                     cudaMemcpyHostToDevice), "initialize FP8 cache output");
+    std::unordered_map<int64_t, void *> bindings{
+        {input_uid, static_cast<uint8_t *>(device_input.value) + guard_bytes},
+        {output_uid, static_cast<uint8_t *>(device_output.value) + guard_bytes},
+    };
+    check(graph.execute(handle, bindings, workspace.value), "execute cached FP8 identity");
+    check(cudaStreamSynchronize(stream), "synchronize cached FP8 identity");
+
+    std::vector<uint8_t> actual(expected_output.size());
+    check(cudaMemcpy(actual.data(), device_output.value, actual.size(),
+                     cudaMemcpyDeviceToHost), "read cached FP8 identity output");
+    for (size_t index = 0; index < actual.size(); ++index) {
+        if (!logical_output[index]) {
+            if (actual[index] != canary)
+                throw std::runtime_error("FP8 identity overwrote an output guard or pitch gap");
+            continue;
+        }
+        const size_t output_offset = index - index % sizeof(float);
+        float got = 0.0f;
+        float expected = 0.0f;
+        std::memcpy(&got, actual.data() + output_offset, sizeof(got));
+        std::memcpy(&expected, expected_output.data() + output_offset, sizeof(expected));
+        if (std::isnan(expected)) {
+            if (!std::isnan(got))
+                throw std::runtime_error("FP8 identity cache did not decode NaN");
+        } else if (std::memcmp(&got, &expected, sizeof(got)) != 0) {
+            throw std::runtime_error("FP8 identity cache numerical mismatch");
+        }
+        index += sizeof(float) - 1;
+    }
+}
+
+void run_fp8_identity_cache_roundtrip(cudnnHandle_t handle, cudaStream_t stream) {
+    auto cache = std::make_shared<fe::KernelCache>();
+    run_cached_fp8_identity(handle, stream, cache, false, 0);
+    expect_cache(*cache, 1, 1);
+
+    std::string record;
+    check(cache->to_json(record), "serialize FP8 identity cache");
+    if (record.find("\"nvk-cudnn-kernel-cache-v2\":\"0200") == std::string::npos)
+        throw std::runtime_error("FP8 identity cache did not serialize bit 9 in the v2 wide mask");
+
+    auto restored = std::make_shared<fe::KernelCache>();
+    check(restored->from_json(record), "restore FP8 identity cache JSON");
+    check(restored->build(nullptr), "finalize restored FP8 identity cache");
+    expect_cache(*restored, 1, 0);
+    run_cached_fp8_identity(handle, stream, restored, true, 1);
+    expect_cache(*restored, 1, 0);
+    std::puts("PASS cuDNN Frontend FP8 IDENTITY cache restores v2 bit-9 mask, finite FP32 decode and NaN classification");
+}
+
 void run_kernel_cache_acceptance() {
     Handle handle;
     Stream stream;
@@ -708,6 +854,7 @@ void run_kernel_cache_acceptance() {
     run_cached_pointwise(handle.value, stream.value, cache, 3, 5, 5, true);
     expect_cache(*cache, 2, 2);
     std::puts("PASS cuDNN kernel cache separates pitched dispatch and reuses both variants");
+    run_fp8_identity_cache_roundtrip(handle.value, stream.value);
 
     const auto build_on_worker = [&](int worker) {
         check(cudaSetDevice(0), "select cache worker CUDA device");

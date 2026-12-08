@@ -260,6 +260,9 @@ cudnnStatus_t nvk_cudnn_resolve_pointwise_kernel(
           "nvk_cudnn_pointwise_gelu_backward_v1", sizeof(nvk_cudnn_pointwise_params)},
       [NVK_CUDNN_POINTWISE_ACTIVATION_KERNEL] = {
           "nvk_cudnn_pointwise_activation_v1", sizeof(nvk_cudnn_pointwise_params)},
+      [NVK_CUDNN_POINTWISE_FP8_IDENTITY_KERNEL] = {
+          "nvk_cudnn_pointwise_fp8_identity_v1",
+          sizeof(nvk_cudnn_pointwise_fp8_identity_params)},
   };
   if ((unsigned)kind >= NVK_CUDNN_POINTWISE_KERNEL_COUNT)
     return CUDNN_STATUS_BAD_PARAM;
@@ -282,8 +285,8 @@ static cudnnStatus_t launch_pointwise(const nvk_cudnn_pointwise_kernel *kernel,
                                       uint64_t items, void **parameters,
                                       cudaStream_t stream)
 {
-  const uint64_t blocks = (items + POINTWISE_BLOCK_SIZE - 1u) / POINTWISE_BLOCK_SIZE;
-  if (blocks == 0 || blocks > kernel->max_grid_x)
+  const uint64_t blocks = items ? 1 + (items - 1) / POINTWISE_BLOCK_SIZE : 0;
+  if (!kernel || !kernel->function || blocks == 0 || blocks > kernel->max_grid_x)
     return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
   return map_driver_error(cuLaunchKernel(
       kernel->function, (unsigned int)blocks, 1, 1, POINTWISE_BLOCK_SIZE, 1, 1,
@@ -322,6 +325,18 @@ cudnnStatus_t nvk_cudnn_pointwise_predicate_execute(
   const uint64_t items = index || select ? p->count : ((uint64_t)p->count + 7u) / 8u;
   void *parameters[] = {p};
   return launch_pointwise(kernel, items, parameters, stream);
+}
+
+cudnnStatus_t nvk_cudnn_pointwise_fp8_identity_execute(
+    nvk_cudnn_pointwise_fp8_identity_params *p, cudaStream_t stream,
+    const nvk_cudnn_pointwise_kernel *kernel)
+{
+  if (!p || !p->x || !p->z)
+    return CUDNN_STATUS_BAD_PARAM_NULL_POINTER;
+  if (p->format > NVK_CUDNN_FP8_E5M2 || p->output_f32 > 1 || !p->count)
+    return CUDNN_STATUS_BAD_PARAM;
+  void *parameters[] = {p};
+  return launch_pointwise(kernel, p->count, parameters, stream);
 }
 
 cudnnStatus_t nvk_cudnn_pointwise_execute(nvk_cudnn_pointwise_params *p,

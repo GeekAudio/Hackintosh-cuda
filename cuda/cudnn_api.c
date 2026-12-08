@@ -212,6 +212,7 @@ struct cudnnContext {
   CUfunction sdpa_forward_sink_function;
   CUfunction sdpa_forward_paged_function;
   CUfunction paged_cache_function;
+  CUfunction paged_cache_fp8_function;
   CUfunction matmul_override_function;
   CUfunction diagonal_band_mask_function;
   CUmodule sdpa_backward_module;
@@ -4093,6 +4094,16 @@ cudnnStatus_t nvk_cudnn_graph_paged_cache_prepare(cudnnHandle_t candidate) {
       sizeof(nvk_cudnn_paged_cache_load_params), &candidate->paged_cache_function);
 }
 
+cudnnStatus_t nvk_cudnn_graph_paged_cache_fp8_prepare(cudnnHandle_t candidate) {
+  cudnnStatus_t status = nvk_cudnn_graph_sdpa_forward_prepare(candidate, false, false, false);
+  if (status != CUDNN_STATUS_SUCCESS)
+    return status;
+  return prepare_graph_kernel(candidate->sdpa_forward_module,
+      "nvk_cudnn_paged_cache_load_fp8",
+      sizeof(nvk_cudnn_paged_cache_load_fp8_params),
+      &candidate->paged_cache_fp8_function);
+}
+
 cudnnStatus_t nvk_cudnn_graph_matmul_override_prepare(cudnnHandle_t candidate) {
   cudnnStatus_t status = nvk_cudnn_graph_sdpa_forward_prepare(
       candidate, false, false, false);
@@ -4162,6 +4173,24 @@ cudnnStatus_t nvk_cudnn_graph_paged_cache_launch(cudnnHandle_t handle, const nvk
   void *args[] = {(void *)params};
   return map_driver_error(cuLaunchKernel(handle->paged_cache_function,
       (unsigned)(blocks > 65535 ? 65535 : blocks), 1, 1, 256, 1, 1, 0, (CUstream)handle->stream, args, NULL));
+}
+
+cudnnStatus_t nvk_cudnn_graph_paged_cache_fp8_launch(
+    cudnnHandle_t candidate,
+    const nvk_cudnn_paged_cache_load_fp8_params *params) {
+  if (!params || !params->elements)
+    return CUDNN_STATUS_BAD_PARAM;
+  cudnnHandle_t handle;
+  cudnnStatus_t status = validate_handle(candidate, &handle);
+  if (status != CUDNN_STATUS_SUCCESS)
+    return status;
+  if (!handle->paged_cache_fp8_function)
+    return CUDNN_STATUS_NOT_INITIALIZED;
+  const uint64_t blocks = 1 + (params->elements - 1) / 256;
+  void *args[] = {(void *)params};
+  return map_driver_error(cuLaunchKernel(handle->paged_cache_fp8_function,
+      (unsigned)(blocks > 65535 ? 65535 : blocks), 1, 1, 256, 1, 1, 0,
+      (CUstream)handle->stream, args, NULL));
 }
 
 cudnnStatus_t nvk_cudnn_graph_sdpa_forward_launch(

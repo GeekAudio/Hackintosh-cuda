@@ -399,9 +399,15 @@ static bool tensor_has_nonoverlapping_positive_strides(
     return true;
 }
 
+static bool is_fp8_storage(cudnnDataType_t type)
+{
+    return type == CUDNN_DATA_FP8_E4M3 || type == CUDNN_DATA_FP8_E5M2;
+}
+
 static cudnnStatus_t read_tensor_internal(cudnnBackendDescriptor_t descriptor,
                                           bool index_tensor,
                                           bool allow_smaller_float,
+                                          bool allow_fp8_storage,
                                           bool allow_packed_boolean,
                                           bool allow_rank_one,
                                           nvk_cudnn_tensor_view *tensor)
@@ -426,7 +432,11 @@ static cudnnStatus_t read_tensor_internal(cudnnBackendDescriptor_t descriptor,
         return CUDNN_STATUS_BAD_PARAM;
     tensor->data_type = *(const cudnnDataType_t *)values;
     size_t width = nvk_cudnn_float_storage_bytes(tensor->data_type);
-    if (index_tensor)
+    if (is_fp8_storage(tensor->data_type)) {
+        if (!allow_fp8_storage || index_tensor)
+            return CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE;
+        width = 1;
+    } else if (index_tensor)
         width = nvk_cudnn_index_width(tensor->data_type);
     else if (tensor->data_type == CUDNN_DATA_BOOLEAN) {
         if (!allow_packed_boolean)
@@ -495,7 +505,7 @@ static cudnnStatus_t read_tensor(cudnnBackendDescriptor_t descriptor,
                                  nvk_cudnn_tensor_view *tensor)
 {
     return read_tensor_internal(descriptor, index_tensor, allow_smaller_float,
-                                false, false, tensor);
+                                false, false, false, tensor);
 }
 
 static bool tensor_metadata_equal(const nvk_cudnn_tensor_view *left,
@@ -2214,6 +2224,13 @@ static cudnnStatus_t read_operation(cudnnBackendDescriptor_t descriptor,
                 return status;
         }
         nvk_cudnn_tensor_view tensor = {0};
+        const bool fp8_data_role = role == NVK_CUDNN_GRAPH_X ||
+                                   role == NVK_CUDNN_GRAPH_Y;
+        const bool fp8_identity =
+            node->view.op_kind == NVK_CUDNN_GRAPH_POINTWISE &&
+            node->view.pointwise_mode == CUDNN_POINTWISE_IDENTITY;
+        const bool allow_fp8_storage = fp8_data_role &&
+                                       (paged_load || fp8_identity);
         const bool feature_norm =
             node->view.op_kind == NVK_CUDNN_GRAPH_FEATURE_NORM_FORWARD ||
             node->view.op_kind == NVK_CUDNN_GRAPH_FEATURE_NORM_BACKWARD;
@@ -2270,6 +2287,7 @@ static cudnnStatus_t read_operation(cudnnBackendDescriptor_t descriptor,
                 node->view.op_kind == NVK_CUDNN_GRAPH_POINTWISE ||
                 feature_norm || sdpa || paged_load || softmax || reduction ||
                 diagonal_band_mask,
+            allow_fp8_storage,
             pointwise_predicate_tensor,
             node->view.op_kind == NVK_CUDNN_GRAPH_RNG ||
                 role == NVK_CUDNN_GRAPH_MATMUL_M_OVERRIDE ||
@@ -2434,6 +2452,32 @@ static cudnnStatus_t validate_pointwise_node(const nvk_cudnn_graph_node_view *no
     if (!node->x.present || !node->y.present || !rank_supported ||
         !tensor_has_nonoverlapping_positive_strides(&node->y))
         return CUDNN_STATUS_NOT_SUPPORTED;
+
+    const bool x_fp8 = is_fp8_storage(node->x.data_type);
+    const bool y_fp8 = is_fp8_storage(node->y.data_type);
+    if (x_fp8 || y_fp8) {
+        if (mode != CUDNN_POINTWISE_IDENTITY)
+            return CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE;
+        if (node->x.is_by_value || node->y.is_by_value || node->b.present ||
+            node->pointwise_t.present || node->alpha1 != 1.0f ||
+            node->alpha2 != 1.0f || node->x.rank != rank ||
+            !tensor_has_nonoverlapping_positive_strides(&node->x))
+            return CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE;
+        if (x_fp8 && y_fp8 && node->x.data_type != node->y.data_type)
+            return CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE;
+        if (!x_fp8 || (node->y.data_type != node->x.data_type &&
+                       node->y.data_type != CUDNN_DATA_FLOAT))
+            return CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE;
+        uint64_t elements = 1;
+        for (int axis = 0; axis < rank; ++axis) {
+            if (node->x.dimensions[axis] != node->y.dimensions[axis])
+                return CUDNN_STATUS_BAD_PARAM_SHAPE_MISMATCH;
+            if (elements > UINT64_MAX / (uint64_t)node->y.dimensions[axis])
+                return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
+            elements *= (uint64_t)node->y.dimensions[axis];
+        }
+        return CUDNN_STATUS_SUCCESS;
+    }
 
     if (!generate_index && !comparison && !logical && !select && !backward &&
         mode != CUDNN_POINTWISE_SOFTPLUS_FWD && rank < 3)
@@ -2886,7 +2930,12 @@ static cudnnStatus_t validate_paged_cache_layout(const nvk_cudnn_tensor_view *po
             if (views[i]->dimensions[d] > UINT32_MAX)
                 return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
     }
-    if ((pool->data_type != CUDNN_DATA_HALF && pool->data_type != CUDNN_DATA_BFLOAT16) ||
+    const bool pool_fp8 = is_fp8_storage(pool->data_type);
+    const bool output_fp8 = is_fp8_storage(out->data_type);
+    if ((pool_fp8 || output_fp8) && (!pool_fp8 || !output_fp8 ||
+                                     out->data_type != pool->data_type))
+        return CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE;
+    if ((!pool_fp8 && pool->data_type != CUDNN_DATA_HALF && pool->data_type != CUDNN_DATA_BFLOAT16) ||
         out->data_type != pool->data_type || table->data_type != CUDNN_DATA_INT32 ||
         (lengths->data_type != CUDNN_DATA_INT32 && lengths->data_type != CUDNN_DATA_INT64))
         return CUDNN_STATUS_BAD_PARAM;
@@ -2931,20 +2980,11 @@ cudnnStatus_t nvk_cudnn_validate_paged_cache_load(struct cudnnBackendDescriptorS
             return CUDNN_STATUS_NOT_SUPPORTED_GRAPH_PATTERN;
         if (status != CUDNN_STATUS_NOT_SUPPORTED)
             return status;
-        status = read_tensor_internal(tensors[i], i == 1 || i == 2, true, false, true, &views[i]);
-        if (status == CUDNN_STATUS_NOT_SUPPORTED) {
-            /* A valid FP8 cache has an unsupported storage format on this path.
-             * Other unreadable tensor types or ranks violate the page descriptor. */
-            const void *type_value = NULL;
-            if ((i == 0 || i == 3) &&
-                get_required_attribute(tensors[i], CUDNN_ATTR_TENSOR_DATA_TYPE, CUDNN_TYPE_DATA_TYPE,
-                                       &type_value, &count) == CUDNN_STATUS_SUCCESS && count == 1) {
-                cudnnDataType_t type = *(const cudnnDataType_t *)type_value;
-                if (type == CUDNN_DATA_FP8_E4M3 || type == CUDNN_DATA_FP8_E5M2)
-                    return CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE;
-            }
+        status = read_tensor_internal(tensors[i], i == 1 || i == 2, true,
+                                      i == 0 || i == 3, false, true, &views[i]);
+        if (status == CUDNN_STATUS_NOT_SUPPORTED ||
+            status == CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE)
             return CUDNN_STATUS_BAD_PARAM;
-        }
         if (status != CUDNN_STATUS_SUCCESS)
             return status;
     }

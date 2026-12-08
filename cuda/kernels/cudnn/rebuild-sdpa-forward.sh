@@ -77,6 +77,9 @@ build_once() {
         --entry nvk_cudnn_paged_cache_load --parameter-size 152 \
         --ptx "$dir/sdpa_forward.ptx" --cubin "$dir/sdpa_forward.sm_86.cubin"
     "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
+        --entry nvk_cudnn_paged_cache_load_fp8 --parameter-size 152 \
+        --ptx "$dir/sdpa_forward.ptx" --cubin "$dir/sdpa_forward.sm_86.cubin"
+    "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
         --entry nvk_cudnn_sdpa_diagonal_band_mask --parameter-size 192 \
         --ptx "$dir/sdpa_forward.ptx" --cubin "$dir/sdpa_forward.sm_86.cubin"
     "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \

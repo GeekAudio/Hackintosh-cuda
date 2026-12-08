@@ -17,6 +17,7 @@ typedef enum nvk_cudnn_pointwise_kernel_kind {
   NVK_CUDNN_POINTWISE_GELU_KERNEL,
   NVK_CUDNN_POINTWISE_GELU_BACKWARD_KERNEL,
   NVK_CUDNN_POINTWISE_ACTIVATION_KERNEL,
+  NVK_CUDNN_POINTWISE_FP8_IDENTITY_KERNEL,
   NVK_CUDNN_POINTWISE_KERNEL_COUNT
 } nvk_cudnn_pointwise_kernel_kind;
 
@@ -62,6 +63,9 @@ cudnnStatus_t nvk_cudnn_pointwise_predicate_execute(
     const nvk_cudnn_pointwise_kernel *kernel);
 cudnnStatus_t nvk_cudnn_rng_bernoulli_execute(
     nvk_cudnn_rng_bernoulli_params *params, cudaStream_t stream,
+    const nvk_cudnn_pointwise_kernel *kernel);
+cudnnStatus_t nvk_cudnn_pointwise_fp8_identity_execute(
+    nvk_cudnn_pointwise_fp8_identity_params *params, cudaStream_t stream,
     const nvk_cudnn_pointwise_kernel *kernel);
 
 #endif

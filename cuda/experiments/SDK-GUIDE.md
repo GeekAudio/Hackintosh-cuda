@@ -193,6 +193,8 @@ softmax statistics. The Backend backward descriptor consumes the saved O and
 natural-log LSE to produce dQ, dK and dV. Inputs and gradients use the
 handle stream and support CUDA Graph capture.
 
+For an FP8 cache pool on `sm_86`, bind the E4M3 or E5M2 container and its virtual result with matching types. Use pointwise IDENTITY with an FP32 output to decode the stored values before FP32 computation. Run `bin/cudnn_sdpa` for paging and `bin/cudnn_fp8_decode` for numerical conversion.
+
 On `sm_86`, forward inference accepts independently paged K and V caches.
 In NVIDIA Frontend, select `UNIFIED` or `COMPOSITE`, enable the padding mask, bind Q/KV
 lengths and attach each device INT32 page table with

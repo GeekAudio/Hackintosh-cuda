@@ -456,6 +456,10 @@ Run `bin/cudnn_matmul_overrides` and `bin/cudnn_diagonal_band` for matrix
 dimension overrides and sliding-window masks with device lengths. Both
 programs check results after CUDA Graph capture and replay.
 
+Run `bin/cudnn_fp8_decode` to check the FP32 decoding of every E4M3 and E5M2 byte on the GPU. The paged-cache checks in `bin/cudnn_sdpa` exercise byte-preserving copies, page remapping and device sequence lengths.
+
+With the official header flags, run `make -C cuda test-cudnn-fp8-frontend` to exercise a public Frontend graph that converts FP8 input to FP32 and multiplies it by FP32 weights.
+
 The version queries identify this SDK's reference ABIs. The bundled headers
 declare its supported entry points.
 
