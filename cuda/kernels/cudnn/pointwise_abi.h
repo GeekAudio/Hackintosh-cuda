@@ -35,7 +35,9 @@ typedef enum nvk_cudnn_pointwise_kind {
     NVK_CUDNN_POINTWISE_SOFTMAX_SUB,
     NVK_CUDNN_POINTWISE_SOFTMAX_DIV,
     NVK_CUDNN_POINTWISE_GELU_FWD,
-    NVK_CUDNN_POINTWISE_GELU_APPROX_TANH_FWD
+    NVK_CUDNN_POINTWISE_GELU_APPROX_TANH_FWD,
+    NVK_CUDNN_POINTWISE_GELU_BWD,
+    NVK_CUDNN_POINTWISE_GELU_APPROX_TANH_BWD
 } nvk_cudnn_pointwise_kind;
 
 /* Reserved storage code used only by the versioned host-value kernel entry.

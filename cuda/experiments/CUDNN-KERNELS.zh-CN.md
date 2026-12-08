@@ -113,13 +113,18 @@ CLANG=/usr/bin/clang LLC=/path/to/llvm-22/bin/llc ./cuda/kernels/cudnn/build_sof
 `CUDNN_POINTWISE_GELU_FWD` 和 `CUDNN_POINTWISE_GELU_APPROX_TANH_FWD`。
 激活前应用 `alpha1`，支持 FP32、FP16 和 BF16 存储，统一以 FP32 计算。
 基于 erf 的模式以连分式计算高斯分布的负值尾部，避免相减损失精度。
-动态内核缓存可以解析并复用这个入口。通过环境变量指定的逐点运算镜像
-也需要提供该入口才能执行 GELU。
+`nvk_cudnn_pointwise_gelu_backward_v1` 执行
+`CUDNN_POINTWISE_GELU_BWD` 和 `CUDNN_POINTWISE_GELU_APPROX_TANH_BWD`。
+160 字节参数块传递带跨步的 X、dY 和 dX，省略缩放参数时默认使用 1。
+反向路径接受 2 至 5 维张量，支持输入长度为 1 的维度广播，以 FP32
+计算激活函数导数与 dY 的乘积。动态内核缓存可解析并复用前向和反向入口。
+使用环境变量指定逐点运算镜像时，镜像需要提供所调用的入口。
 
 在 RTX 3080 上，NVIDIA cuDNN Frontend 的测试将两种模式的 FP32、FP16
 和 BF16 输出分别与 CPU 参考值比对，覆盖带行填充的输入和输出、保持
-输出填充值、带符号的零、无穷和 NaN。动态形状测试恢复含有 GELU
-入口的缓存，并在第二种形状复用该入口。设置 `CUDNN_FRONTEND_CPPFLAGS`
+输出填充值、带符号的零、无穷和 NaN。反向测试覆盖 FP32 dY 广播，
+并在更新 dY 后重放两种模式的 CUDA Graph。动态形状测试恢复缓存中的
+前向和反向入口，并在其他形状中复用。设置 `CUDNN_FRONTEND_CPPFLAGS`
 以使用官方头文件后，运行 `make -C cuda test-cudnn-frontend test-cudnn-dynamic-shape` 复测。
 
 逐点运算镜像使用 Apple Clang 21.0.0、支持 NVPTX 的 LLVM
@@ -134,10 +139,10 @@ CLANG=clang LLC=llc ./cuda/kernels/cudnn/build_pointwise_ptx.sh
 | 文件 | SHA - 256 |
 | --- | --- |
 | `cuda/kernels/philox4x32.h` | `6fcf360b96937075c35ba4cfb7f5267b0d0807822e18d34009e33d5d52c1bab6` |
-| `pointwise_f32.cu` | `2aa77eac9d4f1946e1b3fc3b3dd7a2f332fc6b3f4bdf41f61be155e909a655fa` |
-| `pointwise_abi.h` | `ddef5b1a34d7bdbddcefb70e83c356965e41c9b8acdca2c43a70f37e97e9e901` |
-| `pointwise_f32.ptx` | `2389ef440f0c5696677c8ab5ff70e2f43667b3ea524b84d034fe23ee4b23cb6c` |
-| `pointwise_f32.sm_86.cubin` | `5df955eb00c9a40e14cd4f5129df45faae1b0a9a1fd53a47390405c1a4ae4a6c` |
+| `pointwise_f32.cu` | `d048b173d5b81a656fd34dfd6cf1d710195d71f2aa60a2073bd4e049649e419f` |
+| `pointwise_abi.h` | `6df792ca5be80ac87243bf68defd20980efc64736ca0e70be0eb21efdf105430` |
+| `pointwise_f32.ptx` | `f88d2879afa97d74a9f4de5fde696dfe54d31ef3dbc0aef512ac184762719f17` |
+| `pointwise_f32.sm_86.cubin` | `f455184d592b20c08928649f04a82bbed9b9f6408d0d75999b555f63f4846bec` |
 
 <a id="legacy-activation-forward-and-backward"></a>
 ## 遗产前向后向激活

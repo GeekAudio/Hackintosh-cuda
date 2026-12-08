@@ -66,6 +66,7 @@ static bool pointwise_kind_uses_b(uint32_t kind)
          kind == NVK_CUDNN_POINTWISE_DIV ||
          kind == NVK_CUDNN_POINTWISE_MIN ||
          kind == NVK_CUDNN_POINTWISE_MAX ||
+         nvk_cudnn_pointwise_is_gelu_backward(kind) ||
          pointwise_kind_is_safe_softmax(kind);
 }
 
@@ -255,6 +256,8 @@ cudnnStatus_t nvk_cudnn_resolve_pointwise_kernel(
           "nvk_cudnn_rng_bernoulli_v1", sizeof(nvk_cudnn_rng_bernoulli_params)},
       [NVK_CUDNN_POINTWISE_GELU_KERNEL] = {
           "nvk_cudnn_pointwise_gelu_v1", sizeof(nvk_cudnn_pointwise_params)},
+      [NVK_CUDNN_POINTWISE_GELU_BACKWARD_KERNEL] = {
+          "nvk_cudnn_pointwise_gelu_backward_v1", sizeof(nvk_cudnn_pointwise_params)},
   };
   if ((unsigned)kind >= NVK_CUDNN_POINTWISE_KERNEL_COUNT)
     return CUDNN_STATUS_BAD_PARAM;
@@ -338,10 +341,12 @@ cudnnStatus_t nvk_cudnn_pointwise_execute(nvk_cudnn_pointwise_params *p,
       if (!strided || host_value)
         return CUDNN_STATUS_NOT_SUPPORTED;
       kind = NVK_CUDNN_POINTWISE_SOFTMAX_KERNEL;
-    } else if (nvk_cudnn_pointwise_is_gelu(p->kind)) {
+    } else if (nvk_cudnn_pointwise_is_gelu(p->kind) ||
+               nvk_cudnn_pointwise_is_gelu_backward(p->kind)) {
       if (!strided || host_value)
         return CUDNN_STATUS_NOT_SUPPORTED;
-      kind = NVK_CUDNN_POINTWISE_GELU_KERNEL;
+      kind = nvk_cudnn_pointwise_is_gelu_backward(p->kind)
+          ? NVK_CUDNN_POINTWISE_GELU_BACKWARD_KERNEL : NVK_CUDNN_POINTWISE_GELU_KERNEL;
     } else if (host_value) {
       kind = NVK_CUDNN_POINTWISE_HOST_VALUE_KERNEL;
     } else {

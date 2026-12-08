@@ -1320,6 +1320,12 @@ static cudnnStatus_t make_pointwise_arguments(
   case CUDNN_POINTWISE_GELU_APPROX_TANH_FWD:
     p->kind = NVK_CUDNN_POINTWISE_GELU_APPROX_TANH_FWD;
     break;
+  case CUDNN_POINTWISE_GELU_BWD:
+    p->kind = NVK_CUDNN_POINTWISE_GELU_BWD;
+    break;
+  case CUDNN_POINTWISE_GELU_APPROX_TANH_BWD:
+    p->kind = NVK_CUDNN_POINTWISE_GELU_APPROX_TANH_BWD;
+    break;
   case CUDNN_POINTWISE_GEN_INDEX:
     return make_pointwise_predicate_arguments(node, arguments, NVK_CUDNN_POINTWISE_GEN_INDEX);
   case CUDNN_POINTWISE_CMP_EQ:
@@ -1339,16 +1345,18 @@ static cudnnStatus_t make_pointwise_arguments(
   default:
     return CUDNN_STATUS_NOT_SUPPORTED;
   }
-  const bool binary = pointwise_mode_uses_b(
+  const bool gelu_backward = nvk_cudnn_pointwise_is_gelu_backward(p->kind);
+  const bool binary = gelu_backward || pointwise_mode_uses_b(
       (cudnnPointwiseMode_t)node->pointwise_mode);
   const int rank = node->y.rank;
-  if (rank < 3 || rank > 5 || !node->x.present || !node->y.present ||
+  if (rank < (gelu_backward ? 2 : 3) || rank > 5 || !node->x.present || !node->y.present ||
       node->x.rank != rank || binary != node->b.present ||
       (binary && node->b.rank != rank))
     return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
   const bool x_host_value = node->x.is_by_value;
   const bool b_host_value = binary && node->b.is_by_value;
-  if ((x_host_value && (!binary || node->x.data_type != CUDNN_DATA_FLOAT)) ||
+  if ((gelu_backward && (x_host_value || b_host_value)) ||
+      (x_host_value && (!binary || node->x.data_type != CUDNN_DATA_FLOAT)) ||
       (b_host_value && node->b.data_type != CUDNN_DATA_FLOAT))
     return CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE;
   p->x_type = pointwise_storage(node->x.data_type);
@@ -1368,7 +1376,7 @@ static cudnnStatus_t make_pointwise_arguments(
     return CUDNN_STATUS_BAD_PARAM;
 
   uint64_t count = 1;
-  bool dense = !nvk_cudnn_pointwise_is_gelu(p->kind) &&
+  bool dense = !gelu_backward && !nvk_cudnn_pointwise_is_gelu(p->kind) &&
                !node->pointwise_safe_softmax && !x_host_value && !b_host_value && rank < 5 &&
                p->x_type == NVK_GEMM_TYPE_F32 &&
                p->b_type == NVK_GEMM_TYPE_F32 && p->z_type == NVK_GEMM_TYPE_F32 &&
@@ -1786,6 +1794,8 @@ static nvk_cudnn_pointwise_kernel_kind pointwise_kernel_kind(
     return NVK_CUDNN_POINTWISE_SOFTMAX_KERNEL;
   if (nvk_cudnn_pointwise_is_gelu(arguments->params.kind))
     return NVK_CUDNN_POINTWISE_GELU_KERNEL;
+  if (nvk_cudnn_pointwise_is_gelu_backward(arguments->params.kind))
+    return NVK_CUDNN_POINTWISE_GELU_BACKWARD_KERNEL;
   if (arguments->host_value)
     return NVK_CUDNN_POINTWISE_HOST_VALUE_KERNEL;
   return arguments->strided ? NVK_CUDNN_POINTWISE_STRIDED_KERNEL

@@ -151,14 +151,21 @@ The `nvk_cudnn_pointwise_gelu_v1` entry executes `CUDNN_POINTWISE_GELU_FWD` and
 layout. It applies `alpha1` before activation and supports FP32, FP16 and BF16
 storage with FP32 arithmetic. The erf-based mode evaluates the negative tail
 with a continued fraction for the Gaussian tail to avoid cancellation.
-The entry can be resolved and reused by a dynamic kernel cache. An older
-pointwise image supplied through an override must also expose this entry to
-execute GELU.
+The `nvk_cudnn_pointwise_gelu_backward_v1` entry executes
+`CUDNN_POINTWISE_GELU_BWD` and `CUDNN_POINTWISE_GELU_APPROX_TANH_BWD`. Its
+160-byte parameter block carries the strided tensors X, dY and dX, with
+optional pointwise scales defaulting to 1. The backward path accepts rank-2
+through rank-5 tensors, broadcasts input axes of extent 1, and computes
+the analytic activation derivative times dY in FP32.
+Both entry points can be resolved and reused by a dynamic kernel cache.
+A pointwise image supplied through an override must expose the requested entry.
 
 On RTX 3080, NVIDIA cuDNN Frontend tests compare both modes against separate
 CPU references for FP32, FP16 and BF16. They check pitched input and output,
-output padding, signed zero, infinity, and NaN. The dynamic-shape fixture
-restores a cache containing the GELU entry and reuses it for a second shape.
+output padding, signed zero, infinity, and NaN. The backward tests use a
+broadcast FP32 dY and capture both modes into a CUDA Graph before replaying
+with updated dY. The dynamic-shape fixture restores a cache containing the
+forward and backward GELU entries and reuses them for other shapes.
 Run `make -C cuda test-cudnn-frontend test-cudnn-dynamic-shape` with
 `CUDNN_FRONTEND_CPPFLAGS` pointing to the official headers.
 
@@ -174,10 +181,10 @@ CLANG=clang LLC=llc ./cuda/kernels/cudnn/build_pointwise_ptx.sh
 | File | SHA-256 |
 | --- | --- |
 | `cuda/kernels/philox4x32.h` | `6fcf360b96937075c35ba4cfb7f5267b0d0807822e18d34009e33d5d52c1bab6` |
-| `pointwise_f32.cu` | `2aa77eac9d4f1946e1b3fc3b3dd7a2f332fc6b3f4bdf41f61be155e909a655fa` |
-| `pointwise_abi.h` | `ddef5b1a34d7bdbddcefb70e83c356965e41c9b8acdca2c43a70f37e97e9e901` |
-| `pointwise_f32.ptx` | `2389ef440f0c5696677c8ab5ff70e2f43667b3ea524b84d034fe23ee4b23cb6c` |
-| `pointwise_f32.sm_86.cubin` | `5df955eb00c9a40e14cd4f5129df45faae1b0a9a1fd53a47390405c1a4ae4a6c` |
+| `pointwise_f32.cu` | `d048b173d5b81a656fd34dfd6cf1d710195d71f2aa60a2073bd4e049649e419f` |
+| `pointwise_abi.h` | `6df792ca5be80ac87243bf68defd20980efc64736ca0e70be0eb21efdf105430` |
+| `pointwise_f32.ptx` | `f88d2879afa97d74a9f4de5fde696dfe54d31ef3dbc0aef512ac184762719f17` |
+| `pointwise_f32.sm_86.cubin` | `f455184d592b20c08928649f04a82bbed9b9f6408d0d75999b555f63f4846bec` |
 
 ## Legacy activation forward and backward
 

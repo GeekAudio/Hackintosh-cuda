@@ -1336,12 +1336,32 @@ static cudnnStatus_t validate_required_attributes(
     REQUIRE_ATTR(CUDNN_ATTR_OPERATION_CONVOLUTION_BWD_FILTER_X);
     REQUIRE_ATTR(CUDNN_ATTR_OPERATION_CONVOLUTION_BWD_FILTER_DY);
     break;
-  case CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR:
+  case CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR: {
     REQUIRE_ATTR(CUDNN_ATTR_OPERATION_POINTWISE_PW_DESCRIPTOR);
     REQUIRE_ATTR(CUDNN_ATTR_OPERATION_POINTWISE_XDESC);
-    REQUIRE_ATTR(CUDNN_ATTR_OPERATION_POINTWISE_YDESC);
-    REQUIRE_ATTR(CUDNN_ATTR_OPERATION_POINTWISE_ALPHA1);
+    const cudnnBackendDescriptor_t settings = *(const cudnnBackendDescriptor_t *)
+        find_attribute(entry, CUDNN_ATTR_OPERATION_POINTWISE_PW_DESCRIPTOR)->values;
+    const void *mode_value = NULL;
+    int64_t count = 0;
+    cudnnStatus_t status = nvk_cudnn_backend_get_attribute_data(
+        settings, CUDNN_ATTR_POINTWISE_MODE, CUDNN_TYPE_POINTWISE_MODE, &mode_value, &count);
+    if (status != CUDNN_STATUS_SUCCESS || count != 1)
+      return CUDNN_STATUS_BAD_PARAM;
+    if (nvk_cudnn_pointwise_mode_is_backward(*(const cudnnPointwiseMode_t *)mode_value)) {
+      REQUIRE_ATTR(CUDNN_ATTR_OPERATION_POINTWISE_DYDESC);
+      REQUIRE_ATTR(CUDNN_ATTR_OPERATION_POINTWISE_DXDESC);
+      if (find_attribute(entry, CUDNN_ATTR_OPERATION_POINTWISE_YDESC) ||
+          find_attribute(entry, CUDNN_ATTR_OPERATION_POINTWISE_BDESC) ||
+          find_attribute(entry, CUDNN_ATTR_OPERATION_POINTWISE_TDESC))
+        return CUDNN_STATUS_BAD_PARAM;
+    } else {
+      REQUIRE_ATTR(CUDNN_ATTR_OPERATION_POINTWISE_YDESC);
+      if (find_attribute(entry, CUDNN_ATTR_OPERATION_POINTWISE_DYDESC) ||
+          find_attribute(entry, CUDNN_ATTR_OPERATION_POINTWISE_DXDESC))
+        return CUDNN_STATUS_BAD_PARAM;
+    }
     break;
+  }
   case CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR: {
     cudnnStatus_t status = validate_variant_pack_shape_overrides(entry);
     if (status != CUDNN_STATUS_SUCCESS)

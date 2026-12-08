@@ -327,6 +327,40 @@ static cudnnBackendDescriptor_t make_pointwise_operation(
     return operation;
 }
 
+static bool test_gelu_backward_descriptor_ports(void)
+{
+    GraphResources resources = {0};
+    const int64_t sizes[] = {2, 4}, strides[] = {5, 1};
+    cudnnBackendDescriptor_t x = make_tensor_ranked(&resources, 1, sizes, strides, 2, false);
+    cudnnBackendDescriptor_t dy = make_tensor_ranked(&resources, 2, sizes, strides, 2, false);
+    cudnnBackendDescriptor_t dx = make_tensor_ranked(&resources, 3, sizes, strides, 2, false);
+    cudnnBackendDescriptor_t settings = make_pointwise(&resources, CUDNN_POINTWISE_GELU_BWD);
+    cudnnBackendDescriptor_t operation = NULL;
+    bool ok = false;
+    if (!x || !dy || !dx || !settings)
+        goto cleanup;
+    CHECK_CUDNN(create_descriptor(&resources, CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR,
+                                  &operation));
+    SET_ATTRIBUTE(operation, CUDNN_ATTR_OPERATION_POINTWISE_PW_DESCRIPTOR,
+                  CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &settings);
+    SET_ATTRIBUTE(operation, CUDNN_ATTR_OPERATION_POINTWISE_XDESC,
+                  CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &x);
+    SET_ATTRIBUTE(operation, CUDNN_ATTR_OPERATION_POINTWISE_DXDESC,
+                  CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &dx);
+    if (cudnnBackendFinalize(operation) != CUDNN_STATUS_BAD_PARAM) {
+        fprintf(stderr, "GELU backward descriptor accepted missing dY\n");
+        goto cleanup;
+    }
+    SET_ATTRIBUTE(operation, CUDNN_ATTR_OPERATION_POINTWISE_DYDESC,
+                  CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &dy);
+    FINALIZE(operation);
+    puts("PASS GELU backward descriptor requires dY and permits omitted scales");
+    ok = true;
+cleanup:
+    destroy_descriptors(&resources);
+    return ok;
+}
+
 static cudnnBackendDescriptor_t make_pointwise_select_operation(
     GraphResources *resources, cudnnBackendDescriptor_t pointwise,
     cudnnBackendDescriptor_t x, cudnnBackendDescriptor_t b,
@@ -5259,6 +5293,8 @@ cleanup:
 
 int main(void)
 {
+    if (!test_gelu_backward_descriptor_ports())
+        return 1;
     const cudnnDataType_t conv_types[] = {CUDNN_DATA_FLOAT, CUDNN_DATA_HALF, CUDNN_DATA_BFLOAT16};
     for (size_t i = 0; i < sizeof(conv_types) / sizeof(conv_types[0]); ++i)
         if (!test_typed_convolution(&convolution_2d, conv_types[i], false) ||

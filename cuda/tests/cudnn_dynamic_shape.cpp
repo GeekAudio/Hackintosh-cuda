@@ -621,14 +621,20 @@ void run_cached_pointwise(cudnnHandle_t handle, cudaStream_t stream,
     GuardedFloats initial(span, kPaddingSentinel);
     GuardedFloats expected = initial;
     std::vector<bool> logical(span, false);
+    const bool backward = activation == fe::PointwiseMode_t::GELU_BWD;
     for (int64_t row = 0; row < rows; ++row) {
         for (int64_t col = 0; col < columns; ++col) {
             const size_t index = offset_2d(row, col, pitch);
             input.logical()[index] = static_cast<float>((row + col) % 7 - 3);
             const float x = -input.logical()[index];
-            expected.logical()[index] = activation == fe::PointwiseMode_t::GELU_FWD
-                ? static_cast<float>(0.5 * x * std::erfc(-x / std::sqrt(2.0)))
-                : std::max(0.0f, x);
+            const double cdf = 0.5 * std::erfc(-x / std::sqrt(2.0));
+            if (backward) {
+                const double density = std::exp(-0.5 * x * x) / std::sqrt(2.0 * std::acos(-1.0));
+                expected.logical()[index] = input.logical()[index] * (cdf + x * density);
+            } else {
+                expected.logical()[index] = activation == fe::PointwiseMode_t::GELU_FWD
+                    ? static_cast<float>(x * cdf) : std::max(0.0f, x);
+            }
             logical[index] = true;
         }
     }
@@ -644,8 +650,9 @@ void run_cached_pointwise(cudnnHandle_t handle, cudaStream_t stream,
     auto negative = graph.pointwise(x, fg::Pointwise_attributes()
                                     .set_mode(fe::PointwiseMode_t::NEG));
     negative->set_uid(kUidProduct).set_dim(dims).set_stride(strides);
-    auto y = graph.pointwise(negative, fg::Pointwise_attributes()
-                             .set_mode(activation));
+    auto attributes = fg::Pointwise_attributes().set_mode(activation);
+    auto y = backward ? graph.pointwise(x, negative, attributes)
+                      : graph.pointwise(negative, attributes);
     y->set_uid(kUidOutput).set_output(true).set_dim(dims).set_stride(strides);
 
     check(graph.validate(), "validate cache graph");
@@ -776,6 +783,9 @@ void restore_kernel_cache(const char *path) {
     const auto gelu = fe::PointwiseMode_t::GELU_FWD;
     run_cached_pointwise(handle.value, stream.value, cache, 4, 6, 9, false, gelu);
     expect_cache(*cache, 3, 2);
+    const auto gelu_backward = fe::PointwiseMode_t::GELU_BWD;
+    run_cached_pointwise(handle.value, stream.value, cache, 5, 7, 10, false, gelu_backward);
+    expect_cache(*cache, 4, 3);
     std::puts("PASS restored kernels hit in a fresh process and new entries advance local revision");
 
     std::string extended;
@@ -785,10 +795,11 @@ void restore_kernel_cache(const char *path) {
     auto reread = std::make_shared<fe::KernelCache>();
     check(reread->from_json(extended), "read extended cache");
     check(reread->build(nullptr), "finalize extended cache");
-    expect_cache(*reread, 3, 0);
+    expect_cache(*reread, 4, 0);
     run_cached_pointwise(handle.value, stream.value, reread, 8, 11, 14, true);
     run_cached_pointwise(handle.value, stream.value, reread, 3, 5, 8, true, gelu);
-    std::puts("PASS extended cache reserializes dense, strided and GELU entries");
+    run_cached_pointwise(handle.value, stream.value, reread, 4, 6, 9, true, gelu_backward);
+    std::puts("PASS extended cache reserializes dense, strided and GELU forward/backward entries");
 
     expect_restore_rejection(record.substr(0, record.size() - 1), CUDNN_STATUS_INVALID_VALUE);
     std::string other_version = record;

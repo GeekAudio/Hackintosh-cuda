@@ -1463,10 +1463,7 @@ static cudnnStatus_t read_operation(cudnnBackendDescriptor_t descriptor,
                  &pointwise_descriptor)) != CUDNN_STATUS_SUCCESS ||
             (status = get_one_descriptor(
                  descriptor, CUDNN_ATTR_OPERATION_POINTWISE_XDESC,
-                 &tensor_descriptors[0])) != CUDNN_STATUS_SUCCESS ||
-            (status = get_one_descriptor(
-                 descriptor, CUDNN_ATTR_OPERATION_POINTWISE_YDESC,
-                 &tensor_descriptors[3])) != CUDNN_STATUS_SUCCESS)
+                 &tensor_descriptors[NVK_CUDNN_GRAPH_X])) != CUDNN_STATUS_SUCCESS)
             return status;
         {
             const void *values = NULL;
@@ -1498,10 +1495,25 @@ static cudnnStatus_t read_operation(cudnnBackendDescriptor_t descriptor,
                 node->view.pointwise_mode != CUDNN_POINTWISE_SWISH_FWD &&
                 node->view.pointwise_mode != CUDNN_POINTWISE_GELU_FWD &&
                 node->view.pointwise_mode != CUDNN_POINTWISE_GELU_APPROX_TANH_FWD &&
+                node->view.pointwise_mode != CUDNN_POINTWISE_GELU_BWD &&
+                node->view.pointwise_mode != CUDNN_POINTWISE_GELU_APPROX_TANH_BWD &&
                 !pointwise_mode_is_comparison(node->view.pointwise_mode) &&
                 node->view.pointwise_mode != CUDNN_POINTWISE_GEN_INDEX &&
                 node->view.pointwise_mode != CUDNN_POINTWISE_BINARY_SELECT)
                 return CUDNN_STATUS_NOT_SUPPORTED;
+            const bool backward = nvk_cudnn_pointwise_mode_is_backward(node->view.pointwise_mode);
+            // Use the same input/output slots for forward Y and backward dX.
+            status = get_one_descriptor(descriptor,
+                backward ? CUDNN_ATTR_OPERATION_POINTWISE_DXDESC : CUDNN_ATTR_OPERATION_POINTWISE_YDESC,
+                &tensor_descriptors[NVK_CUDNN_GRAPH_Y]);
+            if (status != CUDNN_STATUS_SUCCESS)
+                return status;
+            if (backward) {
+                status = get_one_descriptor(descriptor, CUDNN_ATTR_OPERATION_POINTWISE_DYDESC,
+                                            &tensor_descriptors[NVK_CUDNN_GRAPH_B]);
+                if (status != CUDNN_STATUS_SUCCESS)
+                    return status;
+            }
             status = nvk_cudnn_backend_get_attribute_data(
                 pointwise_descriptor, CUDNN_ATTR_POINTWISE_MATH_PREC,
                 CUDNN_TYPE_DATA_TYPE, &values, &count);
@@ -2245,19 +2257,15 @@ static cudnnStatus_t validate_pointwise_node(const nvk_cudnn_graph_node_view *no
     const bool generate_index = mode == CUDNN_POINTWISE_GEN_INDEX;
     const bool comparison = pointwise_mode_is_comparison(mode);
     const bool select = mode == CUDNN_POINTWISE_BINARY_SELECT;
-    const bool binary = node->pointwise_mode == CUDNN_POINTWISE_ADD ||
-                        node->pointwise_mode == CUDNN_POINTWISE_MUL ||
-                        node->pointwise_mode == CUDNN_POINTWISE_SUB ||
-                        node->pointwise_mode == CUDNN_POINTWISE_DIV ||
-                        node->pointwise_mode == CUDNN_POINTWISE_MIN ||
-                        node->pointwise_mode == CUDNN_POINTWISE_MAX;
+    const bool backward = nvk_cudnn_pointwise_mode_is_backward(mode);
+    const bool binary = pointwise_mode_is_float_binary(mode) || backward;
     const bool any_binary = binary || comparison || select;
     const bool rank_supported = rank >= 2 && rank <= 5;
     if (!node->x.present || !node->y.present || !rank_supported ||
         !tensor_has_nonoverlapping_positive_strides(&node->y))
         return CUDNN_STATUS_NOT_SUPPORTED;
 
-    if (!generate_index && !comparison && !select && rank < 3)
+    if (!generate_index && !comparison && !select && !backward && rank < 3)
         return CUDNN_STATUS_NOT_SUPPORTED;
 
     if (generate_index) {
@@ -2282,6 +2290,8 @@ static cudnnStatus_t validate_pointwise_node(const nvk_cudnn_graph_node_view *no
         return CUDNN_STATUS_BAD_PARAM;
     if (select != node->pointwise_t.present)
         return CUDNN_STATUS_BAD_PARAM;
+    if (backward && (node->x.is_by_value || node->b.is_by_value || node->y.is_by_value))
+        return CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE;
 
     if (comparison) {
         if (node->x.is_by_value || node->b.is_by_value ||

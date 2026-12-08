@@ -302,6 +302,30 @@ extern "C" __global__ void nvk_cudnn_pointwise_strided_value_v1(
     pointwise_strided_element(p, index, 1);
 }
 
+// The reciprocal of the Gaussian Mills ratio. Used only for z >= 3.
+NVK_DEVICE_INLINE float pointwise_gaussian_tail_denominator(float z)
+{
+    float fraction = 0.0f;
+    #pragma unroll
+    for (int order = 10; order > 0; --order) {
+        float reciprocal;
+        asm volatile("rcp.approx.f32 %0, %1;"
+                     : "=f"(reciprocal) : "f"(z + fraction));
+        fraction = (float)order * reciprocal;
+    }
+    return z + fraction;
+}
+
+NVK_DEVICE_INLINE float pointwise_gaussian_density(float x)
+{
+    return 0.3989422804014327f * nvk_gemm_exp(-0.5f * x * x);
+}
+
+NVK_DEVICE_INLINE float pointwise_gelu_tanh_argument(float x)
+{
+    return 1.5957691216057308f * x * nvk_gemm_fma(0.044715f, x * x, 1.0f);
+}
+
 NVK_DEVICE_INLINE float pointwise_gelu(float x, uint32_t kind)
 {
     if (x > 20.0f)
@@ -311,23 +335,11 @@ NVK_DEVICE_INLINE float pointwise_gelu(float x, uint32_t kind)
     if (kind == NVK_CUDNN_POINTWISE_GELU_FWD) {
         if (!(x <= -3.0f))
             return nvk_gemm_gelu(x);
-        // Gaussian tail via the continued fraction for the Mills ratio.
-        // For z >= 3 this avoids cancellation in 1 + erf(-z / sqrt(2)).
-        const float z = -x;
-        float fraction = 0.0f;
-        #pragma unroll
-        for (int order = 10; order > 0; --order) {
-            float reciprocal;
-            asm volatile("rcp.approx.f32 %0, %1;"
-                         : "=f"(reciprocal) : "f"(z + fraction));
-            fraction = (float)order * reciprocal;
-        }
-        const float density = 0.3989422804014327f * nvk_gemm_exp(-0.5f * z * z);
-        return (x / (z + fraction)) * density;
+        // Directly evaluate the negative tail to avoid cancellation in 1 + erf.
+        return (x / pointwise_gaussian_tail_denominator(-x)) * pointwise_gaussian_density(x);
     }
     // (1 + tanh(t)) / 2 equals sigmoid(2t). Keep the small negative tail.
-    const float scaled = 1.5957691216057308f * x *
-                         nvk_gemm_fma(0.044715f, x * x, 1.0f);
+    const float scaled = pointwise_gelu_tanh_argument(x);
     if (scaled >= 0.0f)
         return x * pointwise_sigmoid(scaled);
     const float exponential = nvk_gemm_exp(scaled);
@@ -356,8 +368,8 @@ extern "C" __global__ void nvk_cudnn_pointwise_gelu_v1(
     nvk_gemm_store(p.z, z_offset, p.z_type, pointwise_gelu(x, p.kind));
 }
 
-NVK_DEVICE_INLINE bool pointwise_softmax_offsets(
-    const nvk_cudnn_pointwise_softmax_params p, uint32_t logical_index,
+NVK_DEVICE_INLINE bool pointwise_strided_offsets(
+    const nvk_cudnn_pointwise_params p, uint32_t logical_index,
     uint64_t *x_offset, uint64_t *b_offset, uint64_t *z_offset)
 {
     *x_offset = 0;
@@ -377,6 +389,44 @@ NVK_DEVICE_INLINE bool pointwise_softmax_offsets(
     return true;
 }
 
+NVK_DEVICE_INLINE float pointwise_gelu_derivative(float x, uint32_t kind)
+{
+    if (x > 20.0f)
+        return 1.0f;
+    if (x < -20.0f)
+        return 0.0f;
+    if (kind == NVK_CUDNN_POINTWISE_GELU_BWD) {
+        const float density = pointwise_gaussian_density(x);
+        const float cdf = x <= -3.0f ? density / pointwise_gaussian_tail_denominator(-x)
+            : 0.5f * (1.0f + nvk_gemm_erf(x * 0.7071067811865475f));
+        return nvk_gemm_fma(x, density, cdf);
+    }
+
+    const float scaled = pointwise_gelu_tanh_argument(x);
+    const float exponent = nvk_gemm_exp(scaled < 0.0f ? scaled : -scaled);
+    const float small_probability = exponent / (1.0f + exponent);
+    const float cdf = scaled < 0.0f ? small_probability : 1.0f - small_probability;
+    const float slope = 1.5957691216057308f *
+                        nvk_gemm_fma(0.134145f, x * x, 1.0f);
+    return nvk_gemm_fma(x * slope, small_probability * (1.0f - small_probability), cdf);
+}
+
+// X, dY and dX occupy the three data slots of the strided pointwise ABI.
+extern "C" __global__ void nvk_cudnn_pointwise_gelu_backward_v1(
+    const nvk_cudnn_pointwise_params p)
+{
+    const uint32_t index = (uint32_t)blockIdx.x * (uint32_t)blockDim.x +
+                           (uint32_t)threadIdx.x;
+    if (index >= p.count)
+        return;
+    uint64_t x_offset, dy_offset, dx_offset;
+    if (!pointwise_strided_offsets(p, index, &x_offset, &dy_offset, &dx_offset))
+        return;
+    const float x = p.alpha1 * nvk_gemm_load(p.x, x_offset, p.x_type);
+    const float dy = p.alpha2 * nvk_gemm_load(p.b, dy_offset, p.b_type);
+    nvk_gemm_store(p.z, dx_offset, p.z_type, dy * pointwise_gelu_derivative(x, p.kind));
+}
+
 NVK_DEVICE_INLINE void pointwise_softmax_element(
     const nvk_cudnn_pointwise_softmax_params p, uint32_t index)
 {
@@ -388,7 +438,7 @@ NVK_DEVICE_INLINE void pointwise_softmax_element(
         return;
 
     uint64_t x_offset, b_offset, z_offset;
-    if (!pointwise_softmax_offsets(p, index, &x_offset, &b_offset, &z_offset))
+    if (!pointwise_strided_offsets(p, index, &x_offset, &b_offset, &z_offset))
         return;
 
     const float x_value = nvk_gemm_load(p.x, x_offset, p.x_type);

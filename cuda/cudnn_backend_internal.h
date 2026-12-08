@@ -16,6 +16,11 @@
 
 #define NVK_CUDNN_SHAPE_OVERRIDE_MAX_RANK 5
 
+static inline bool nvk_cudnn_pointwise_mode_is_backward(cudnnPointwiseMode_t mode)
+{
+  return mode >= CUDNN_POINTWISE_RELU_BWD && mode <= CUDNN_POINTWISE_GELU_APPROX_TANH_BWD;
+}
+
 typedef struct nvk_cudnn_shape_row {
   int rank;
   int64_t values[NVK_CUDNN_SHAPE_OVERRIDE_MAX_RANK];
