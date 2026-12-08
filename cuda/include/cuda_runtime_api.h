@@ -621,17 +621,6 @@ struct cudaChildGraphNodeParams {
     enum cudaGraphChildGraphNodeOwnership ownership;
 };
 
-struct cudaGraphNodeParams {
-    enum cudaGraphNodeType type;
-    int reserved0[3];
-    union {
-        long long reserved1[29];
-        struct cudaHostNodeParamsV2 host;
-        struct cudaChildGraphNodeParams graph;
-        char asBytes[232];
-    };
-    long long reserved2;
-};
 enum cudaGraphDebugDotFlags {
     cudaGraphDebugDotFlagsVerbose = 1 << 0,
     cudaGraphDebugDotFlagsKernelNodeParams = 1 << 2,
@@ -662,6 +651,69 @@ typedef struct cudaMemsetParams {
     size_t width;
     size_t height;
 } cudaMemsetParams;
+
+struct cudaKernelNodeParamsV2 {
+    void *func;
+    dim3 gridDim;
+    dim3 blockDim;
+    unsigned int sharedMemBytes;
+    void **kernelParams;
+    void **extra;
+};
+
+struct cudaMemcpyNodeParams {
+    int flags;
+    int reserved[3];
+    struct cudaMemcpy3DParms copyParams;
+};
+
+struct cudaMemsetParamsV2 {
+    void *dst;
+    size_t pitch;
+    unsigned int value;
+    unsigned int elementSize;
+    size_t width;
+    size_t height;
+};
+
+struct cudaMemAllocNodeParamsV2 {
+    struct cudaMemPoolProps poolProps;
+    const struct cudaMemAccessDesc *accessDescs;
+    size_t accessDescCount;
+    size_t bytesize;
+    void *dptr;
+};
+
+struct cudaEventRecordNodeParams {
+    cudaEvent_t event;
+};
+
+struct cudaEventWaitNodeParams {
+    cudaEvent_t event;
+};
+
+struct cudaMemFreeNodeParams {
+    void *dptr;
+};
+
+struct cudaGraphNodeParams {
+    enum cudaGraphNodeType type;
+    int reserved0[3];
+    union {
+        long long reserved1[29];
+        struct cudaKernelNodeParamsV2 kernel;
+        struct cudaMemcpyNodeParams memcpy;
+        struct cudaMemsetParamsV2 memset;
+        struct cudaHostNodeParamsV2 host;
+        struct cudaChildGraphNodeParams graph;
+        struct cudaEventWaitNodeParams eventWait;
+        struct cudaEventRecordNodeParams eventRecord;
+        struct cudaMemAllocNodeParamsV2 alloc;
+        struct cudaMemFreeNodeParams free;
+        char asBytes[232];
+    };
+    long long reserved2;
+};
 
 enum cudaGraphMemAttributeType {
     cudaGraphMemAttrUsedMemCurrent = 0,
@@ -1298,6 +1350,14 @@ cudaError_t CUDARTAPI cudaGraphNodeGetEnabled(cudaGraphExec_t exec,
                                               cudaGraphNode_t node,
                                               unsigned int *isEnabled);
 cudaError_t CUDARTAPI cudaGraphNodeSetParams(cudaGraphNode_t node, struct cudaGraphNodeParams *params);
+cudaError_t CUDARTAPI cudaGraphAddNode(
+    cudaGraphNode_t *node, cudaGraph_t graph, const cudaGraphNode_t *dependencies,
+    size_t count, struct cudaGraphNodeParams *params);
+cudaError_t CUDARTAPI cudaGraphAddNode_v2(
+    cudaGraphNode_t *node, cudaGraph_t graph, const cudaGraphNode_t *dependencies,
+    const cudaGraphEdgeData *edge_data, size_t count, struct cudaGraphNodeParams *params);
+cudaError_t CUDARTAPI cudaGraphExecNodeSetParams(
+    cudaGraphExec_t exec, cudaGraphNode_t node, struct cudaGraphNodeParams *params);
 cudaError_t CUDARTAPI cudaGraphKernelNodeGetAttribute(cudaGraphNode_t node, cudaKernelNodeAttrID attribute,
                                                       cudaKernelNodeAttrValue *value);
 cudaError_t CUDARTAPI cudaGraphInstantiate(cudaGraphExec_t *exec, cudaGraph_t graph,

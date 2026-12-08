@@ -654,12 +654,6 @@ static CUresult append_node_with_edge_data(CUgraph graph, GraphNode *node,
     return CUDA_SUCCESS;
 }
 
-static CUresult append_node(CUgraph graph, GraphNode *node,
-                            const CUgraphNode *dependencies, size_t count)
-{
-    return append_node_with_edge_data(graph, node, dependencies, NULL, count);
-}
-
 static GraphNode *new_node(CUgraphNodeType type)
 {
     GraphNode *node = calloc(1, sizeof(*node));
@@ -1655,9 +1649,10 @@ CUresult cuGraphDestroyNode(CUgraphNode handle)
     return CUDA_SUCCESS;
 }
 
-CUresult cuGraphAddChildGraphNode(CUgraphNode *out, CUgraph graph_handle,
-                                  const CUgraphNode *dependencies, size_t count,
-                                  CUgraph child_handle)
+static CUresult graph_add_child_node(CUgraphNode *out, CUgraph graph_handle,
+                                      const CUgraphNode *dependencies,
+                                      const CUgraphEdgeData *edge_data, size_t count,
+                                      CUgraph child_handle)
 {
     NVK_CUDA_DRIVER_GUARD();
     if (!out)
@@ -1696,13 +1691,20 @@ CUresult cuGraphAddChildGraphNode(CUgraphNode *out, CUgraph graph_handle,
         return CUDA_ERROR_OUT_OF_MEMORY;
     }
     node->child_graph = embedded;
-    result = append_node(graph, node, dependencies, count);
+    result = append_node_with_edge_data(graph, node, dependencies, edge_data, count);
     if (result != CUDA_SUCCESS) {
         free_node(node);
         return result;
     }
     *out = node->handle;
     return CUDA_SUCCESS;
+}
+
+CUresult cuGraphAddChildGraphNode(CUgraphNode *out, CUgraph graph_handle,
+                                  const CUgraphNode *dependencies, size_t count,
+                                  CUgraph child_handle)
+{
+    return graph_add_child_node(out, graph_handle, dependencies, NULL, count, child_handle);
 }
 
 CUresult cuGraphChildGraphNodeGetGraph(CUgraphNode handle, CUgraph *child_graph)
@@ -1723,7 +1725,7 @@ CUresult cuGraphChildGraphNodeGetGraph(CUgraphNode handle, CUgraph *child_graph)
 
 static CUresult graph_add_kernel_node(
     CUgraphNode *out, CUgraph handle, const CUgraphNode *dependencies,
-    size_t count, CUfunction function, unsigned int grid_x,
+    const CUgraphEdgeData *edge_data, size_t count, CUfunction function, unsigned int grid_x,
     unsigned int grid_y, unsigned int grid_z, unsigned int block_x,
     unsigned int block_y, unsigned int block_z,
     unsigned int shared_memory_bytes, void **kernel_params, void **extra)
@@ -1810,7 +1812,7 @@ static CUresult graph_add_kernel_node(
     node->packed_arguments = packed_arguments;
     node->packed_arguments_size = packed_arguments_size;
     set_node_extra_options(node);
-    result = append_node(graph, node, dependencies, count);
+    result = append_node_with_edge_data(graph, node, dependencies, edge_data, count);
     if (result != CUDA_SUCCESS) {
         free_node(node);
         return result;
@@ -1854,7 +1856,7 @@ CUresult cuGraphAddKernelNode(CUgraphNode *out, CUgraph graph,
     CUDA_KERNEL_NODE_PARAMS_v1 params;
     memcpy(&params, candidate, sizeof(params));
     return graph_add_kernel_node(
-        out, graph, dependencies, count, params.func,
+        out, graph, dependencies, NULL, count, params.func,
         params.gridDimX, params.gridDimY, params.gridDimZ,
         params.blockDimX, params.blockDimY, params.blockDimZ,
         params.sharedMemBytes, params.kernelParams, params.extra);
@@ -1878,15 +1880,16 @@ CUresult cuGraphAddKernelNode_v2(CUgraphNode *out, CUgraph graph,
     if (result != CUDA_SUCCESS)
         return result;
     return graph_add_kernel_node(
-        out, graph, dependencies, count, function,
+        out, graph, dependencies, NULL, count, function,
         params.gridDimX, params.gridDimY, params.gridDimZ,
         params.blockDimX, params.blockDimY, params.blockDimZ,
         params.sharedMemBytes, params.kernelParams, params.extra);
 }
 
-CUresult cuGraphAddHostNode(CUgraphNode *out, CUgraph handle,
-                            const CUgraphNode *dependencies, size_t count,
-                            const CUDA_HOST_NODE_PARAMS *params)
+static CUresult graph_add_host_node(CUgraphNode *out, CUgraph handle,
+                                    const CUgraphNode *dependencies,
+                                    const CUgraphEdgeData *edge_data, size_t count,
+                                    const CUDA_HOST_NODE_PARAMS *params)
 {
     NVK_CUDA_DRIVER_GUARD();
     if (!out)
@@ -1908,13 +1911,20 @@ CUresult cuGraphAddHostNode(CUgraphNode *out, CUgraph handle,
     GraphNode *node = new_host_node(params);
     if (!node)
         return CUDA_ERROR_OUT_OF_MEMORY;
-    result = append_node(graph, node, dependencies, count);
+    result = append_node_with_edge_data(graph, node, dependencies, edge_data, count);
     if (result != CUDA_SUCCESS) {
         free_node(node);
         return result;
     }
     *out = node->handle;
     return CUDA_SUCCESS;
+}
+
+CUresult cuGraphAddHostNode(CUgraphNode *out, CUgraph handle,
+                            const CUgraphNode *dependencies, size_t count,
+                            const CUDA_HOST_NODE_PARAMS *params)
+{
+    return graph_add_host_node(out, handle, dependencies, NULL, count, params);
 }
 
 CUresult cuGraphHostNodeGetParams(CUgraphNode handle, CUDA_HOST_NODE_PARAMS *params)
@@ -1994,74 +2004,30 @@ static CUresult replace_node_child_graph(GraphNode **slot, CUgraph candidate,
     return CUDA_SUCCESS;
 }
 
-CUresult cuGraphNodeSetParams(CUgraphNode handle, CUgraphNodeParams *node_params)
+static CUresult graph_set_child_node(CUgraphNode handle, CUgraph child_handle)
 {
-    NVK_CUDA_DRIVER_GUARD();
-    if (!node_params)
-        return CUDA_ERROR_INVALID_VALUE;
-
     CUcontext context;
     CUresult result = graph_context(&context);
     if (result != CUDA_SUCCESS)
         return result;
-
     CUgraph graph = NULL;
     GraphNode *node = NULL;
     size_t index = 0;
     result = locate_graph_node(handle, &graph, &index, &node);
     if (result != CUDA_SUCCESS)
         return result;
-    if (!graph || !node)
+    if (node->type != CU_GRAPH_NODE_TYPE_GRAPH)
         return CUDA_ERROR_INVALID_VALUE;
     if (graph->streams)
         return CUDA_ERROR_ILLEGAL_STATE;
     if (graph->invalidated)
         return CUDA_ERROR_STREAM_CAPTURE_INVALIDATED;
-
-    /* Copy the complete public ABI before inspecting it. CUDA requires every
-     * reserved and padding byte to be zero, including padding inside graph. */
-    CUgraphNodeParams params;
-    memcpy(&params, node_params, sizeof(params));
-    if (params.type != node->type)
-        return CUDA_ERROR_INVALID_VALUE;
-    if (params.type == CU_GRAPH_NODE_TYPE_HOST) {
-        CUgraphNodeParams expected;
-        memset(&expected, 0, sizeof(expected));
-        expected.type = CU_GRAPH_NODE_TYPE_HOST;
-        expected.host = params.host;
-        if (memcmp(&params, &expected, sizeof(params)) != 0)
-            return CUDA_ERROR_INVALID_VALUE;
-        CUDA_HOST_NODE_PARAMS host = {.fn = params.host.fn, .userData = params.host.userData};
-        return replace_host_node(&graph->nodes[index], &host);
-    }
-    if (params.type == CU_GRAPH_NODE_TYPE_MEM_ALLOC ||
-        params.type == CU_GRAPH_NODE_TYPE_MEM_FREE)
-        return CUDA_ERROR_NOT_SUPPORTED;
-    if (params.type != CU_GRAPH_NODE_TYPE_GRAPH)
-        return CUDA_ERROR_NOT_SUPPORTED;
-
-    CUgraphNodeParams expected;
-    memset(&expected, 0, sizeof(expected));
-    expected.type = CU_GRAPH_NODE_TYPE_GRAPH;
-    expected.graph.graph = params.graph.graph;
-    expected.graph.ownership = params.graph.ownership;
-    if (memcmp(&params, &expected, sizeof(params)) != 0)
-        return CUDA_ERROR_INVALID_VALUE;
-    if (params.graph.ownership == CU_GRAPH_CHILD_GRAPH_OWNERSHIP_MOVE)
-        return CUDA_ERROR_NOT_SUPPORTED;
-    if (params.graph.ownership != CU_GRAPH_CHILD_GRAPH_OWNERSHIP_CLONE)
-        return CUDA_ERROR_INVALID_VALUE;
-
-    CUgraph candidate = find_graph(context, params.graph.graph);
+    CUgraph candidate = find_graph(context, child_handle);
     if (!candidate || candidate->streams)
         return CUDA_ERROR_INVALID_VALUE;
     if (candidate->invalidated)
         return CUDA_ERROR_STREAM_CAPTURE_INVALIDATED;
-
-    GraphNode **slot = find_node_slot(context, handle);
-    if (!slot || *slot != node)
-        return CUDA_ERROR_INVALID_VALUE;
-    return replace_node_child_graph(slot, candidate, graph->depth + 1);
+    return replace_node_child_graph(&graph->nodes[index], candidate, graph->depth + 1);
 }
 
 static bool same_cudnn_kernel_shape(const GraphNode *left,
@@ -2523,8 +2489,9 @@ CUresult nvk_cuda_graph_replace(CUgraph target_handle, CUgraph source_handle,
     return CUDA_SUCCESS;
 }
 
-CUresult cuGraphAddEmptyNode(CUgraphNode *out, CUgraph handle,
-                             const CUgraphNode *dependencies, size_t count)
+static CUresult graph_add_empty_node(CUgraphNode *out, CUgraph handle,
+                                     const CUgraphNode *dependencies,
+                                     const CUgraphEdgeData *edge_data, size_t count)
 {
     NVK_CUDA_DRIVER_GUARD();
     if (!out)
@@ -2541,13 +2508,19 @@ CUresult cuGraphAddEmptyNode(CUgraphNode *out, CUgraph handle,
     GraphNode *node = new_node(CU_GRAPH_NODE_TYPE_EMPTY);
     if (!node)
         return CUDA_ERROR_OUT_OF_MEMORY;
-    result = append_node(graph, node, dependencies, count);
+    result = append_node_with_edge_data(graph, node, dependencies, edge_data, count);
     if (result != CUDA_SUCCESS) {
         free_node(node);
         return result;
     }
     *out = node->handle;
     return CUDA_SUCCESS;
+}
+
+CUresult cuGraphAddEmptyNode(CUgraphNode *out, CUgraph handle,
+                             const CUgraphNode *dependencies, size_t count)
+{
+    return graph_add_empty_node(out, handle, dependencies, NULL, count);
 }
 
 CUresult cuGraphGetNodes(CUgraph handle, CUgraphNode *nodes, size_t *count)
@@ -2991,7 +2964,8 @@ CUresult cuGraphRemoveDependencies_v2(CUgraph handle, const CUgraphNode *from,
 }
 
 static CUresult add_event_node(CUgraphNode *out, CUgraph graph_handle,
-                               const CUgraphNode *dependencies, size_t count,
+                               const CUgraphNode *dependencies,
+                               const CUgraphEdgeData *edge_data, size_t count,
                                CUevent event, CUgraphNodeType type)
 {
     if (!out)
@@ -3010,7 +2984,7 @@ static CUresult add_event_node(CUgraphNode *out, CUgraph graph_handle,
     GraphNode *node = new_event_node(type, event);
     if (!node)
         return CUDA_ERROR_OUT_OF_MEMORY;
-    result = append_node(graph, node, dependencies, count);
+    result = append_node_with_edge_data(graph, node, dependencies, edge_data, count);
     if (result == CUDA_SUCCESS)
         *out = node->handle;
     else
@@ -3096,7 +3070,7 @@ CUresult cuGraphAddEventRecordNode(CUgraphNode *out, CUgraph graph,
                                    const CUgraphNode *dependencies, size_t count, CUevent event)
 {
     NVK_CUDA_DRIVER_GUARD();
-    return add_event_node(out, graph, dependencies, count, event, CU_GRAPH_NODE_TYPE_EVENT_RECORD);
+    return add_event_node(out, graph, dependencies, NULL, count, event, CU_GRAPH_NODE_TYPE_EVENT_RECORD);
 }
 
 CUresult cuGraphEventRecordNodeGetEvent(CUgraphNode node, CUevent *event)
@@ -3123,7 +3097,7 @@ CUresult cuGraphAddEventWaitNode(CUgraphNode *out, CUgraph graph,
                                    const CUgraphNode *dependencies, size_t count, CUevent event)
 {
     NVK_CUDA_DRIVER_GUARD();
-    return add_event_node(out, graph, dependencies, count, event, CU_GRAPH_NODE_TYPE_WAIT_EVENT);
+    return add_event_node(out, graph, dependencies, NULL, count, event, CU_GRAPH_NODE_TYPE_WAIT_EVENT);
 }
 
 CUresult cuGraphEventWaitNodeGetEvent(CUgraphNode node, CUevent *event)
@@ -3200,10 +3174,11 @@ static CUresult prepare_graph_memset_memory(
     return CUDA_SUCCESS;
 }
 
-CUresult cuGraphAddMemsetNode(CUgraphNode *out, CUgraph handle,
-                              const CUgraphNode *dependencies, size_t count,
-                              const CUDA_MEMSET_NODE_PARAMS *candidate,
-                              CUcontext requested_context)
+static CUresult graph_add_memset_node(CUgraphNode *out, CUgraph handle,
+                                      const CUgraphNode *dependencies,
+                                      const CUgraphEdgeData *edge_data, size_t count,
+                                      const CUDA_MEMSET_NODE_PARAMS *candidate,
+                                      CUcontext requested_context)
 {
     NVK_CUDA_DRIVER_GUARD();
     if (!out || !candidate)
@@ -3231,7 +3206,7 @@ CUresult cuGraphAddMemsetNode(CUgraphNode *out, CUgraph handle,
     if (!node)
         return CUDA_ERROR_OUT_OF_MEMORY;
     node->command.memory = memory;
-    result = append_node(graph, node, dependencies, count);
+    result = append_node_with_edge_data(graph, node, dependencies, edge_data, count);
     if (result != CUDA_SUCCESS) {
         free_node(node);
         return result;
@@ -3240,9 +3215,17 @@ CUresult cuGraphAddMemsetNode(CUgraphNode *out, CUgraph handle,
     return CUDA_SUCCESS;
 }
 
-CUresult cuGraphAddMemcpyNode(CUgraphNode *out, CUgraph handle,
+CUresult cuGraphAddMemsetNode(CUgraphNode *out, CUgraph handle,
                               const CUgraphNode *dependencies, size_t count,
-                              const CUDA_MEMCPY3D *params, CUcontext requested_context)
+                              const CUDA_MEMSET_NODE_PARAMS *params, CUcontext requested_context)
+{
+    return graph_add_memset_node(out, handle, dependencies, NULL, count, params, requested_context);
+}
+
+static CUresult graph_add_memcpy_node(CUgraphNode *out, CUgraph handle,
+                                      const CUgraphNode *dependencies,
+                                      const CUgraphEdgeData *edge_data, size_t count,
+                                      const CUDA_MEMCPY3D *params, CUcontext requested_context)
 {
     NVK_CUDA_DRIVER_GUARD();
     if (!out || !params)
@@ -3265,13 +3248,20 @@ CUresult cuGraphAddMemcpyNode(CUgraphNode *out, CUgraph handle,
     GraphNode *node = new_copy_node(&copy);
     if (!node)
         return CUDA_ERROR_OUT_OF_MEMORY;
-    result = append_node(graph, node, dependencies, count);
+    result = append_node_with_edge_data(graph, node, dependencies, edge_data, count);
     if (result != CUDA_SUCCESS) {
         free_node(node);
         return result;
     }
     *out = node->handle;
     return CUDA_SUCCESS;
+}
+
+CUresult cuGraphAddMemcpyNode(CUgraphNode *out, CUgraph handle,
+                              const CUgraphNode *dependencies, size_t count,
+                              const CUDA_MEMCPY3D *params, CUcontext requested_context)
+{
+    return graph_add_memcpy_node(out, handle, dependencies, NULL, count, params, requested_context);
 }
 
 static CUresult make_memory_node_unique(GraphNode **slot)
@@ -3373,9 +3363,10 @@ CUresult cuGraphMemsetNodeSetParams(
     return replace_memset_node(&graph->nodes[index], &memory);
 }
 
-CUresult cuGraphAddMemAllocNode(CUgraphNode *out, CUgraph handle,
-                                const CUgraphNode *depends, size_t count,
-                                CUDA_MEM_ALLOC_NODE_PARAMS *params)
+static CUresult graph_add_alloc_node(CUgraphNode *out, CUgraph handle,
+                                     const CUgraphNode *depends,
+                                     const CUgraphEdgeData *edge_data, size_t count,
+                                     CUDA_MEM_ALLOC_NODE_PARAMS *params)
 {
     NVK_CUDA_DRIVER_GUARD();
     if (!out)
@@ -3388,7 +3379,7 @@ CUresult cuGraphAddMemAllocNode(CUgraphNode *out, CUgraph handle,
     result = create_alloc_node(graph, params, &node);
     if (result != CUDA_SUCCESS)
         return result;
-    result = append_node(graph, node, depends, count);
+    result = append_node_with_edge_data(graph, node, depends, edge_data, count);
     if (result != CUDA_SUCCESS) {
         free_node(node);
         return result;
@@ -3398,9 +3389,17 @@ CUresult cuGraphAddMemAllocNode(CUgraphNode *out, CUgraph handle,
     return CUDA_SUCCESS;
 }
 
-CUresult cuGraphAddMemFreeNode(CUgraphNode *out, CUgraph handle,
+CUresult cuGraphAddMemAllocNode(CUgraphNode *out, CUgraph handle,
                                const CUgraphNode *depends, size_t count,
-                               CUdeviceptr address)
+                               CUDA_MEM_ALLOC_NODE_PARAMS *params)
+{
+    return graph_add_alloc_node(out, handle, depends, NULL, count, params);
+}
+
+static CUresult graph_add_free_node(CUgraphNode *out, CUgraph handle,
+                                    const CUgraphNode *depends,
+                                    const CUgraphEdgeData *edge_data, size_t count,
+                                    CUdeviceptr address)
 {
     NVK_CUDA_DRIVER_GUARD();
     if (!out)
@@ -3413,7 +3412,7 @@ CUresult cuGraphAddMemFreeNode(CUgraphNode *out, CUgraph handle,
     result = create_free_node(graph, address, false, &node);
     if (result != CUDA_SUCCESS)
         return result;
-    result = append_node(graph, node, depends, count);
+    result = append_node_with_edge_data(graph, node, depends, edge_data, count);
     if (result != CUDA_SUCCESS) {
         free_node(node);
         return result;
@@ -3422,6 +3421,12 @@ CUresult cuGraphAddMemFreeNode(CUgraphNode *out, CUgraph handle,
         nvk_graph_end_allocation_capture(node->allocation);
     *out = node->handle;
     return CUDA_SUCCESS;
+}
+
+CUresult cuGraphAddMemFreeNode(CUgraphNode *out, CUgraph handle,
+                               const CUgraphNode *depends, size_t count, CUdeviceptr address)
+{
+    return graph_add_free_node(out, handle, depends, NULL, count, address);
 }
 
 CUresult cuGraphMemAllocNodeGetParams(CUgraphNode handle, CUDA_MEM_ALLOC_NODE_PARAMS *out)
@@ -4702,6 +4707,213 @@ CUresult cuGraphExecChildGraphNodeSetParams(CUgraphExec exec_handle,
      * alive for any earlier queued launch. */
     release_exec_user_objects(previous, 0);
     return CUDA_SUCCESS;
+}
+
+static CUresult validate_generic_node(const CUgraphNodeParams *params)
+{
+    const unsigned char zeros[sizeof(params->reserved1)] = {0};
+    if (params->reserved2 || memcmp(params->reserved0, zeros, sizeof(params->reserved0)))
+        return CUDA_ERROR_INVALID_VALUE;
+    size_t bytes;
+    switch (params->type) {
+    case CU_GRAPH_NODE_TYPE_KERNEL:
+        bytes = sizeof(params->kernel);
+        break;
+    case CU_GRAPH_NODE_TYPE_MEMCPY:
+        if (params->memcpy.flags || params->memcpy.reserved)
+            return CUDA_ERROR_INVALID_VALUE;
+        bytes = sizeof(params->memcpy);
+        break;
+    case CU_GRAPH_NODE_TYPE_MEMSET:
+        bytes = sizeof(params->memset);
+        break;
+    case CU_GRAPH_NODE_TYPE_HOST:
+        bytes = sizeof(params->host);
+        break;
+    case CU_GRAPH_NODE_TYPE_GRAPH:
+        bytes = offsetof(CUDA_CHILD_GRAPH_NODE_PARAMS, ownership) + sizeof(params->graph.ownership);
+        break;
+    case CU_GRAPH_NODE_TYPE_EMPTY:
+        bytes = 0;
+        break;
+    case CU_GRAPH_NODE_TYPE_WAIT_EVENT:
+        bytes = sizeof(params->eventWait);
+        break;
+    case CU_GRAPH_NODE_TYPE_EVENT_RECORD:
+        bytes = sizeof(params->eventRecord);
+        break;
+    case CU_GRAPH_NODE_TYPE_MEM_ALLOC:
+        bytes = sizeof(params->alloc);
+        break;
+    case CU_GRAPH_NODE_TYPE_MEM_FREE:
+        bytes = sizeof(params->free);
+        break;
+    default:
+        return CUDA_ERROR_NOT_SUPPORTED;
+    }
+    const unsigned char *payload = (const unsigned char *)params->reserved1;
+    return memcmp(payload + bytes, zeros, sizeof(zeros) - bytes)
+        ? CUDA_ERROR_INVALID_VALUE : CUDA_SUCCESS;
+}
+
+static CUresult validate_child_ownership(CUgraphChildGraphNodeOwnership ownership)
+{
+    if (ownership == CU_GRAPH_CHILD_GRAPH_OWNERSHIP_MOVE)
+        return CUDA_ERROR_NOT_SUPPORTED;
+    return ownership == CU_GRAPH_CHILD_GRAPH_OWNERSHIP_CLONE
+        ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+}
+
+static CUDA_MEMSET_NODE_PARAMS graph_memset_v1(const CUDA_MEMSET_NODE_PARAMS_v2 *params)
+{
+    return (CUDA_MEMSET_NODE_PARAMS){
+        .dst = params->dst, .pitch = params->pitch, .value = params->value,
+        .elementSize = params->elementSize, .width = params->width, .height = params->height
+    };
+}
+
+CUresult cuGraphAddNode_v2(CUgraphNode *out, CUgraph graph,
+                          const CUgraphNode *dependencies, const CUgraphEdgeData *edge_data,
+                          size_t count, CUgraphNodeParams *node_params)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    if (!out || !node_params)
+        return CUDA_ERROR_INVALID_VALUE;
+    CUgraphNodeParams params;
+    memcpy(&params, node_params, sizeof(params));
+    CUresult status = validate_generic_node(&params);
+    if (status != CUDA_SUCCESS)
+        return status;
+    switch (params.type) {
+    case CU_GRAPH_NODE_TYPE_KERNEL: {
+        CUfunction function = NULL;
+        status = resolve_graph_kernel_function(&params.kernel, &function);
+        if (status != CUDA_SUCCESS)
+            return status;
+        const CUDA_KERNEL_NODE_PARAMS_v3 *k = &params.kernel;
+        return graph_add_kernel_node(out, graph, dependencies, edge_data, count, function,
+            k->gridDimX, k->gridDimY, k->gridDimZ, k->blockDimX, k->blockDimY, k->blockDimZ,
+            k->sharedMemBytes, k->kernelParams, k->extra);
+    }
+    case CU_GRAPH_NODE_TYPE_MEMCPY:
+        return graph_add_memcpy_node(out, graph, dependencies, edge_data, count,
+                                     &params.memcpy.copyParams, params.memcpy.copyCtx);
+    case CU_GRAPH_NODE_TYPE_MEMSET: {
+        const CUDA_MEMSET_NODE_PARAMS fill = graph_memset_v1(&params.memset);
+        return graph_add_memset_node(out, graph, dependencies, edge_data, count,
+                                     &fill, params.memset.ctx);
+    }
+    case CU_GRAPH_NODE_TYPE_HOST: {
+        const CUDA_HOST_NODE_PARAMS host = {.fn = params.host.fn, .userData = params.host.userData};
+        return graph_add_host_node(out, graph, dependencies, edge_data, count, &host);
+    }
+    case CU_GRAPH_NODE_TYPE_GRAPH:
+        status = validate_child_ownership(params.graph.ownership);
+        if (status != CUDA_SUCCESS)
+            return status;
+        return graph_add_child_node(out, graph, dependencies, edge_data, count, params.graph.graph);
+    case CU_GRAPH_NODE_TYPE_EMPTY:
+        return graph_add_empty_node(out, graph, dependencies, edge_data, count);
+    case CU_GRAPH_NODE_TYPE_WAIT_EVENT:
+        return add_event_node(out, graph, dependencies, edge_data, count,
+                              params.eventWait.event, params.type);
+    case CU_GRAPH_NODE_TYPE_EVENT_RECORD:
+        return add_event_node(out, graph, dependencies, edge_data, count,
+                              params.eventRecord.event, params.type);
+    case CU_GRAPH_NODE_TYPE_MEM_ALLOC:
+        status = graph_add_alloc_node(out, graph, dependencies, edge_data, count, &params.alloc);
+        if (status == CUDA_SUCCESS)
+            node_params->alloc.dptr = params.alloc.dptr;
+        return status;
+    case CU_GRAPH_NODE_TYPE_MEM_FREE:
+        return graph_add_free_node(out, graph, dependencies, edge_data, count, params.free.dptr);
+    }
+    return CUDA_ERROR_NOT_SUPPORTED;
+}
+
+CUresult cuGraphAddNode(CUgraphNode *out, CUgraph graph, const CUgraphNode *dependencies,
+                        size_t count, CUgraphNodeParams *params)
+{
+    return cuGraphAddNode_v2(out, graph, dependencies, NULL, count, params);
+}
+
+static CUresult graph_set_generic_node(CUgraphExec exec, CUgraphNode handle,
+                                       const CUgraphNodeParams *node_params)
+{
+    if (!node_params)
+        return CUDA_ERROR_INVALID_VALUE;
+    CUgraphNodeParams params;
+    memcpy(&params, node_params, sizeof(params));
+    GraphNode *node = NULL;
+    CUresult status = get_graph_node(handle, &node);
+    if (status != CUDA_SUCCESS)
+        return status;
+    if (node->type != params.type)
+        return CUDA_ERROR_INVALID_VALUE;
+    status = validate_generic_node(&params);
+    if (status != CUDA_SUCCESS)
+        return status;
+
+    switch (params.type) {
+    case CU_GRAPH_NODE_TYPE_KERNEL:
+        return exec ? cuGraphExecKernelNodeSetParams_v2(exec, handle, &params.kernel)
+                    : cuGraphKernelNodeSetParams_v2(handle, &params.kernel);
+    case CU_GRAPH_NODE_TYPE_MEMCPY: {
+        if (exec)
+            return cuGraphExecMemcpyNodeSetParams(exec, handle, &params.memcpy.copyParams,
+                                                 params.memcpy.copyCtx);
+        CUcontext context;
+        status = graph_context(&context);
+        if (status != CUDA_SUCCESS)
+            return status;
+        if (params.memcpy.copyCtx != context)
+            return CUDA_ERROR_INVALID_CONTEXT;
+        return cuGraphMemcpyNodeSetParams(handle, &params.memcpy.copyParams);
+    }
+    case CU_GRAPH_NODE_TYPE_MEMSET: {
+        const CUDA_MEMSET_NODE_PARAMS fill = graph_memset_v1(&params.memset);
+        if (exec)
+            return cuGraphExecMemsetNodeSetParams(exec, handle, &fill, params.memset.ctx);
+        CUcontext context;
+        status = graph_context(&context);
+        if (status != CUDA_SUCCESS)
+            return status;
+        if (params.memset.ctx != context)
+            return CUDA_ERROR_INVALID_CONTEXT;
+        return cuGraphMemsetNodeSetParams(handle, &fill);
+    }
+    case CU_GRAPH_NODE_TYPE_HOST: {
+        const CUDA_HOST_NODE_PARAMS host = {.fn = params.host.fn, .userData = params.host.userData};
+        return exec ? cuGraphExecHostNodeSetParams(exec, handle, &host)
+                    : cuGraphHostNodeSetParams(handle, &host);
+    }
+    case CU_GRAPH_NODE_TYPE_GRAPH:
+        status = validate_child_ownership(params.graph.ownership);
+        if (status != CUDA_SUCCESS)
+            return status;
+        return exec ? cuGraphExecChildGraphNodeSetParams(exec, handle, params.graph.graph)
+                    : graph_set_child_node(handle, params.graph.graph);
+    case CU_GRAPH_NODE_TYPE_WAIT_EVENT:
+        return set_node_event(exec, handle, params.type, params.eventWait.event);
+    case CU_GRAPH_NODE_TYPE_EVENT_RECORD:
+        return set_node_event(exec, handle, params.type, params.eventRecord.event);
+    default:
+        return CUDA_ERROR_NOT_SUPPORTED;
+    }
+}
+
+CUresult cuGraphNodeSetParams(CUgraphNode node, CUgraphNodeParams *params)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    return graph_set_generic_node(NULL, node, params);
+}
+
+CUresult cuGraphExecNodeSetParams(CUgraphExec exec, CUgraphNode node, CUgraphNodeParams *params)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    if (!exec)
+        return CUDA_ERROR_INVALID_VALUE;
+    return graph_set_generic_node(exec, node, params);
 }
 
 CUresult cuGraphExecUpdate_v2(CUgraphExec exec_handle, CUgraph graph_handle,

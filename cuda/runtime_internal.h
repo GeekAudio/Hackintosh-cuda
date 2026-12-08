@@ -25,6 +25,8 @@ bool nvkRuntimeCopyPointerIsDevice(const RuntimeCopyPointerInfo *info);
 cudaError_t nvkRuntimeResolveCopyKind(const RuntimeCopyPointerInfo *destination,
                                       const RuntimeCopyPointerInfo *source,
                                       cudaMemcpyKind *kind);
+cudaError_t nvkRuntimePrepareGraphCopy(const struct cudaMemcpy3DParms *params,
+                                      CUDA_MEMCPY3D *copy);
 cudaError_t nvkRuntimeValidateHostVMRange(const void *pointer, size_t bytes,
                                          bool destination,
                                          bool require_pageable);

@@ -1940,6 +1940,25 @@ builds for legacy and per-thread stream modes passed. Pool IPC and host NUMA
 pools remain open.
 [Memory pool API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__MEMORY__POOLS.html) · [Hardware test](../tests/memory_pools.c)
 
+### CUDA Graph generic node APIs
+
+The Driver and Runtime expose `GraphAddNode`, `GraphAddNode_v2`,
+`GraphNodeSetParams` and `GraphExecNodeSetParams` with their respective
+`cu` or `cuda` prefixes. Generic creation supports kernels, copies, fills,
+host functions, cloned children, empty nodes, event record and wait, and
+memory allocation and free. Source and executable parameter setters reuse
+the restrictions of the corresponding typed APIs. Executables retain
+separate snapshots, including when a kernel's Runtime library handle is
+translated to a Driver function.
+
+The CUDA 12.3+ add ABI accepts edge data at creation. The SDK validates
+dependencies before attaching a node. Programmatic kernel dependency
+metadata can be queried, and replay currently uses ordinary dependencies.
+The RTX 3080 test builds the public CUDA 12.9 descriptors with NVIDIA headers,
+runs a mixed Driver and Runtime graph, compares GPU results and guard bytes,
+and checks callback ordering, source and executable updates, and allocation
+lifetimes. [Driver API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__GRAPH.html) · [Hardware test](../tests/cuda_graph_generic_nodes.c)
+
 ### CUDA Graph memcpy nodes
 
 The CUDA 12.9 Driver and Runtime APIs can add, query and edit memcpy nodes

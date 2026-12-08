@@ -500,6 +500,7 @@ required_build_files=(
     cuda_graph_child
     cuda_graph_mutation
     cuda_graph_node_set_params
+    cuda_graph_generic_nodes
     cuda_graph_exec_kernel_params
     cuda_graph_kernel_node_params_gpu
     cuda_graph_kernel_node_params_runtime_gpu
@@ -966,6 +967,7 @@ copy_source cuda/tests/cuda_graph_clone.c tests/cuda_graph_clone.c
 copy_source cuda/tests/cuda_graph_child.c tests/cuda_graph_child.c
 copy_source cuda/tests/cuda_graph_mutation.c tests/cuda_graph_mutation.c
 copy_source cuda/tests/cuda_graph_node_set_params.c tests/cuda_graph_node_set_params.c
+copy_source cuda/tests/cuda_graph_generic_nodes.c tests/cuda_graph_generic_nodes.c
 copy_source cuda/tests/cuda_graph_exec_kernel_params.c tests/cuda_graph_exec_kernel_params.c
 copy_source cuda/tests/cuda_graph_kernel_node_params_gpu.c tests/cuda_graph_kernel_node_params_gpu.c
 copy_source cuda/tests/cuda_graph_kernel_node_params_runtime_gpu.cpp tests/cuda_graph_kernel_node_params_runtime_gpu.cpp
@@ -3395,6 +3397,7 @@ for relative_file in \
     bin/cuda_graph_child \
     bin/cuda_graph_mutation \
     bin/cuda_graph_node_set_params \
+    bin/cuda_graph_generic_nodes \
     bin/cuda_graph_exec_kernel_params \
     bin/cuda_graph_kernel_node_params_gpu \
     bin/cuda_graph_kernel_node_params_runtime_gpu \
@@ -3943,6 +3946,7 @@ for relative_file in \
     tests/cuda_graph_clone.c \
     tests/cuda_graph_mutation.c \
     tests/cuda_graph_node_set_params.c \
+    tests/cuda_graph_generic_nodes.c \
     tests/cuda_graph_exec_kernel_params.c \
     tests/cuda_graph_kernel_node_params_gpu.c \
     tests/cuda_graph_kernel_node_params_runtime_gpu.cpp \

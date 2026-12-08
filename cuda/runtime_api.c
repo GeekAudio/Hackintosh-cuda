@@ -1956,10 +1956,224 @@ cudaError_t CUDARTAPI cudaGraphNodeGetEnabled(cudaGraphExec_t exec,
     DRIVER_GRAPH_CALL(cuGraphNodeGetEnabled(exec, node, isEnabled));
 }
 
-cudaError_t CUDARTAPI cudaGraphNodeSetParams(cudaGraphNode_t node,
-                                              struct cudaGraphNodeParams *params)
+typedef enum RuntimeGraphNodeAction {
+    RUNTIME_GRAPH_ADD_NODE,
+    RUNTIME_GRAPH_SET_NODE,
+    RUNTIME_GRAPH_SET_EXEC_NODE,
+} RuntimeGraphNodeAction;
+
+struct RuntimeGraphNodeOperation {
+    RuntimeGraphNodeAction action;
+    cudaGraphNode_t *out;
+    cudaGraph_t graph;
+    cudaGraphExec_t exec;
+    cudaGraphNode_t node;
+    const cudaGraphNode_t *dependencies;
+    const cudaGraphEdgeData *edge_data;
+    size_t count;
+    CUgraphNodeParams params;
+    CUmemAccessDesc allocation_access;
+    const void *kernel_token;
+};
+
+static CUresult run_generic_graph_node(struct RuntimeGraphNodeOperation *operation)
 {
-    DRIVER_GRAPH_CALL(cuGraphNodeSetParams(node, (CUgraphNodeParams *)params));
+    switch (operation->action) {
+    case RUNTIME_GRAPH_ADD_NODE:
+        return cuGraphAddNode_v2(operation->out, operation->graph, operation->dependencies,
+                                 (const CUgraphEdgeData *)operation->edge_data,
+                                 operation->count, &operation->params);
+    case RUNTIME_GRAPH_SET_NODE:
+        return cuGraphNodeSetParams(operation->node, &operation->params);
+    case RUNTIME_GRAPH_SET_EXEC_NODE:
+        return cuGraphExecNodeSetParams(operation->exec, operation->node, &operation->params);
+    }
+    return CUDA_ERROR_INVALID_VALUE;
+}
+
+static cudaError_t run_generic_graph_kernel(CUfunction function,
+                                            NvkCudaGraphRuntimeFunctionKind kind,
+                                            void *opaque)
+{
+    struct RuntimeGraphNodeOperation *operation = opaque;
+    operation->params.kernel.func = function;
+    NvkCudaGraphRuntimeFunctionToken previous = {0};
+    nvkCudaGraphRuntimeFunctionScopeEnter(operation->kernel_token, kind, &previous);
+    CUresult result = run_generic_graph_node(operation);
+    nvkCudaGraphRuntimeFunctionScopeLeave(&previous);
+    return from_driver(result);
+}
+
+static cudaError_t prepare_generic_graph_node(const struct cudaGraphNodeParams *params,
+                                              CUcontext context,
+                                              struct RuntimeGraphNodeOperation *operation)
+{
+    const unsigned char zeros[sizeof(params->reserved1)] = {0};
+    if (params->reserved2 || memcmp(params->reserved0, zeros, sizeof(params->reserved0)))
+        return cudaErrorInvalidValue;
+    CUgraphNodeParams *driver = &operation->params;
+    driver->type = (CUgraphNodeType)params->type;
+    cudaError_t status = cudaSuccess;
+    size_t bytes;
+    switch (params->type) {
+    case cudaGraphNodeTypeKernel: {
+        struct cudaKernelNodeParams kernel;
+        _Static_assert(sizeof(kernel) == sizeof(params->kernel), "Runtime kernel V2 layout");
+        memcpy(&kernel, &params->kernel, sizeof(kernel));
+        operation->kernel_token = kernel.func;
+        driver->kernel = runtime_graph_kernel_params(NULL, &kernel);
+        bytes = sizeof(params->kernel);
+        break;
+    }
+    case cudaGraphNodeTypeMemcpy:
+        if (params->memcpy.flags || memcmp(params->memcpy.reserved, zeros, sizeof(params->memcpy.reserved)))
+            return cudaErrorInvalidValue;
+        driver->memcpy.copyCtx = context;
+        status = nvkRuntimePrepareGraphCopy(&params->memcpy.copyParams, &driver->memcpy.copyParams);
+        bytes = sizeof(params->memcpy);
+        break;
+    case cudaGraphNodeTypeMemset: {
+        struct cudaMemsetParams fill;
+        _Static_assert(sizeof(fill) == sizeof(params->memset), "Runtime memset V2 layout");
+        memcpy(&fill, &params->memset, sizeof(fill));
+        const CUDA_MEMSET_NODE_PARAMS old = driver_graph_memset_params(&fill);
+        _Static_assert(sizeof(old) == offsetof(CUDA_MEMSET_NODE_PARAMS_v2, ctx), "Driver memset V2 prefix");
+        memcpy(&driver->memset, &old, sizeof(old));
+        driver->memset.ctx = context;
+        bytes = sizeof(params->memset);
+        break;
+    }
+    case cudaGraphNodeTypeHost:
+        driver->host.fn = (CUhostFn)params->host.fn;
+        driver->host.userData = params->host.userData;
+        bytes = sizeof(params->host);
+        break;
+    case cudaGraphNodeTypeGraph:
+        driver->graph.graph = params->graph.graph;
+        driver->graph.ownership = (CUgraphChildGraphNodeOwnership)params->graph.ownership;
+        bytes = offsetof(struct cudaChildGraphNodeParams, ownership) + sizeof(params->graph.ownership);
+        break;
+    case cudaGraphNodeTypeEmpty:
+        bytes = 0;
+        break;
+    case cudaGraphNodeTypeWaitEvent:
+        driver->eventWait.event = params->eventWait.event;
+        bytes = sizeof(params->eventWait);
+        break;
+    case cudaGraphNodeTypeEventRecord:
+        driver->eventRecord.event = params->eventRecord.event;
+        bytes = sizeof(params->eventRecord);
+        break;
+    case cudaGraphNodeTypeMemAlloc:
+        bytes = sizeof(params->alloc);
+        if (operation->action != RUNTIME_GRAPH_ADD_NODE)
+            break;
+        if (params->alloc.accessDescCount > 1 ||
+            (params->alloc.accessDescCount && !params->alloc.accessDescs))
+            return cudaErrorInvalidValue;
+        _Static_assert(sizeof(driver->alloc.poolProps) == sizeof(params->alloc.poolProps),
+                       "Driver and Runtime pool properties layout");
+        memcpy(&driver->alloc.poolProps, &params->alloc.poolProps, sizeof(driver->alloc.poolProps));
+        driver->alloc.bytesize = params->alloc.bytesize;
+        if (params->alloc.accessDescCount) {
+            _Static_assert(sizeof(operation->allocation_access) == sizeof(*params->alloc.accessDescs),
+                           "Driver and Runtime memory access descriptor layout");
+            memcpy(&operation->allocation_access, params->alloc.accessDescs,
+                   sizeof(operation->allocation_access));
+            driver->alloc.accessDescs = &operation->allocation_access;
+            driver->alloc.accessDescCount = 1;
+        }
+        break;
+    case cudaGraphNodeTypeMemFree:
+        driver->free.dptr = (CUdeviceptr)(uintptr_t)params->free.dptr;
+        bytes = sizeof(params->free);
+        break;
+    default:
+        return cudaErrorNotSupported;
+    }
+    const unsigned char *payload = (const unsigned char *)params->reserved1;
+    if (memcmp(payload + bytes, zeros, sizeof(zeros) - bytes))
+        return cudaErrorInvalidValue;
+    return status;
+}
+
+static cudaError_t execute_generic_graph_node(struct RuntimeGraphNodeOperation *operation,
+                                               struct cudaGraphNodeParams *params)
+{
+    if (!params)
+        return remember_error(cudaErrorInvalidValue);
+    cudaError_t status = cuda_runtime_ensure_context();
+    if (status != cudaSuccess)
+        return status;
+    CUcontext context = NULL;
+    CUresult result = cuCtxGetCurrent(&context);
+    if (result != CUDA_SUCCESS)
+        return remember_error(from_driver(result));
+
+    struct cudaGraphNodeParams candidate;
+    memcpy(&candidate, params, sizeof(candidate));
+    status = prepare_generic_graph_node(&candidate, context, operation);
+    if (status != cudaSuccess)
+        return remember_error(status);
+
+    if (candidate.type == cudaGraphNodeTypeKernel) {
+        if (!operation->kernel_token)
+            return remember_error(cudaErrorInvalidValue);
+        CUmodule module;
+        CUfunction function = (CUfunction)operation->kernel_token;
+        result = cuFuncGetModule(&module, function);
+        if (result == CUDA_SUCCESS)
+            return remember_error(run_generic_graph_kernel(
+                function, NVK_CUDA_GRAPH_RUNTIME_FUNCTION_NONE, operation));
+        if (result != CUDA_ERROR_NOT_FOUND && result != CUDA_ERROR_INVALID_HANDLE &&
+            result != CUDA_ERROR_INVALID_VALUE)
+            return remember_error(from_driver(result));
+        return nvkCudaRuntimeWithFunctionEx(operation->kernel_token,
+                                            run_generic_graph_kernel, operation);
+    }
+
+    result = run_generic_graph_node(operation);
+    if (result == CUDA_SUCCESS && operation->action == RUNTIME_GRAPH_ADD_NODE &&
+        candidate.type == cudaGraphNodeTypeMemAlloc)
+        params->alloc.dptr = (void *)(uintptr_t)operation->params.alloc.dptr;
+    return remember_error(from_driver(result));
+}
+
+cudaError_t CUDARTAPI cudaGraphAddNode_v2(
+    cudaGraphNode_t *out, cudaGraph_t graph, const cudaGraphNode_t *dependencies,
+    const cudaGraphEdgeData *edge_data, size_t count, struct cudaGraphNodeParams *params)
+{
+    if (!out)
+        return remember_error(cudaErrorInvalidValue);
+    struct RuntimeGraphNodeOperation operation = {
+        .action = RUNTIME_GRAPH_ADD_NODE, .out = out, .graph = graph,
+        .dependencies = dependencies, .edge_data = edge_data, .count = count
+    };
+    return execute_generic_graph_node(&operation, params);
+}
+
+cudaError_t CUDARTAPI cudaGraphAddNode(
+    cudaGraphNode_t *out, cudaGraph_t graph, const cudaGraphNode_t *dependencies,
+    size_t count, struct cudaGraphNodeParams *params)
+{
+    return cudaGraphAddNode_v2(out, graph, dependencies, NULL, count, params);
+}
+
+cudaError_t CUDARTAPI cudaGraphNodeSetParams(cudaGraphNode_t node, struct cudaGraphNodeParams *params)
+{
+    struct RuntimeGraphNodeOperation operation = {.action = RUNTIME_GRAPH_SET_NODE, .node = node};
+    return execute_generic_graph_node(&operation, params);
+}
+
+cudaError_t CUDARTAPI cudaGraphExecNodeSetParams(cudaGraphExec_t exec, cudaGraphNode_t node,
+                                               struct cudaGraphNodeParams *params)
+{
+    if (!exec)
+        return remember_error(cudaErrorInvalidValue);
+    struct RuntimeGraphNodeOperation operation = {
+        .action = RUNTIME_GRAPH_SET_EXEC_NODE, .exec = exec, .node = node
+    };
+    return execute_generic_graph_node(&operation, params);
 }
 
 cudaError_t CUDARTAPI cudaGraphKernelNodeGetAttribute(cudaGraphNode_t node, cudaKernelNodeAttrID attribute,

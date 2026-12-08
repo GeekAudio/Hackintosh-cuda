@@ -257,6 +257,7 @@ all: $(OUT)/cusolver_cholesky_batched_gpu $(OUT)/cusolver_complex_cholesky_gpu $
 all: $(OUT)/cudnn_gnn_mha_gat_v2_cuda $(OUT)/cudnn_gnn_mha_gat_v2_backward_cuda $(OUT)/cudnn_attn_f32_gpu_regression $(OUT)/cudnn_mha_training_f32_gpu_regression $(OUT)/cublas_complex_dot_gpu
 all: $(OUT)/cusparse_spsm_gpu $(OUT)/cusparse_legacy_csr_sort_gpu $(OUT)/cusolver_xgeqrf_generic_gpu
 all: $(OUT)/cudnn_b2b_causal_conv1d_gpu $(OUT)/cudnn_rnn_tanh_f32_cuda $(OUT)/cuda_graph_node_set_params
+all: $(OUT)/cuda_graph_generic_nodes
 all: $(OUT)/cublas_complex_gemv_gpu $(OUT)/cublas_gemv_strided_batched_gpu $(OUT)/cudnn_gnn_mha_gat_backward_cuda
 all: $(OUT)/nvrtc_flow_callback $(OUT)/nvrtc_type_name
 all: $(OUT)/cusolver_complex_geqrf_gpu
@@ -873,7 +874,7 @@ $(OUT)/cuda_graph: tests/cuda_graph.c include/cuda.h include/cuda_runtime_api.h 
 	$(CC) $(CFLAGS) $(WARNINGS) -Iinclude -std=c11 tests/cuda_graph.c \
 	    $(LOCAL_LINK) -lcuda -lcudart $(LDFLAGS) -o "$@"
 
-$(OUT)/driver_vmm $(OUT)/runtime_graph_dependencies $(OUT)/graph_dot $(OUT)/cuda_graph_clone $(OUT)/cuda_graph_child $(OUT)/cuda_graph_mutation $(OUT)/cuda_graph_node_set_params $(OUT)/cuda_graph_exec_kernel_params $(OUT)/cuda_graph_kernel_node_params_gpu $(OUT)/cuda_graph_exec_event_setters $(OUT)/cuda_graph_node_enabled: $(OUT)/%: tests/%.c cuda_subset.h include/cuda.h include/cuda_runtime_api.h $(OUT)/libcuda.dylib $(OUT)/libcudart.dylib
+$(OUT)/driver_vmm $(OUT)/runtime_graph_dependencies $(OUT)/graph_dot $(OUT)/cuda_graph_clone $(OUT)/cuda_graph_child $(OUT)/cuda_graph_mutation $(OUT)/cuda_graph_node_set_params $(OUT)/cuda_graph_generic_nodes $(OUT)/cuda_graph_exec_kernel_params $(OUT)/cuda_graph_kernel_node_params_gpu $(OUT)/cuda_graph_exec_event_setters $(OUT)/cuda_graph_node_enabled: $(OUT)/%: tests/%.c cuda_subset.h include/cuda.h include/cuda_runtime_api.h $(OUT)/libcuda.dylib $(OUT)/libcudart.dylib
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcuda -lcudart $(LDFLAGS) -o "$@"
 
@@ -1665,6 +1666,7 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	"$(OUT)/cuda_graph_child" "$(KERNEL)"
 	"$(OUT)/cuda_graph_mutation"
 	"$(OUT)/cuda_graph_node_set_params"
+	"$(OUT)/cuda_graph_generic_nodes" "$(KERNEL)"
 	"$(OUT)/cuda_graph_exec_kernel_params" "$(KERNEL)" kernels/legacy_argument_sizes.sm_86.cubin
 	"$(OUT)/cuda_graph_kernel_node_params_gpu" "$(KERNEL)"
 	"$(OUT)/cuda_graph_kernel_node_params_runtime_gpu" "$(abspath $(KERNEL))"

@@ -5709,8 +5709,8 @@ CUresult nvk_graph_validate_memset_destination(
     if (result != CUDA_SUCCESS)
         return result;
     struct CudaAllocation *allocation = NULL;
-    result = find_buffer_range_scoped(context, params->dst, span,
-                                      &allocation, NULL, owner, false);
+    result = find_buffer_range_internal(context, params->dst, span,
+                                        &allocation, NULL, owner, false, owner);
     if (result == CUDA_SUCCESS)
         *kind = fill_allocation_kind(allocation);
     return result;

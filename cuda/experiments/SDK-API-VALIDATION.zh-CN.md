@@ -786,6 +786,22 @@ Driver 和 Runtime 支持设备 0, 的默认和自定义集合，以及免费、
 
 开 RTX 3080, 独立客户端已检查 16,384 GPU - 填充具有同一流再利用、事件排序的跨流再利用和普通分配留存的字节。 它还检查了池的选择、再利用控制、剪裁后的保留内存、高水标记，以及用实时分配的方式销毁池子后的清理。 NVIDIA CUDA 12.9 用于创建遗产和经传的每条线索模式的头文件。 IPC 和主机 NUMA 游泳池仍然开放。 [内存池 API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__MEMORY__POOLS.html) · [硬件测试](../tests/memory_pools.c)
 
+<a id="cuda-graph-generic-node-apis"></a>
+### CUDA Graph 通用节点接口
+
+Driver 和 Runtime 提供各自带 `cu` 或 `cuda` 前缀的 `GraphAddNode`、
+`GraphAddNode_v2`、`GraphNodeSetParams` 和 `GraphExecNodeSetParams`。
+通用创建接口支持内核、拷贝、填充、主机函数、克隆子图、空节点、
+事件记录与等待，以及内存分配和释放。更新源图和可执行图的参数时，
+沿用对应专用接口的限制。可执行图各自保留快照，支持将 Runtime 库的
+内核句柄解析为 Driver 函数。
+
+CUDA 12.3 起的添加接口可以在创建时指定边数据。SDK 在添加节点前校验
+依赖。内核程序化依赖的元数据可查询，当前图重放使用普通依赖。
+RTX 3080 测试使用 NVIDIA CUDA 12.9 官方头文件，执行混合 Driver 和
+Runtime 的图，并验证 GPU 输出、边界保护值、回调顺序、参数更新和
+内存分配的生命周期。 [Driver API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__GRAPH.html) · [真机测试](../tests/cuda_graph_generic_nodes.c)
+
 <a id="cuda-graph-memcpy-nodes"></a>
 ### CUDA Graph 内存拷贝节点
 

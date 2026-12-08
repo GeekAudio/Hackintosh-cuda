@@ -651,7 +651,7 @@ static cudaError_t validate_pitched_3d_region(
     return cudaSuccess;
 }
 
-static cudaError_t prepare_graph_copy(const struct cudaMemcpy3DParms *params,
+cudaError_t nvkRuntimePrepareGraphCopy(const struct cudaMemcpy3DParms *params,
                                       CUDA_MEMCPY3D *copy)
 {
     if (!params || !params->extent.width || !params->extent.height || !params->extent.depth)
@@ -706,7 +706,7 @@ cudaError_t CUDARTAPI cudaGraphAddMemcpyNode(
     if (!node)
         return return_error(cudaErrorInvalidValue);
     CUDA_MEMCPY3D copy;
-    cudaError_t status = prepare_graph_copy(params, &copy);
+    cudaError_t status = nvkRuntimePrepareGraphCopy(params, &copy);
     if (status != cudaSuccess)
         return return_error(status);
     CUcontext context = NULL;
@@ -758,7 +758,7 @@ cudaError_t CUDARTAPI cudaGraphMemcpyNodeSetParams(
     cudaGraphNode_t node, const struct cudaMemcpy3DParms *params)
 {
     CUDA_MEMCPY3D copy;
-    cudaError_t status = prepare_graph_copy(params, &copy);
+    cudaError_t status = nvkRuntimePrepareGraphCopy(params, &copy);
     if (status != cudaSuccess)
         return return_error(status);
     return driver_error(cuGraphMemcpyNodeSetParams(node, &copy));
@@ -775,7 +775,7 @@ cudaError_t CUDARTAPI cudaGraphExecMemcpyNodeSetParams(
     cudaGraphExec_t exec, cudaGraphNode_t node, const struct cudaMemcpy3DParms *params)
 {
     CUDA_MEMCPY3D copy;
-    cudaError_t status = prepare_graph_copy(params, &copy);
+    cudaError_t status = nvkRuntimePrepareGraphCopy(params, &copy);
     if (status != cudaSuccess)
         return return_error(status);
     CUcontext context = NULL;
