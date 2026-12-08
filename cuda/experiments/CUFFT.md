@@ -23,7 +23,7 @@ contiguous-batch kernels.
 | `nvk_cufft_extract_real` / `nvk_cufft_extract_real_z` | Write the real component after an inverse real transform. |
 | `nvk_cufft_transpose` / `nvk_cufft_transpose_z` | Swap each matrix's two axes between the row and column passes of a rank-2 transform. |
 | `nvk_cufft_permute3d` / `nvk_cufft_permute3d_z` | Reorder a packed FP32 / FP64 complex volume so the next transform axis is contiguous. |
-| `nvk_cufft_copy_embedded` | Gather and scatter pitched or interleaved complex data in the plan stream. The host and GPU share the 72-byte layout in `fft_embedded_abi.h`. |
+| `nvk_cufft_copy_embedded` | Gather and scatter pitched or interleaved real and complex data in the plan stream. The host and GPU share the 72-byte layout in `fft_embedded_abi.h`. |
 
 The unsuffixed transform entries operate on adjacent FP32 real/imaginary values. The
 `_z` entries use the FP64 layout in `fft64_abi.h`. The host builds matching
@@ -42,11 +42,17 @@ batched C2C and Z2Z, forward and inverse, in-place execution, non-power-of-two
 axes and destination guards against CPU references. Rank-2 R2C/D2Z pack the
 last frequency axis. C2R/Z2D reconstruct the remaining frequencies using
 the conjugate in the opposite row. RTX 3080 checks cover both precisions,
-odd and even axes, row padding, and in-place FP32 transforms. Packed rank-3
-Rank-3 C2C/Z2Z and R2C/C2R/D2Z/Z2D use three separately transformed axes.
+odd and even axes, row padding, and in-place FP32 transforms. Rank-3 C2C/Z2Z and R2C/C2R/D2Z/Z2D use three separately transformed axes.
 The rank-3 fixture sources compare packed transforms against CPU DFT
 references, including batches, caller-owned workspace, CUDA Graph replay, and
 in-place complex inverse transforms.
+
+For pitched or interleaved real transforms, the host supplies the
+logical extents of the real and packed frequency sides separately.
+The existing embedded copy entry handles both element widths. Rank-2
+embedded inverse transforms use the multidimensional Hermitian expansion
+with a unit outer axis. The existing workspace holds all intermediate
+data. [Real transform regression](../tests/cufft_plan3d_padded_gpu.c)
 
 ## Rebuild
 

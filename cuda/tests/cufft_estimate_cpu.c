@@ -51,6 +51,9 @@ int main(void)
     int three_embed[] = {2, 3, 4};
     int three_half_embed[] = {2, 3, 3};
     int three_padded_embed[] = {2, 3, 6};
+    int two_half_embed[] = {2, 2};
+    int wide_real_dims[] = {2, 3, 1024};
+    int wide_half_embed[] = {2, 3, 513};
     int huge_embed[] = {2, INT_MAX, INT_MAX};
     int too_large[] = {65536};
 
@@ -115,7 +118,16 @@ int main(void)
                            &work_size), CUFFT_SUCCESS, 2688, "EstimateMany padded rank3 FP64");
     CHECK(cufftEstimateMany(3, three_dim, three_padded_embed, 1, 24,
                            three_half_embed, 1, 18, CUFFT_D2Z, 2,
-                           &work_size), CUFFT_NOT_SUPPORTED, 0, "Reject overlapping padded batches");
+                           &work_size), CUFFT_SUCCESS, 2688, "Permit overlapping real input batches");
+    CHECK(cufftEstimateMany(3, three_dim, three_half_embed, 1, 18,
+                           three_padded_embed, 1, 24, CUFFT_Z2D, 2,
+                           &work_size), CUFFT_NOT_SUPPORTED, 0, "Reject overlapping real output batches");
+    CHECK(cufftEstimateMany(2, two_dim, padded_two_embed, 3, 25,
+                           two_half_embed, 2, 1, CUFFT_R2C, 2,
+                           &work_size), CUFFT_SUCCESS, 336, "EstimateMany pitched/interleaved rank2 R2C");
+    CHECK(cufftEstimateMany(3, wide_real_dims, wide_half_embed, 2, 1,
+                           wide_real_dims, 1, 6144, CUFFT_C2R, 1,
+                           &work_size), CUFFT_SUCCESS, 172032, "EstimateMany 513-bin packed extent");
     CHECK(cufftEstimateMany(3, three_dim, NULL, INT_MIN, INT_MIN,
                                    three_embed, INT_MAX, INT_MAX,
                                    CUFFT_C2C, 2, &work_size), CUFFT_SUCCESS, 1152, "EstimateMany rank3 lone NULL embed ignores layout");

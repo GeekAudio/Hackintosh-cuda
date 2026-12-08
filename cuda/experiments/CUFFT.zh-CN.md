@@ -21,7 +21,7 @@
 | `nvk_cufft_extract_real` / `nvk_cufft_extract_real_z` | 实数逆变换后写出实部。 |
 | `nvk_cufft_transpose` / `nvk_cufft_transpose_z` | 在二维变换的行、列运算之间交换每个矩阵的两轴。 |
 | `nvk_cufft_permute3d` / `nvk_cufft_permute3d_z` | 重排紧凑 FP32 或 FP64 三维复数数据，使下一个变换轴连续。 |
-| `nvk_cufft_copy_embedded` | 在计划使用的流中收集和分散带行距或交错的复数数据。主机和 GPU 共用 `fft_embedded_abi.h` 中的 72 字节布局。 |
+| `nvk_cufft_copy_embedded` | 在计划使用的流中收集和分散带行距或交错的实数和复数数据。主机和 GPU 共用 `fft_embedded_abi.h` 中的 72 字节布局。 |
 
 无后缀入口处理相邻的 FP32 实部和虚部。`_z` 入口采用 `fft64_abi.h` 中的 FP64 布局。
 主机为每个计划生成精度匹配的单位根表。基 2 计划使用位反转和分阶段蝶形内核。
@@ -35,6 +35,11 @@ RTX 3080 测试覆盖 FP32 和 FP64 一维实数及复数变换、奇偶长度�
 C2R/Z2D 使用对侧行的共轭重建剩余频率。真机覆盖两种精度、奇偶轴长、行填充与原地 FP32。
 紧凑的三维 C2C/Z2Z 和 R2C/C2R/D2Z/Z2D 分别对三个轴做变换。三维测试用 CPU DFT
 作对照，覆盖批次、调用方持有的工作区、CUDA Graph 回放和原地复数逆变换。
+
+带跨距或批次交错的实数变换分别传入实数域和紧凑频域的逻辑尺寸，
+复用同一个收集与分散内核。二维嵌入布局的逆变换将最外轴设为 1，
+复用多维 Hermitian 频谱展开内核。中间数据使用已有的工作区。
+[实数变换测试](../tests/cufft_plan3d_padded_gpu.c)
 
 <a id="rebuild"></a>
 
