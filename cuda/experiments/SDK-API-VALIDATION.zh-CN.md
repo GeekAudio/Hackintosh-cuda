@@ -49,6 +49,20 @@ NVIDIA 以 CUDA 10.2 作为最后支持 macOS 目标的 CUDA Toolkit 版本。�
 | CUDA C++汇编 | SDK 编译器包装器对主机和设备声明使用Darwin前端，LLVM ' s NVPTX 后端为 PTX , NVIDIA nvJitLink 和 sm_86 镜像使用 nvFatbin。在写入 Mach-O 对象之前，每个已注册的主机内核名称都对照 PTX 条目进行检查，并连接 Cubin。测试区分 `long` 和 `long long` 超载。此折叠件仍然不支持跨翻译单位连接的单独设备。 |
 
 <a id="cufft-xt-and-caller-allocated-work-areas"></a>
+### cuBLAS INT8 矩阵乘法
+
+`cublasGemmEx`、`cublasGemmStridedBatchedEx` 和
+`cublasGemmBatchedEx` 支持有符号 INT8 输入与有符号 INT32 输出。
+计算模式可选 `CUBLAS_COMPUTE_32I` 或 `CUBLAS_COMPUTE_32I_PEDANTIC`，
+INT32 的 alpha 和 beta 可放在主机或显存。GPU 使用 DP4A 指令计算点积。
+输入基址和主维度须满足 cuBLAS 的 4 字节对齐要求。
+
+RTX 3080 回归覆盖全部 N/T/C 转置组合、带填充的矩阵、零 alpha 和零 K。
+跨流事件确保每次 CUDA Graph 重放读取最新的设备端标量。测试逐元素比对
+CPU 整数参考值，并检查输出填充区域。在仓库根目录运行
+`make -C cuda test-cublas-gemm-i8`。
+[回归测试源码](../tests/cublas_gemm_i8_gpu.c)
+
 ### cuFFT Xt和调用员分配的工作区
 
 FP32 和 FP64 实数及复数计划在 GPU 上执行长尺寸 Bluestein 卷积。

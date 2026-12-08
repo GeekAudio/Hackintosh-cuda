@@ -92,6 +92,7 @@ BLAS_TRSM_TYPED_KERNEL = kernels/cublas/trsm_typed.sm_$(KERNEL_CUBIN_SM).cubin
 BLAS_LU_BATCHED_KERNEL = kernels/cublas/lu_batched.sm_$(KERNEL_CUBIN_SM).cubin
 BLAS_GEQRF_BATCHED_KERNEL = kernels/cublas/geqrf_batched.sm_$(KERNEL_CUBIN_SM).cubin
 BLAS_GELS_BATCHED_KERNEL = kernels/cublas/gels_batched.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_GEMM_I8_KERNEL = kernels/cublas/gemm_i8.sm_$(KERNEL_CUBIN_SM).cubin
 BLAS_GEMM_DOUBLE_KERNEL = kernels/cublas/gemm_double.sm_$(KERNEL_CUBIN_SM).cubin
 BLAS_GEMM_COMPLEX_KERNEL = kernels/cublas/gemm_complex.sm_$(KERNEL_CUBIN_SM).cubin
 BLAS_GEMV_COMPLEX_KERNEL = kernels/cublas/gemv_complex.sm_$(KERNEL_CUBIN_SM).cubin
@@ -286,7 +287,7 @@ all: $(OUT)/blas_handle $(OUT)/pitched_copy $(OUT)/pitched_alloc $(OUT)/device_p
 all: $(OUT)/graph_memory $(OUT)/memory_pools $(OUT)/device_max_allocation_size $(OUT)/cusparse_spmv $(OUT)/cusparse_spmm $(OUT)/cusolver_cholesky $(OUT)/cusolver_lu $(OUT)/device_reset $(OUT)/cuda_graph
 all: $(OUT)/make_module_fatbin $(OUT)/module_fatbin_gpu $(OUT)/driver_library $(OUT)/runtime_library
 all: $(OUT)/cuda_kernel_trace_gpu $(OUT)/cupti_runtime_driver_join_gpu
-all: $(ALIASES) $(VECTOR) $(GEMM) $(OUT)/function_resources $(OUT)/runtime_matmul $(OUT)/gemm_ex $(OUT)/cublas_gemm_batched_ex $(OUT)/cublas_strsm_batched $(OUT)/cublas_geqrf_batched_gpu $(OUT)/cublas_gels_batched_gpu $(OUT)/cublaslt_matmul $(OUT)/ggml_scale_driver $(OUT)/cudnn_forward $(OUT)/cudnn_backward $(OUT)/cudnn_softmax $(OUT)/cudnn_activation $(OUT)/cudnn_batchnorm $(OUT)/cudnn_graph $(OUT)/cudnn_pooling $(OUT)/cudnn_norm $(OUT)/cudnn_norm_backward $(OUT)/cudnn_sdpa $(OUT)/runtime_vector_add $(CLANG_HOST_TEST) $(OUT)/runtime_launch_config $(OUT)/legacy_argument_sizes $(OUT)/stream_events $(OUT)/library_streams $(OUT)/async_memory $(OUT)/fft $(OUT)/ptxjit $(OUT)/make_nvfatbin $(OUT)/host_register $(OUT)/driver_proc_address $(OUT)/nvrtc_compile_run $(NVRTC_WORKER) $(NVJITLINK_WORKER) $(OUT)/nvrtc_lto $(OUT)/nvjitlink_public
+all: $(ALIASES) $(VECTOR) $(GEMM) $(OUT)/function_resources $(OUT)/runtime_matmul $(OUT)/gemm_ex $(OUT)/cublas_gemm_i8_gpu $(OUT)/cublas_gemm_batched_ex $(OUT)/cublas_strsm_batched $(OUT)/cublas_geqrf_batched_gpu $(OUT)/cublas_gels_batched_gpu $(OUT)/cublaslt_matmul $(OUT)/ggml_scale_driver $(OUT)/cudnn_forward $(OUT)/cudnn_backward $(OUT)/cudnn_softmax $(OUT)/cudnn_activation $(OUT)/cudnn_batchnorm $(OUT)/cudnn_graph $(OUT)/cudnn_pooling $(OUT)/cudnn_norm $(OUT)/cudnn_norm_backward $(OUT)/cudnn_sdpa $(OUT)/runtime_vector_add $(CLANG_HOST_TEST) $(OUT)/runtime_launch_config $(OUT)/legacy_argument_sizes $(OUT)/stream_events $(OUT)/library_streams $(OUT)/async_memory $(OUT)/fft $(OUT)/ptxjit $(OUT)/make_nvfatbin $(OUT)/host_register $(OUT)/driver_proc_address $(OUT)/nvrtc_compile_run $(NVRTC_WORKER) $(NVJITLINK_WORKER) $(OUT)/nvrtc_lto $(OUT)/nvjitlink_public
 
 $(OUT):
 	mkdir -p "$@"
@@ -332,7 +333,7 @@ $(RUNTIME): Makefile $(RUNTIME_SOURCES) runtime_internal.h fatbin_image.h includ
 	    '-Wl,-exported_symbol,_cuda[A-Z]*' '-Wl,-exported_symbol,___cuda*' \
 	    $(RUNTIME_SOURCES) $(LOCAL_LINK) -lcuda_nvk $(LDFLAGS) -o "$@"
 
-$(BLAS): Makefile cublas_api.c include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h cuda_subset.h kernels/cublas/reductions_abi.h kernels/cublas/reductions_double_abi.h kernels/cublas/vectors_abi.h kernels/cublas/vectors_double_abi.h kernels/cublas/strsm_batched_abi.h kernels/cublas/geqrf_batched_abi.h kernels/cublas/gels_batched_abi.h kernels/cublaslt/gemm_batched_ptrarray_abi.h kernels/cublaslt/gemm_type_codes.h $(RUNTIME) $(LIB)
+$(BLAS): Makefile cublas_api.c kernels/cublas/gemm_i8_abi.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h cuda_subset.h kernels/cublas/reductions_abi.h kernels/cublas/reductions_double_abi.h kernels/cublas/vectors_abi.h kernels/cublas/vectors_double_abi.h kernels/cublas/strsm_batched_abi.h kernels/cublas/geqrf_batched_abi.h kernels/cublas/gels_batched_abi.h kernels/cublaslt/gemm_batched_ptrarray_abi.h kernels/cublaslt/gemm_type_codes.h $(RUNTIME) $(LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) -dynamiclib \
 	    -Wl,-install_name,@rpath/libcublas_nvk.dylib '-Wl,-exported_symbol,_cublas*' \
 	    cublas_api.c $(LOCAL_LINK) -lcudart_nvk -lcuda_nvk $(LDFLAGS) -o "$@"
@@ -1090,7 +1091,7 @@ $(OUT)/cublas_threading_host: tests/cublas_threading_host.c cublas_api.c include
 test-cublas-threading-host: $(OUT)/cublas_threading_host
 	"$(OUT)/cublas_threading_host"
 
-$(OUT)/runtime_matmul $(OUT)/gemm_ex $(OUT)/blas_handle $(OUT)/cublas_dgemm_double_gpu $(OUT)/cublas_complex_gemm_gpu $(OUT)/cublas_complex_dot_gpu $(OUT)/cublas_complex_gemv_gpu $(OUT)/cublas_gemv_strided_batched_gpu $(OUT)/cublas_trsm_typed_gpu: $(OUT)/%: tests/%.c include/cublas_v2.h include/cuComplex.h include/library_types.h include/cuda_runtime_api.h $(OUT)/libcublas.dylib $(OUT)/libcudart.dylib
+$(OUT)/runtime_matmul $(OUT)/gemm_ex $(OUT)/cublas_gemm_i8_gpu $(OUT)/blas_handle $(OUT)/cublas_dgemm_double_gpu $(OUT)/cublas_complex_gemm_gpu $(OUT)/cublas_complex_dot_gpu $(OUT)/cublas_complex_gemv_gpu $(OUT)/cublas_gemv_strided_batched_gpu $(OUT)/cublas_trsm_typed_gpu: $(OUT)/%: tests/%.c include/cublas_v2.h include/cuComplex.h include/library_types.h include/cuda_runtime_api.h $(OUT)/libcublas.dylib $(OUT)/libcudart.dylib
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcudart -lcublas $(LDFLAGS) -o "$@"
 
@@ -1784,6 +1785,10 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_plan3d_padded_gpu"
 	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_embedded_complex_gpu"
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_BACKWARD_CUBIN="$(abspath $(DNN_BACKWARD_KERNEL))" NVK_CUDNN_ACTIVATION_CUBIN="$(abspath $(DNN_ACTIVATION_KERNEL))" "$(OUT)/library_streams"
+
+.PHONY: test-cublas-gemm-i8
+test-cublas-gemm-i8: $(OUT)/cublas_gemm_i8_gpu $(BLAS_KERNEL) $(BLAS_GEMM_I8_KERNEL)
+	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEMM_I8_CUBIN="$(abspath $(BLAS_GEMM_I8_KERNEL))" "$(OUT)/cublas_gemm_i8_gpu"
 
 test-cublas-batched: $(OUT)/cublas_gemm_batched_ex $(BLAS_KERNEL) $(BLAS_BATCHED_KERNEL)
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEMM_BATCHED_EX_CUBIN="$(abspath $(BLAS_BATCHED_KERNEL))" "$(OUT)/cublas_gemm_batched_ex"

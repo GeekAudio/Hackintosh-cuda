@@ -42,6 +42,21 @@ NVIDIA identifies CUDA 10.2 as the final CUDA Toolkit release with macOS as a CU
 | Kernel resources and occupancy | On the RTX 3080, a loaded ggml convolution kernel using 164 registers per thread reported a 384-thread CTA limit. Occupancy tests compared 93 combinations against the CUDA 12.9 header calculator with the queried function resources. This verifies calculated residency limits. |
 | CUDA C++ compilation | The SDK compiler wrapper uses the Darwin front end for host and device declarations, LLVM's NVPTX backend for PTX, and NVIDIA nvJitLink and nvFatbin for the sm_86 image. Every registered host kernel name is checked against the PTX entries and linked cubin before the Mach-O object is written. Tests distinguish `long` and `long long` overloads. The application builder's `--rdc` mode links device code from separately compiled translation units into a shared sm_86 image. RTX 3080 tests cover a cross-file device function call, two same-named internal kernel definitions, device initialization, shared global and constant symbols, and event-ordered work across CUDA streams. [RDC fixtures](../tests/cuda-rdc/) |
 
+### cuBLAS INT8 matrix multiplication
+
+`cublasGemmEx`, `cublasGemmStridedBatchedEx`, and `cublasGemmBatchedEx`
+accept signed INT8 inputs and signed INT32 output with `CUBLAS_COMPUTE_32I`
+or `CUBLAS_COMPUTE_32I_PEDANTIC`. INT32 alpha and beta can reside on the
+host or device. The GPU dot product uses DP4A instructions. Input bases
+and leading dimensions must meet the cuBLAS four-byte alignment rules.
+
+The RTX 3080 regression checks all N/T/C pairs, padded matrices, zero
+alpha and zero K, and device-scale changes across Graph replays ordered
+by a cross-stream event. It compares each output element with an integer
+CPU reference and checks the output padding. Run
+`make -C cuda test-cublas-gemm-i8`.
+[Regression source](../tests/cublas_gemm_i8_gpu.c)
+
 ### cuFFT long non-power-of-two axes
 
 FP32 and FP64 complex and real plans use GPU Bluestein convolution for

@@ -392,6 +392,7 @@ required_build_files=(
     runtime_matmul
     gemm_ex
     cublas_gemm_batched_ex
+    cublas_gemm_i8_gpu
     cublas_strsm_batched
     cublas_geqrf_batched_gpu
     cublas_gels_batched_gpu
@@ -679,6 +680,7 @@ copy_source cuda/runtime_vector_add.cpp examples/runtime_vector_add.cpp
 copy_source cuda/tests/runtime_matmul.c tests/runtime_matmul.c
 copy_source cuda/tests/gemm_ex.c tests/gemm_ex.c
 copy_source cuda/tests/cublas_gemm_batched_ex.c tests/cublas_gemm_batched_ex.c
+copy_source cuda/tests/cublas_gemm_i8_gpu.c tests/cublas_gemm_i8_gpu.c
 copy_source cuda/tests/cublas_strsm_batched.c tests/cublas_strsm_batched.c
 copy_source cuda/tests/cublas_geqrf_batched_gpu.c tests/cublas_geqrf_batched_gpu.c
 copy_source cuda/tests/cublas_geqrf_batched_official_abi.c tests/cublas_geqrf_batched_official_abi.c
@@ -1254,6 +1256,10 @@ done
 for component in build_strsm_ptx.sh build_strsm_cubin.sh rebuild_strsm.sh build_vectors.sh build_vectors_double.sh build_reductions.sh build_gemm_double.sh build_gemm_complex.sh; do
     copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component" 755
 done
+for component in gemm_i8.cu gemm_i8_abi.h gemm_i8.ptx gemm_i8.sm_86.cubin; do
+    copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component"
+done
+copy_source cuda/kernels/cublas/build_gemm_i8.sh cuda/kernels/cublas/build_gemm_i8.sh 755
 for component in geqrf_batched_abi.h geqrf_batched.cu geqrf_batched.ptx geqrf_batched.sm_86.cubin; do
     copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component"
 done
@@ -2115,6 +2121,16 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --ptx "$REPO_ROOT/cuda/kernels/cublaslt/gemm_batched_ptrarray.ptx" \
     --cubin "$REPO_ROOT/cuda/kernels/cublaslt/gemm_batched_ptrarray.sm_86.cubin" ||
     fail 'batched GEMM PTX/cubin ABI verification failed'
+gemm_i8_fixture="$REPO_ROOT/cuda/kernels/cublas/gemm_i8"
+verify_nvptx_fixture "$gemm_i8_fixture.ptx" nvk_cublas_gemm_i8
+verify_sha256 "$gemm_i8_fixture.ptx" \
+    b75393754e3966e0392372d87b60531ff315db3ec19af0cee57c61a429b8291a
+verify_sha256 "$gemm_i8_fixture.sm_86.cubin" \
+    772ae1857d5630b4fefd4773443923a6777f16e2eba25c5d7611eb7be6784a90
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cublas_gemm_i8 --parameter-size 88 \
+    --ptx "$gemm_i8_fixture.ptx" --cubin "$gemm_i8_fixture.sm_86.cubin" ||
+    fail 'cuBLAS integer GEMM PTX/cubin ABI verification failed'
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublas/strsm_batched.ptx" \
     ee9a8308001caec9e6e13499fe52e459e1b03e063a8a468ba4fe6f0228b1751b
 trsm_fixture="$REPO_ROOT/cuda/kernels/cublas/trsm_typed"
@@ -3438,6 +3454,7 @@ for relative_file in \
     bin/libcublasLt.dylib \
     bin/cublaslt_matmul \
     bin/cublas_gemm_batched_ex \
+    bin/cublas_gemm_i8_gpu \
     bin/cublas_strsm_batched \
     bin/cublas_geqrf_batched_gpu \
     bin/cublas_gels_batched_gpu \
@@ -3448,6 +3465,7 @@ for relative_file in \
     tests/llama-scale/LICENSE.llama.cpp \
     tests/cublaslt_matmul.c \
     tests/cublas_gemm_batched_ex.c \
+    tests/cublas_gemm_i8_gpu.c \
     tests/cublas_strsm_batched.c \
     tests/cublas_geqrf_batched_gpu.c \
     tests/cublas_geqrf_batched_official_abi.c \
@@ -3458,6 +3476,7 @@ for relative_file in \
     tests/cublas_dgemm_double_gpu.c \
     tests/cublas_complex_gemm_gpu.c \
     cuda/kernels/cublas/gemm_double.sm_86.cubin \
+    cuda/kernels/cublas/gemm_i8.sm_86.cubin \
     cuda/kernels/cublas/gemm_complex.sm_86.cubin \
     bin/cublas_vectors \
     bin/cublas_reductions \

@@ -17,6 +17,7 @@
 #include "kernels/cublas/vectors_double_abi.h"
 #include "kernels/cublaslt/gemm_batched_ptrarray_abi.h"
 #include "kernels/cublas/gemm_double_abi.h"
+#include "kernels/cublas/gemm_i8_abi.h"
 #include "kernels/cublas/gemm_complex_abi.h"
 #include "kernels/cublas/gemv_complex_abi.h"
 
@@ -33,6 +34,8 @@
 #define CUBLAS_MAGIC UINT64_C(0x4e564b4355424c41)
 #define CUBLAS_GEMM_CUBIN_ENV "NVK_CUDA_GEMM_CUBIN"
 #define GEMM_KERNEL_NAME "tinyblas_gemm_f32"
+#define CUBLAS_GEMM_I8_CUBIN_ENV "NVK_CUBLAS_GEMM_I8_CUBIN"
+#define CUBLAS_GEMM_I8_KERNEL_NAME "nvk_cublas_gemm_i8"
 #define CUBLAS_GEMM_DOUBLE_CUBIN_ENV "NVK_CUBLAS_GEMM_DOUBLE_CUBIN"
 #define CUBLAS_GEMM_DOUBLE_KERNEL_NAME "nvk_cublas_gemm_f64"
 #define CUBLAS_GEMM_COMPLEX_CUBIN_ENV "NVK_CUBLAS_GEMM_COMPLEX_CUBIN"
@@ -88,6 +91,8 @@ struct cublasContext {
     CUcontext context;
     CUmodule module;
     CUfunction gemm;
+    CUmodule gemm_i8_module;
+    CUfunction gemm_i8;
     CUmodule gemm_double_module;
     CUfunction gemm_double;
     CUmodule gemm_complex_module;
@@ -439,15 +444,16 @@ find_gemm_cubin(char *path, size_t capacity)
 }
 
 static bool
-find_gemm_double_cubin(char *path, size_t capacity)
+find_cublas_kernel(char *path, size_t capacity, const char *name,
+                   const char *override_env)
 {
     static const char *const relatives[] = {
-        "../cuda/kernels/cublas/gemm_double.sm_" NVK_CUDA_BUNDLED_SM_STRING ".cubin",
-        "../kernels/cublas/gemm_double.sm_" NVK_CUDA_BUNDLED_SM_STRING ".cubin",
-        "kernels/cublas/gemm_double.sm_" NVK_CUDA_BUNDLED_SM_STRING ".cubin",
-        "../share/nvk-cuda/kernels/cublas/gemm_double.sm_" NVK_CUDA_BUNDLED_SM_STRING ".cubin"
+        "../cuda/kernels/cublas",
+        "../kernels/cublas",
+        "kernels/cublas",
+        "../share/nvk-cuda/kernels/cublas"
     };
-    const char *override = getenv(CUBLAS_GEMM_DOUBLE_CUBIN_ENV);
+    const char *override = getenv(override_env);
     Dl_info library_info;
     char library_path[PATH_MAX];
     char *slash;
@@ -469,8 +475,8 @@ find_gemm_double_cubin(char *path, size_t capacity)
     *slash = '\0';
 
     for (size_t index = 0; index < sizeof(relatives) / sizeof(relatives[0]); ++index) {
-        int length = snprintf(path, capacity, "%s/%s", library_path,
-                              relatives[index]);
+        int length = snprintf(path, capacity, "%s/%s/%s.sm_" NVK_CUDA_BUNDLED_SM_STRING ".cubin",
+                              library_path, relatives[index], name);
         if (length < 0 || (size_t)length >= capacity)
             continue;
         if (access(path, R_OK) == 0)
@@ -1005,6 +1011,35 @@ ensure_batched_gemm_kernel(cublasHandle_t handle)
 }
 
 static cublasStatus_t
+ensure_gemm_i8_kernel(cublasHandle_t handle)
+{
+    char cubin_path[PATH_MAX];
+    CUmodule module = NULL;
+    CUfunction function = NULL;
+    CUresult result;
+
+    if (handle->gemm_i8)
+        return CUBLAS_STATUS_SUCCESS;
+    if (!find_cublas_kernel(cubin_path, sizeof(cubin_path), "gemm_i8",
+                            CUBLAS_GEMM_I8_CUBIN_ENV))
+        return CUBLAS_STATUS_NOT_INITIALIZED;
+
+    result = cuModuleLoad(&module, cubin_path);
+    if (result == CUDA_SUCCESS)
+        result = cuModuleGetFunction(&function, module,
+                                     CUBLAS_GEMM_I8_KERNEL_NAME);
+    if (result != CUDA_SUCCESS) {
+        if (module)
+            (void)cuModuleUnload(module);
+        return map_driver_error(result);
+    }
+
+    handle->gemm_i8_module = module;
+    handle->gemm_i8 = function;
+    return CUBLAS_STATUS_SUCCESS;
+}
+
+static cublasStatus_t
 ensure_gemm_double_kernel(cublasHandle_t handle)
 {
     char cubin_path[PATH_MAX];
@@ -1014,7 +1049,8 @@ ensure_gemm_double_kernel(cublasHandle_t handle)
 
     if (handle->gemm_double)
         return CUBLAS_STATUS_SUCCESS;
-    if (!find_gemm_double_cubin(cubin_path, sizeof(cubin_path)))
+    if (!find_cublas_kernel(cubin_path, sizeof(cubin_path), "gemm_double",
+                            CUBLAS_GEMM_DOUBLE_CUBIN_ENV))
         return CUBLAS_STATUS_NOT_INITIALIZED;
 
     result = cuModuleLoad(&module, cubin_path);
@@ -1647,6 +1683,16 @@ cublasDestroy_v2(cublasHandle_t candidate)
         goto restore_handle;
     }
 
+    if (handle->gemm_i8_module) {
+        CUresult result = cuModuleUnload(handle->gemm_i8_module);
+        if (result != CUDA_SUCCESS) {
+            status = map_driver_error(result);
+            goto restore_handle;
+        }
+        handle->gemm_i8_module = NULL;
+        handle->gemm_i8 = NULL;
+    }
+
     if (handle->gemm_double_module) {
         CUresult result = cuModuleUnload(handle->gemm_double_module);
         if (result != CUDA_SUCCESS) {
@@ -2013,7 +2059,10 @@ struct gemm_plan {
     size_t a_element_size, b_element_size, c_element_size;
     size_t a_bytes, b_bytes, c_bytes;
     float alpha, beta;
+    uint32_t integer_alpha, integer_beta;
+    CUdeviceptr device_alpha, device_beta;
     unsigned int grid_x, grid_y;
+    bool integer;
     bool use_inputs;
     bool no_op;
 };
@@ -2056,24 +2105,29 @@ prepare_gemm(cublasHandle_t candidate,
     if (!known_cuda_data_type(a_type) || !known_cuda_data_type(b_type) ||
         !known_cuda_data_type(c_type))
         return CUBLAS_STATUS_INVALID_VALUE;
-    if (!supported_real_type(a_type) || !supported_real_type(b_type) ||
-        !supported_real_type(c_type))
-        return CUBLAS_STATUS_NOT_SUPPORTED;
-    if (a_type != b_type || (c_type != CUDA_R_32F && c_type != a_type))
-        return CUBLAS_STATUS_NOT_SUPPORTED;
-    if (!known_compute_type(compute_type) || !known_gemm_algorithm(algorithm))
-        return CUBLAS_STATUS_INVALID_VALUE;
-    /* The inference kernels accept the standard and fast GEMM modes and
-     * accumulate in FP32. The half modes use binary16 host scales. */
+    const bool integer = compute_type == CUBLAS_COMPUTE_32I ||
+                         compute_type == CUBLAS_COMPUTE_32I_PEDANTIC;
     const bool half_scalars = compute_type == CUBLAS_COMPUTE_16F ||
                               compute_type == CUBLAS_COMPUTE_16F_PEDANTIC;
-    if (compute_type != CUBLAS_COMPUTE_32F &&
-        compute_type != CUBLAS_COMPUTE_32F_FAST_16F &&
-        compute_type != CUBLAS_COMPUTE_32F_FAST_16BF &&
-        compute_type != CUBLAS_COMPUTE_32F_FAST_TF32 &&
-        !(half_scalars && a_type == CUDA_R_16F && c_type == CUDA_R_16F))
+    if (integer) {
+        if (a_type != CUDA_R_8I || b_type != CUDA_R_8I || c_type != CUDA_R_32I)
+            return CUBLAS_STATUS_NOT_SUPPORTED;
+    } else if (!supported_real_type(a_type) || !supported_real_type(b_type) ||
+               !supported_real_type(c_type) || a_type != b_type ||
+               (c_type != CUDA_R_32F && c_type != a_type)) {
         return CUBLAS_STATUS_NOT_SUPPORTED;
-    if (handle->pointer_mode != CUBLAS_POINTER_MODE_HOST)
+    }
+    if (!known_compute_type(compute_type) || !known_gemm_algorithm(algorithm))
+        return CUBLAS_STATUS_INVALID_VALUE;
+    /* The floating-point inference kernels accumulate in FP32 and use host
+     * scales, including binary16 host scales for the half compute modes. */
+    if (!integer &&
+        (handle->pointer_mode != CUBLAS_POINTER_MODE_HOST ||
+         (compute_type != CUBLAS_COMPUTE_32F &&
+          compute_type != CUBLAS_COMPUTE_32F_FAST_16F &&
+          compute_type != CUBLAS_COMPUTE_32F_FAST_16BF &&
+          compute_type != CUBLAS_COMPUTE_32F_FAST_TF32 &&
+          !(half_scalars && a_type == CUDA_R_16F && c_type == CUDA_R_16F))))
         return CUBLAS_STATUS_NOT_SUPPORTED;
     if ((transa != CUBLAS_OP_N && transa != CUBLAS_OP_T && transa != CUBLAS_OP_C) ||
         (transb != CUBLAS_OP_N && transb != CUBLAS_OP_T && transb != CUBLAS_OP_C) ||
@@ -2088,40 +2142,41 @@ prepare_gemm(cublasHandle_t candidate,
     plan->lda = lda;
     plan->ldb = ldb;
     plan->ldc = ldc;
-    plan->alpha = half_scalars ? read_half_gemm_scale(alpha) : *(const float *)alpha;
-    plan->beta = half_scalars ? read_half_gemm_scale(beta) : *(const float *)beta;
+    plan->integer = integer;
     plan->no_op = m == 0 || n == 0;
-    plan->use_inputs = !plan->no_op && plan->alpha != 0.0f && k != 0;
     plan->op_a = transa == CUBLAS_OP_N ? 0 : 1;
     plan->op_b = transb == CUBLAS_OP_N ? 0 : 1;
-    plan->grid_x = ((unsigned int)m + 15u) / 16u;
-    plan->grid_y = ((unsigned int)n + 15u) / 16u;
-
-    switch (a_type) {
-    case CUDA_R_32F:
-        plan->input_dtype = (int)NVK_GEMM_TYPE_F32;
-        plan->a_element_size = sizeof(float);
-        plan->b_element_size = sizeof(float);
-        break;
-    case CUDA_R_16F:
-        plan->input_dtype = (int)NVK_GEMM_TYPE_F16;
-        plan->a_element_size = sizeof(uint16_t);
-        plan->b_element_size = sizeof(uint16_t);
-        break;
-    case CUDA_R_16BF:
-        plan->input_dtype = (int)NVK_GEMM_TYPE_BF16;
-        plan->a_element_size = sizeof(uint16_t);
-        plan->b_element_size = sizeof(uint16_t);
-        break;
-    default:
-        return CUBLAS_STATUS_NOT_SUPPORTED;
+    if (integer) {
+        plan->a_element_size = sizeof(int8_t);
+        plan->c_element_size = sizeof(int32_t);
+        if (handle->pointer_mode == CUBLAS_POINTER_MODE_DEVICE) {
+            plan->device_alpha = (CUdeviceptr)(uintptr_t)alpha;
+            plan->device_beta = (CUdeviceptr)(uintptr_t)beta;
+            if (!plan->no_op &&
+                (((plan->device_alpha | plan->device_beta) & 3u) != 0 ||
+                 !device_range_contains(plan->device_alpha, sizeof(int32_t)) ||
+                 !device_range_contains(plan->device_beta, sizeof(int32_t))))
+                return CUBLAS_STATUS_INVALID_VALUE;
+        } else {
+            memcpy(&plan->integer_alpha, alpha, sizeof(plan->integer_alpha));
+            memcpy(&plan->integer_beta, beta, sizeof(plan->integer_beta));
+        }
+        plan->use_inputs = !plan->no_op && k != 0 &&
+                           (plan->device_alpha || plan->integer_alpha != 0);
+    } else {
+        plan->alpha = half_scalars ? read_half_gemm_scale(alpha) : *(const float *)alpha;
+        plan->beta = half_scalars ? read_half_gemm_scale(beta) : *(const float *)beta;
+        plan->use_inputs = !plan->no_op && plan->alpha != 0.0f && k != 0;
+        plan->grid_x = ((unsigned int)m + 15u) / 16u;
+        plan->grid_y = ((unsigned int)n + 15u) / 16u;
+        plan->a_element_size = a_type == CUDA_R_32F ? sizeof(float) : sizeof(uint16_t);
+        plan->c_element_size = c_type == CUDA_R_32F ? sizeof(float) : sizeof(uint16_t);
+        plan->input_dtype = a_type == CUDA_R_32F ? NVK_GEMM_TYPE_F32 :
+                            a_type == CUDA_R_16F ? NVK_GEMM_TYPE_F16 : NVK_GEMM_TYPE_BF16;
+        plan->output_dtype = c_type == CUDA_R_32F ? NVK_GEMM_TYPE_F32 :
+                             c_type == CUDA_R_16F ? NVK_GEMM_TYPE_F16 : NVK_GEMM_TYPE_BF16;
     }
-    plan->c_element_size = c_type == CUDA_R_32F ? sizeof(float) : sizeof(uint16_t);
-    plan->output_dtype = c_type == CUDA_R_32F
-                             ? (int)NVK_GEMM_TYPE_F32
-                             : c_type == CUDA_R_16F
-                                   ? (int)NVK_GEMM_TYPE_F16
-                                   : (int)NVK_GEMM_TYPE_BF16;
+    plan->b_element_size = plan->a_element_size;
 
     a_rows = transa == CUBLAS_OP_N ? m : k;
     a_columns = transa == CUBLAS_OP_N ? k : m;
@@ -2129,7 +2184,8 @@ prepare_gemm(cublasHandle_t candidate,
     b_columns = transb == CUBLAS_OP_N ? n : k;
     if (lda < (a_rows > 1 ? a_rows : 1) ||
         ldb < (b_rows > 1 ? b_rows : 1) ||
-        ldc < (m > 1 ? m : 1))
+        ldc < (m > 1 ? m : 1) ||
+        (integer && ((lda | ldb) & 3) != 0))
         return CUBLAS_STATUS_INVALID_VALUE;
     if (plan->no_op)
         return CUBLAS_STATUS_SUCCESS;
@@ -2141,8 +2197,8 @@ prepare_gemm(cublasHandle_t candidate,
                          &plan->a_bytes) ||
             !matrix_span(b_rows, b_columns, ldb, plan->b_element_size,
                          &plan->b_bytes) ||
-            plan->a_bytes / plan->a_element_size - 1 > (size_t)INT_MAX ||
-            plan->b_bytes / plan->b_element_size - 1 > (size_t)INT_MAX)
+            (!integer && (plan->a_bytes / plan->a_element_size - 1 > (size_t)INT_MAX ||
+                          plan->b_bytes / plan->b_element_size - 1 > (size_t)INT_MAX)))
             return CUBLAS_STATUS_INVALID_VALUE;
     }
     return CUBLAS_STATUS_SUCCESS;
@@ -2156,13 +2212,51 @@ validate_gemm_addresses(const struct gemm_plan *plan,
 {
     if (plan->no_op)
         return CUBLAS_STATUS_SUCCESS;
-    if (!device_range_contains(device_c, plan->c_bytes))
+    if ((plan->integer && (device_c & 3u) != 0) ||
+        !device_range_contains(device_c, plan->c_bytes))
         return CUBLAS_STATUS_INVALID_VALUE;
     if (plan->use_inputs &&
-        (!device_range_contains(device_a, plan->a_bytes) ||
+        ((plan->integer && ((device_a | device_b) & 3u) != 0) ||
+         !device_range_contains(device_a, plan->a_bytes) ||
          !device_range_contains(device_b, plan->b_bytes)))
         return CUBLAS_STATUS_INVALID_VALUE;
     return CUBLAS_STATUS_SUCCESS;
+}
+
+static cublasStatus_t
+submit_gemm_i8(const struct gemm_plan *plan, CUdeviceptr a, CUdeviceptr b,
+               CUdeviceptr c, unsigned int pointer_batch_count)
+{
+    size_t count;
+    if (!size_multiply((size_t)plan->m, (size_t)plan->n, &count) ||
+        !size_multiply(count, pointer_batch_count ? pointer_batch_count : 1, &count))
+        return CUBLAS_STATUS_INVALID_VALUE;
+
+    cublasStatus_t status = ensure_gemm_i8_kernel(plan->handle);
+    if (status != CUBLAS_STATUS_SUCCESS)
+        return status;
+
+    nvk_cublas_gemm_i8_params params = {
+        .a = a, .b = b, .c = c,
+        .device_alpha = plan->device_alpha, .device_beta = plan->device_beta,
+        .m = (uint32_t)plan->m, .n = (uint32_t)plan->n,
+        .k = plan->use_inputs ? (uint32_t)plan->k : 0,
+        .a_row = plan->op_a ? (uint32_t)plan->lda : 1,
+        .a_inner = plan->op_a ? 1 : (uint32_t)plan->lda,
+        .b_inner = plan->op_b ? (uint32_t)plan->ldb : 1,
+        .b_column = plan->op_b ? 1 : (uint32_t)plan->ldb,
+        .ldc = (uint32_t)plan->ldc,
+        .alpha = plan->integer_alpha, .beta = plan->integer_beta,
+        .batch_count = pointer_batch_count,
+    };
+    const unsigned int threads = 128;
+    const size_t blocks = count / threads + (count % threads != 0);
+    const unsigned int grid_x = blocks > 65535 ? 65535 : (unsigned int)blocks;
+    void *arguments[] = { &params };
+    return map_driver_error(cuLaunchKernel(plan->handle->gemm_i8,
+                                           grid_x, 1, 1, threads, 1, 1, 0,
+                                           (CUstream)plan->handle->stream,
+                                           arguments, NULL));
 }
 
 static cublasStatus_t
@@ -2171,6 +2265,9 @@ submit_gemm(const struct gemm_plan *plan,
             CUdeviceptr device_b,
             CUdeviceptr device_c)
 {
+    if (plan->integer)
+        return submit_gemm_i8(plan, device_a, device_b, device_c, 0);
+
     int kernel_m = plan->m, kernel_n = plan->n;
     int kernel_k = plan->use_inputs ? plan->k : 0;
     int kernel_lda = plan->lda, kernel_ldb = plan->ldb, kernel_ldc = plan->ldc;
@@ -5191,6 +5288,10 @@ cublasGemmBatchedEx(cublasHandle_t candidate,
          !device_range_contains(a_array_address, pointer_array_bytes) ||
          !device_range_contains(b_array_address, pointer_array_bytes)))
         return CUBLAS_STATUS_INVALID_VALUE;
+
+    if (plan.integer)
+        return submit_gemm_i8(&plan, a_array_address, b_array_address,
+                              c_array_address, (unsigned int)batch_count);
 
     if (!size_multiply((size_t)m, (size_t)n, &output_elements) ||
         !size_multiply(output_elements, (size_t)batch_count, &output_elements))
