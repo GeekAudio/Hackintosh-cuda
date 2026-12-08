@@ -347,6 +347,15 @@ cuda/kernels/compile-cu-sm86-ptx.sh \
 NVK_CUDA_NVJITLINK=/path/to/libnvJitLink.so.12 make -C cuda test-ptx
 ```
 
+The pinned `pooling_f32`, `resample_f32` and `resample3d_f32` images use
+Apple clang 21.0.0 (clang-2100.1.1.101), the NVPTX backend from MacPorts
+`llvm-22` 22.1.8 revision 1, and nvJitLink 12.9.86. Set `CLANG`, `LLC`,
+`PTXJIT` and `NVJITLINK` for `cuda/kernels/cudnn/rebuild-pooling-f32.sh`
+and pass `pooling`, `resample` or `resample3d`. The script checks the PTX
+and cubin SHA-256 values. If using a relocated MacPorts installation, set its
+library search path inside a wrapper for `llc` so that the JIT helper loads its
+own libraries. [Pinned MacPorts recipe](https://github.com/macports/macports-ports/blob/23b6d120ee1cd8d3e4123e58310ee8e778602347/lang/llvm-22/Portfile)
+
 ## Hardware validation
 
 On Intel x86-64 macOS 26.7.4 with an RTX 3080 (`sm_86`), the recorded Driver API and Runtime vector-add checks passed at 1, 64, 65, and 4099 elements. The Driver API also passed those lengths with a memory-loaded ELF cubin, uncompressed cubin fatbin, and Clang-generated PTX. The imported GEMM matched its CPU reference exactly for all four transpose pairs. Runtime plus cuBLAS SGEMM passed nine N/T/C pairs and bounds/error checks; `cublasGemmEx` passed FP32, FP16, and BF16 input/output combinations with guarded outputs. cuDNN 9 forward passed three CPU-reference comparisons and its negative/error checks, and compiled against official cuDNN 9.28.1 headers. Backward-data and backward-filter `ALGO_1` each passed two shapes against a CPU reference with max absolute error 0, also with official headers. The cases include batch/grouping, filter flip, beta-zero with NaN initial output, stride, padding, and dilation. A 1x1 FP32 convolution learned y = 3x on four samples. Training loss reached exact zero after 25 GPU weight updates in each of three runs. The host calculated the loss and output gradients. The Clang-generated host launch stub passed at 65 elements.

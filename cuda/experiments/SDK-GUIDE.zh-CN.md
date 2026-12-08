@@ -278,6 +278,8 @@ NVK_CUDA_NVJITLINK=/path/to/libnvJitLink.so.12 make -C cuda test-ptx
 ```
 
 <a id="hardware-validation"></a>
+复现 `pooling_f32`、`resample_f32` 和 `resample3d_f32` 使用 Apple clang 21.0.0（clang-2100.1.1.101）、MacPorts `llvm-22` 22.1.8 revision 1 的 NVPTX 后端及 nvJitLink 12.9.86。为 `cuda/kernels/cudnn/rebuild-pooling-f32.sh` 设置 `CLANG`、`LLC`、`PTXJIT` 和 `NVJITLINK`，分别传入 `pooling`、`resample` 或 `resample3d`。脚本逐一核对 PTX 和 cubin 的 SHA-256。若 MacPorts 安装位置经过迁移，可在 `llc` 的包装脚本内设置它的动态库搜索路径，让 JIT 工具继续使用自身的依赖库。 [固定版本的 MacPorts 配方](https://github.com/macports/macports-ports/blob/23b6d120ee1cd8d3e4123e58310ee8e778602347/lang/llvm-22/Portfile)
+
 ## 硬件验证
 
 在Intel x86-64 macOS 26.7.4 和 RTX 3080 (`sm_86`) 中，记录到的Driver API 和 Runtime 向量加法检查通过于 1, 64, 65, 和 4099 元素。Driver API 也通过这些长度，内装了ELF cubin、未压缩的 cubin Fatbin 和 Clang 生成的 PTX。导入的 GEMM 与 CPU 参考值完全吻合，所有四个转接配对都吻合。Runtime加上cuBLAS SGEMM通过了9对N/T/C和bounds/error检查；`cublasGemmEx`通过了FP32、FP16和BF16 input/output结合了保护性产出。cuDNN 9转发了3个CPU参考比较及其negative/error检查，并与官方cuDNN 9.28.1头文件进行了汇编。向后数据和后过滤器`ALGO_1`分别通过了两个形状，而CPU参考值又与官方头文件发生了最大错误0,。这些案例包括batch/grouping、过滤器翻转、带有NAN初始输出的β-零、斜坡、铺垫和放大。1x1 FP32变迁在4个样本中学习 y = 3x。训练损失在25 GPU重更新后每3次都达到零。主机计算了损失和输出梯度。Clang产生的主机启动根通过65元素。
