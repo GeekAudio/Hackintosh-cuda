@@ -1,0 +1,13 @@
+diff --git a/nvk/dlss/patch_dlss_cache.py b/nvk/dlss/patch_dlss_cache.py
+index 25d57bfa..ffe883b3 100644
+--- a/nvk/dlss/patch_dlss_cache.py
++++ b/nvk/dlss/patch_dlss_cache.py
+@@ -468,5 +468,7 @@ nvk_cubin_module_link(struct nvk_device *dev, struct nvk_cubin_module *module,
+    memcpy(&shoff, b + 0x28, 8); memcpy(&shentsize, b + 0x3a, 2);
+    memcpy(&shnum, b + 0x3c, 2); memcpy(&shstrndx, b + 0x3e, 2);
+-   if (shentsize != 64 || shnum == 0 || shnum > 4096 || shstrndx >= shnum ||
++   /* e_shnum directly encodes counts below SHN_LORESERVE. The size check
++    * bounds all section reads and allocations to a complete on-disk table. */
++   if (shentsize != 64 || shnum == 0 || shnum >= 0xff00 || shstrndx >= shnum ||
+        shoff > n || (uint64_t)shnum * 64 > n - shoff)
+       return vk_errorf(dev, VK_ERROR_INITIALIZATION_FAILED, "cubin link: bad section table");
