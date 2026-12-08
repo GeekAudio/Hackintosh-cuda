@@ -84,8 +84,13 @@ check_caps(const cublasLtMatmulAlgo_t *algo, cudaDataType dtype, bool integer)
     BLAS(cublasLtMatmulAlgoCapGetAttribute(algo, CUBLASLT_ALGO_CAP_POINTER_MODE_MASK,
                                           values, sizeof(values[0]), NULL));
     const uint32_t extra = CUBLASLT_POINTER_MODE_MASK_DEVICE |
+                           CUBLASLT_POINTER_MODE_MASK_DEVICE_VECTOR |
+                           CUBLASLT_POINTER_MODE_MASK_ALPHA_DEVICE_VECTOR_BETA_ZERO |
                            CUBLASLT_POINTER_MODE_MASK_ALPHA_DEVICE_VECTOR_BETA_HOST;
     REQUIRE(values[0] == (CUBLASLT_POINTER_MODE_MASK_HOST | (integer ? extra : 0)));
+    BLAS(cublasLtMatmulAlgoCapGetAttribute(algo, CUBLASLT_ALGO_CAP_CUSTOM_MEMORY_ORDER,
+                                          values, sizeof(values[0]), NULL));
+    REQUIRE(values[0] == (uint32_t)integer);
     BLAS(cublasLtMatmulAlgoCapGetAttribute(algo, CUBLASLT_ALGO_CAP_SPLITK_SUPPORT,
                                           values, sizeof(values[0]), NULL));
     REQUIRE(values[0] == 0);

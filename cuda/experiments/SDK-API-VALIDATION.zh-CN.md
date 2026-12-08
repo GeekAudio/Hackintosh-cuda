@@ -119,6 +119,22 @@ RTX 3080 测试逐字节核对跨瓦片的打包结果及还原结果，并检�
 `make -C cuda test-cublaslt-transform`。
 [回归测试源码](../tests/cublaslt_transform_gpu.c)
 
+### cuBLASLt 分块 INT8 矩阵乘法
+
+`cublasLtMatmul` 可直接读取不转置的 `COL32` A 矩阵和转置的
+`COL4_4R2_8C` 或 `COL32_2R_4R4` B 矩阵，C、D 使用 `COL32`。
+GPU 使用有符号 DP4A 点积和 32 位整数累加。支持 INT32 缩放和输出，
+也支持 FP32 缩放后将结果舍入并饱和到 INT8。后一种路径也支持常规布局。
+分块路径支持主机标量、设备标量，以及逐行设备端 alpha 和 beta，或
+逐行设备端 alpha 配合隐式零 beta。
+
+RTX 3080 回归使用 `cublasLtMatrixTransform` 打包，执行核验过的算法，
+再还原结果。测试使用 CPU 参考比对逻辑结果和分块填充区域，覆盖两种 B
+布局、两种输出类型、步长分批、独立的 C 和 D，以及由跨流事件更新逐行
+标量后的 CUDA Graph 重放。在仓库根目录运行
+`make -C cuda test-cublaslt-gemm-packed-i8`。
+[回归测试源码](../tests/cublaslt_gemm_packed_i8_gpu.c)
+
 ### cuFFT Xt和调用员分配的工作区
 
 FP32 和 FP64 实数及复数计划在 GPU 上执行长尺寸 Bluestein 卷积。

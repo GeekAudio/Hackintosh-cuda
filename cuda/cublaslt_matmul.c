@@ -6,6 +6,7 @@
 #include "cublaslt_overlap.h"
 #include "kernels/cublaslt/gemm_abi.h"
 #include "kernels/cublas/gemm_i8_abi.h"
+#include "kernels/cublaslt/gemm_i8_layout_abi.h"
 
 #include <dlfcn.h>
 #include <limits.h>
@@ -19,6 +20,8 @@
 #define CUBLASLT_GEMM_CUBIN_ENV "NVK_CUBLASLT_GEMM_CUBIN"
 #define CUBLASLT_GEMM_I8_CUBIN_ENV "NVK_CUBLAS_GEMM_I8_CUBIN"
 #define CUBLASLT_GEMM_I8_KERNEL_NAME "nvk_cublaslt_gemm_i8"
+#define CUBLASLT_GEMM_I8_LAYOUT_CUBIN_ENV "NVK_CUBLASLT_GEMM_I8_LAYOUT_CUBIN"
+#define CUBLASLT_GEMM_I8_LAYOUT_KERNEL_NAME "nvk_cublaslt_gemm_i8_layout"
 #define CUBLASLT_GEMM_KERNEL_NAME "nvk_cublaslt_gemm"
 #define CUBLASLT_GEMM_BLOCK_SIZE 128u
 
@@ -64,6 +67,8 @@ struct LtGemmPlan {
   uint64_t output_elements;
   uint32_t grid_x;
   bool integer;
+  bool packed;
+  bool layout_kernel;
   bool read_inputs;
   bool read_c;
   bool read_bias;
@@ -188,6 +193,9 @@ output_batches_overlap(const struct LtGemmPlan *plan)
 
   if (!plan || plan->batch_count <= 1)
     return false;
+  if (plan->packed)
+    return plan->d_batch_stride < plan->d_matrix_span;
+
   const nvk_cublaslt_matrix_snapshot *d = &plan->snapshot.d;
   inner = d->order == CUBLASLT_ORDER_COL ? plan->m : plan->n;
   outer = d->order == CUBLASLT_ORDER_COL ? plan->n : plan->m;
@@ -216,6 +224,27 @@ layout_batch_stride(const nvk_cublaslt_matrix_snapshot *layout,
   return true;
 }
 
+static bool
+packed_integer_layouts(const nvk_cublaslt_matmul_snapshot *s)
+{
+  return s->a.order == CUBLASLT_ORDER_COL32 &&
+         (s->b.order == CUBLASLT_ORDER_COL4_4R2_8C ||
+          s->b.order == CUBLASLT_ORDER_COL32_2R_4R4) &&
+         s->c.order == CUBLASLT_ORDER_COL32 && s->d.order == CUBLASLT_ORDER_COL32 &&
+         s->transa == CUBLAS_OP_N && s->transb == CUBLAS_OP_T;
+}
+
+static bool
+integer_pointer_mode(bool packed, cublasLtPointerMode_t mode)
+{
+  if (mode == CUBLASLT_POINTER_MODE_HOST || mode == CUBLASLT_POINTER_MODE_DEVICE)
+    return true;
+  if (packed)
+    return mode == CUBLASLT_POINTER_MODE_DEVICE_VECTOR ||
+           mode == CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_ZERO;
+  return mode == CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST;
+}
+
 static cublasStatus_t
 configure_matrix_types(const nvk_cublaslt_matmul_snapshot *snapshot,
                        struct LtGemmPlan *plan)
@@ -225,15 +254,21 @@ configure_matrix_types(const nvk_cublaslt_matmul_snapshot *snapshot,
   if (id == NVK_CUBLASLT_ALGO_NONE)
     return CUBLAS_STATUS_NOT_SUPPORTED;
   plan->integer = id == NVK_CUBLASLT_ALGO_INT8;
+  plan->packed = snapshot->a.order > CUBLASLT_ORDER_ROW ||
+                 snapshot->b.order > CUBLASLT_ORDER_ROW ||
+                 snapshot->c.order > CUBLASLT_ORDER_ROW ||
+                 snapshot->d.order > CUBLASLT_ORDER_ROW;
+  if (plan->packed && (!plan->integer || !packed_integer_layouts(snapshot)))
+    return CUBLAS_STATUS_NOT_SUPPORTED;
 
   if (plan->integer) {
     if (snapshot->epilogue != CUBLASLT_EPILOGUE_DEFAULT ||
-        (snapshot->pointer_mode != CUBLASLT_POINTER_MODE_HOST &&
-         snapshot->pointer_mode != CUBLASLT_POINTER_MODE_DEVICE &&
-         snapshot->pointer_mode != CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST))
+        !integer_pointer_mode(plan->packed, snapshot->pointer_mode))
       return CUBLAS_STATUS_NOT_SUPPORTED;
+    plan->layout_kernel = plan->packed || snapshot->d.type == CUDA_R_8I;
     plan->a_element_size = plan->b_element_size = sizeof(int8_t);
-    plan->c_element_size = plan->d_element_size = sizeof(int32_t);
+    plan->c_element_size = plan->d_element_size =
+        snapshot->d.type == CUDA_R_8I ? sizeof(int8_t) : sizeof(int32_t);
     return CUBLAS_STATUS_SUCCESS;
   }
 
@@ -259,7 +294,6 @@ build_plan(const nvk_cublaslt_matmul_snapshot *snapshot,
   uint64_t output_elements;
   uint64_t output_blocks;
   uint64_t bias_elements = 0;
-  uint32_t grid_x;
   int grid_limit = 0;
   CUdevice device = 0;
   CUresult driver_result;
@@ -354,18 +388,15 @@ build_plan(const nvk_cublaslt_matmul_snapshot *snapshot,
     return CUBLAS_STATUS_INVALID_VALUE;
   plan->output_elements = output_elements;
 
-  if (snapshot->a.order > CUBLASLT_ORDER_ROW || snapshot->b.order > CUBLASLT_ORDER_ROW ||
-      snapshot->c.order > CUBLASLT_ORDER_ROW || snapshot->d.order > CUBLASLT_ORDER_ROW)
-    return CUBLAS_STATUS_NOT_SUPPORTED;
-
-  if (!logical_strides(&snapshot->a, transpose_a, false,
-                       &plan->a_row_stride, &plan->a_col_stride) ||
-      !logical_strides(&snapshot->b, transpose_b, false,
-                       &plan->b_row_stride, &plan->b_col_stride) ||
-      !logical_strides(&snapshot->c, false, true,
-                       &plan->c_row_stride, &plan->c_col_stride) ||
-      !logical_strides(&snapshot->d, false, false,
-                       &plan->d_row_stride, &plan->d_col_stride))
+  if (!plan->packed &&
+      (!logical_strides(&snapshot->a, transpose_a, false,
+                        &plan->a_row_stride, &plan->a_col_stride) ||
+       !logical_strides(&snapshot->b, transpose_b, false,
+                        &plan->b_row_stride, &plan->b_col_stride) ||
+       !logical_strides(&snapshot->c, false, true,
+                        &plan->c_row_stride, &plan->c_col_stride) ||
+       !logical_strides(&snapshot->d, false, false,
+                        &plan->d_row_stride, &plan->d_col_stride)))
     return CUBLAS_STATUS_INVALID_VALUE;
 
   if (!layout_batch_stride(&snapshot->a, plan->batch_count, true,
@@ -385,7 +416,7 @@ build_plan(const nvk_cublaslt_matmul_snapshot *snapshot,
   if (plan->integer && plan->batch_count > 1 &&
       ((plan->a_batch_stride | plan->b_batch_stride) & 3u) != 0)
     return CUBLAS_STATUS_INVALID_VALUE;
-  if (snapshot->pointer_mode == CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST &&
+  if (snapshot->pointer_mode >= CUBLASLT_POINTER_MODE_DEVICE_VECTOR &&
       !batched_span_bytes(plan->m, plan->batch_count,
                           (uint64_t)snapshot->alpha_batch_stride,
                           sizeof(int32_t), &plan->alpha_bytes))
@@ -394,15 +425,22 @@ build_plan(const nvk_cublaslt_matmul_snapshot *snapshot,
   if (plan->batch_count > 1 && plan->d_batch_stride == 0)
     return CUBLAS_STATUS_INVALID_VALUE;
 
-  if (!matrix_span_elements(plan->m, plan->k, plan->a_row_stride,
-                            plan->a_col_stride, &plan->a_matrix_span) ||
-      !matrix_span_elements(plan->k, plan->n, plan->b_row_stride,
-                            plan->b_col_stride, &plan->b_matrix_span) ||
-      !matrix_span_elements(plan->m, plan->n, plan->c_row_stride,
-                            plan->c_col_stride, &plan->c_matrix_span) ||
-      !matrix_span_elements(plan->m, plan->n, plan->d_row_stride,
-                            plan->d_col_stride, &plan->d_matrix_span))
+  if (plan->packed) {
+    if (!nvk_cublaslt_packed_span(&snapshot->a, &plan->a_matrix_span) ||
+        !nvk_cublaslt_packed_span(&snapshot->b, &plan->b_matrix_span) ||
+        !nvk_cublaslt_packed_span(&snapshot->c, &plan->c_matrix_span) ||
+        !nvk_cublaslt_packed_span(&snapshot->d, &plan->d_matrix_span))
+      return CUBLAS_STATUS_INVALID_VALUE;
+  } else if (!matrix_span_elements(plan->m, plan->k, plan->a_row_stride,
+                                    plan->a_col_stride, &plan->a_matrix_span) ||
+             !matrix_span_elements(plan->k, plan->n, plan->b_row_stride,
+                                    plan->b_col_stride, &plan->b_matrix_span) ||
+             !matrix_span_elements(plan->m, plan->n, plan->c_row_stride,
+                                    plan->c_col_stride, &plan->c_matrix_span) ||
+             !matrix_span_elements(plan->m, plan->n, plan->d_row_stride,
+                                    plan->d_col_stride, &plan->d_matrix_span)) {
     return CUBLAS_STATUS_INVALID_VALUE;
+  }
 
   if (!batched_span_bytes(plan->a_matrix_span, plan->batch_count,
                           plan->a_batch_stride, plan->a_element_size,
@@ -427,9 +465,6 @@ build_plan(const nvk_cublaslt_matmul_snapshot *snapshot,
     return CUBLAS_STATUS_NOT_SUPPORTED;
   output_blocks = plan->output_elements / CUBLASLT_GEMM_BLOCK_SIZE +
                   (plan->output_elements % CUBLASLT_GEMM_BLOCK_SIZE != 0);
-  if (output_blocks > UINT32_MAX)
-    return CUBLAS_STATUS_NOT_SUPPORTED;
-  grid_x = (uint32_t)output_blocks;
   driver_result = cuCtxGetDevice(&device);
   if (driver_result != CUDA_SUCCESS)
     return nvk_cublaslt_map_driver_error(driver_result);
@@ -438,9 +473,10 @@ build_plan(const nvk_cublaslt_matmul_snapshot *snapshot,
                                       device);
   if (driver_result != CUDA_SUCCESS)
     return nvk_cublaslt_map_driver_error(driver_result);
-  if (grid_limit <= 0 || grid_x > (uint32_t)grid_limit)
+  if (grid_limit <= 0 || (!plan->layout_kernel && output_blocks > (uint32_t)grid_limit))
     return CUBLAS_STATUS_NOT_SUPPORTED;
-  plan->grid_x = grid_x;
+  plan->grid_x = output_blocks > (uint32_t)grid_limit
+      ? (uint32_t)grid_limit : (uint32_t)output_blocks;
   return CUBLAS_STATUS_SUCCESS;
 }
 
@@ -472,7 +508,7 @@ validate_addresses(const struct LtGemmPlan *plan,
   CUdeviceptr d = (CUdeviceptr)(uintptr_t)d_pointer;
 
   if (!plan || !d_pointer ||
-      !aligned_pointer(d_pointer, plan->d_element_size) ||
+      !aligned_pointer(d_pointer, plan->integer ? 4u : plan->d_element_size) ||
       !device_range_contains(d, plan->d_bytes))
     return CUBLAS_STATUS_INVALID_VALUE;
 
@@ -492,7 +528,7 @@ validate_addresses(const struct LtGemmPlan *plan,
 
   if (plan->read_c) {
     if (!c_pointer ||
-        !aligned_pointer(c_pointer, plan->c_element_size) ||
+        !aligned_pointer(c_pointer, plan->integer ? 4u : plan->c_element_size) ||
         !device_range_contains(c, plan->c_bytes))
       return CUBLAS_STATUS_INVALID_VALUE;
     if (in_place) {
@@ -529,20 +565,23 @@ set_integer_scales(struct LtGemmPlan *plan, const void *alpha, const void *beta,
         ranges_overlap(params->device_alpha, alpha_bytes, params->d, plan->d_bytes))
       return CUBLAS_STATUS_INVALID_VALUE;
   }
-  if (mode == CUBLASLT_POINTER_MODE_DEVICE) {
+  if (mode == CUBLASLT_POINTER_MODE_DEVICE || mode == CUBLASLT_POINTER_MODE_DEVICE_VECTOR) {
     params->device_beta = (CUdeviceptr)(uintptr_t)beta;
+    const size_t beta_bytes = mode == CUBLASLT_POINTER_MODE_DEVICE_VECTOR
+        ? plan->alpha_bytes : sizeof(int32_t);
     if (!aligned_pointer(beta, sizeof(int32_t)) ||
-        !device_range_contains(params->device_beta, sizeof(int32_t)) ||
-        ranges_overlap(params->device_beta, sizeof(int32_t), params->d, plan->d_bytes))
+        !device_range_contains(params->device_beta, beta_bytes) ||
+        ranges_overlap(params->device_beta, beta_bytes, params->d, plan->d_bytes))
       return CUBLAS_STATUS_INVALID_VALUE;
-  } else {
+  } else if (mode != CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_ZERO) {
     memcpy(&params->beta, beta, sizeof(params->beta));
   }
-  params->alpha_vector = mode == CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST;
+  params->alpha_vector = mode >= CUBLASLT_POINTER_MODE_DEVICE_VECTOR;
   params->alpha_batch_stride = (uint64_t)plan->snapshot.alpha_batch_stride;
+  const uint32_t mask = plan->snapshot.scale_type == CUDA_R_32F ? UINT32_MAX >> 1 : UINT32_MAX;
   plan->read_inputs = plan->k != 0 &&
-                      (params->device_alpha || params->alpha != 0);
-  plan->read_c = params->device_beta || params->beta != 0;
+                      (params->device_alpha || (params->alpha & mask) != 0);
+  plan->read_c = params->device_beta || (params->beta & mask) != 0;
   return CUBLAS_STATUS_SUCCESS;
 }
 
@@ -651,8 +690,8 @@ validate_alignment_preference(const nvk_cublaslt_matmul_snapshot *snapshot,
 {
   if (snapshot->min_alignment_a_bytes < (plan->integer ? 4u : plan->a_element_size) ||
       snapshot->min_alignment_b_bytes < (plan->integer ? 4u : plan->b_element_size) ||
-      snapshot->min_alignment_c_bytes < plan->c_element_size ||
-      snapshot->min_alignment_d_bytes < plan->d_element_size)
+      snapshot->min_alignment_c_bytes < (plan->integer ? 4u : plan->c_element_size) ||
+      snapshot->min_alignment_d_bytes < (plan->integer ? 4u : plan->d_element_size))
     return CUBLAS_STATUS_NOT_SUPPORTED;
   return CUBLAS_STATUS_SUCCESS;
 }
@@ -811,6 +850,45 @@ nvk_cublaslt_validate_stream(cudaStream_t stream, CUcontext context)
   return stream_context == context ? CUBLAS_STATUS_SUCCESS : CUBLAS_STATUS_INVALID_VALUE;
 }
 
+static nvk_cublaslt_matrix_layout
+integer_layout(CUdeviceptr base, const nvk_cublaslt_matrix_snapshot *snapshot,
+               uint64_t batch_stride, cublasOperation_t op, uint32_t type)
+{
+  return (nvk_cublaslt_matrix_layout){
+      .base = base, .ld = (uint64_t)snapshot->ld, .batch_stride = batch_stride,
+      .type = type, .order = (uint32_t)snapshot->order, .transpose = op != CUBLAS_OP_N,
+  };
+}
+
+static cublasStatus_t
+launch_integer_layout(struct cublasLtContext *handle, const struct LtGemmPlan *plan,
+                      const nvk_cublaslt_gemm_i8_params *scales, cudaStream_t stream)
+{
+  const nvk_cublaslt_matmul_snapshot *s = &plan->snapshot;
+  const uint32_t output_type = s->d.type == CUDA_R_8I ? NVK_LT_TYPE_I8 : NVK_LT_TYPE_I32;
+  nvk_cublaslt_gemm_i8_layout_params params = {
+      .a = integer_layout(scales->a, &s->a, plan->a_batch_stride, s->transa, NVK_LT_TYPE_I8),
+      .b = integer_layout(scales->b, &s->b, plan->b_batch_stride, s->transb, NVK_LT_TYPE_I8),
+      .c = integer_layout(scales->c, &s->c, plan->c_batch_stride, CUBLAS_OP_N, output_type),
+      .d = integer_layout(scales->d, &s->d, plan->d_batch_stride, CUBLAS_OP_N, output_type),
+      .device_alpha = scales->device_alpha, .device_beta = scales->device_beta,
+      .alpha_batch_stride = scales->alpha_batch_stride,
+      .m = plan->m, .n = plan->n, .k = plan->k, .batch_count = plan->batch_count,
+      .alpha = scales->alpha, .beta = scales->beta, .alpha_vector = scales->alpha_vector,
+      .beta_vector = s->pointer_mode == CUBLASLT_POINTER_MODE_DEVICE_VECTOR,
+  };
+  CUfunction function = NULL;
+  cublasStatus_t status = nvk_cublaslt_ensure_kernel(
+      handle, &handle->gemm_i8_layout, "cublaslt/gemm_i8_layout",
+      CUBLASLT_GEMM_I8_LAYOUT_CUBIN_ENV, CUBLASLT_GEMM_I8_LAYOUT_KERNEL_NAME, &function);
+  if (status != CUBLAS_STATUS_SUCCESS)
+    return status;
+  void *arguments[] = {&params};
+  return nvk_cublaslt_map_driver_error(cuLaunchKernel(
+      function, plan->grid_x, 1, 1, CUBLASLT_GEMM_BLOCK_SIZE, 1, 1, 0,
+      (CUstream)stream, arguments, NULL));
+}
+
 cublasStatus_t CUBLASWINAPI
 cublasLtMatmul(cublasLtHandle_t lightHandle,
                cublasLtMatmulDesc_t computeDesc,
@@ -847,13 +925,16 @@ cublasLtMatmul(cublasLtHandle_t lightHandle,
   float alpha_value = 0.0f;
   float beta_value = 0.0f;
 
-  if (!alpha || !beta)
+  if (!alpha)
     return CUBLAS_STATUS_INVALID_VALUE;
 
   status = prepare_snapshot(lightHandle, computeDesc, Adesc, Bdesc, Cdesc,
                             Ddesc, NULL, &snapshot, &plan, &state_lease);
   if (status != CUBLAS_STATUS_SUCCESS)
     return status;
+
+  if (!beta && snapshot.pointer_mode != CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_ZERO)
+    return CUBLAS_STATUS_INVALID_VALUE;
 
   if (algo) {
     status = nvk_cublaslt_check_algorithm(algo, nvk_cublaslt_snapshot_types(&snapshot));
@@ -898,6 +979,9 @@ cublasLtMatmul(cublasLtHandle_t lightHandle,
   status = validate_workspace(workspace, workspaceSizeInBytes);
   if (status != CUBLAS_STATUS_SUCCESS)
     return status;
+
+  if (plan.layout_kernel)
+    return launch_integer_layout(state_lease, &plan, &integer_parameters, stream);
 
   status = nvk_cublaslt_ensure_kernel(
       state_lease, plan.integer ? &state_lease->gemm_i8 : &state_lease->gemm,

@@ -26,27 +26,10 @@ transform_type(cudaDataType dtype, uint32_t *type)
   }
 }
 
-static bool
-packed_span(const nvk_cublaslt_matrix_snapshot *layout, uint64_t *span)
-{
-  uint64_t tile_rows = 1;
-  if (layout->order == CUBLASLT_ORDER_COL4_4R2_8C)
-    tile_rows = 8;
-  else if (layout->order == CUBLASLT_ORDER_COL32_2R_4R4)
-    tile_rows = 32;
-  uint64_t rows = (layout->rows - 1) / tile_rows + 1;
-  uint64_t last_tile_end;
-  uint64_t tile_offset;
-  return checked_mul_u64(rows, tile_rows * 32, &last_tile_end) &&
-         last_tile_end <= (uint64_t)layout->ld &&
-         checked_mul_u64((layout->cols - 1) / 32, (uint64_t)layout->ld, &tile_offset) &&
-         checked_add_u64(tile_offset, last_tile_end, span);
-}
-
 static cublasStatus_t
 bind_matrix(const nvk_cublaslt_matrix_snapshot *layout, const void *pointer,
             cublasOperation_t trans, uint32_t m, uint32_t n, uint32_t batches,
-            bool output, nvk_cublaslt_transform_matrix *matrix, size_t *bytes_out)
+            bool output, nvk_cublaslt_matrix_layout *matrix, size_t *bytes_out)
 {
   uint64_t span = 0;
   const bool transpose = trans != CUBLAS_OP_N;
@@ -71,7 +54,7 @@ bind_matrix(const nvk_cublaslt_matrix_snapshot *layout, const void *pointer,
         !matrix_span_elements(layout->rows, layout->cols, row_order ? ld : 1,
                               row_order ? 1 : ld, &span))
       return CUBLAS_STATUS_INVALID_VALUE;
-  } else if (!packed_span(layout, &span)) {
+  } else if (!nvk_cublaslt_packed_span(layout, &span)) {
     return CUBLAS_STATUS_INVALID_VALUE;
   }
 
@@ -99,7 +82,7 @@ static cublasStatus_t
 bind_operand(const nvk_cublaslt_matrix_snapshot *layout, const void *pointer,
              const void *scale, uint32_t scale_type, size_t scale_size, bool device,
              cublasOperation_t trans, const nvk_cublaslt_transform_params *params,
-             size_t output_bytes, nvk_cublaslt_transform_matrix *matrix,
+             size_t output_bytes, nvk_cublaslt_matrix_layout *matrix,
              uint64_t *device_scale, uint64_t *host_bits)
 {
   if ((pointer && !layout->rows) || (!scale && pointer))

@@ -497,14 +497,16 @@ prepare_handle_destroy(cublasLtHandle_t candidate, CUcontext current,
   nvk_cublaslt_registry_scope_.locked = false;
 
   CUresult result = CUDA_SUCCESS;
-  if (classic_owner || handle->gemm.module || handle->gemm_i8.module || handle->transform.module) {
+  if (classic_owner || handle->gemm.module || handle->gemm_i8.module ||
+      handle->gemm_i8_layout.module || handle->transform.module) {
     result = cuCtxSynchronize();
     if (result != CUDA_SUCCESS) {
       status = classic_owner ? CUBLAS_STATUS_EXECUTION_FAILED : map_driver_error(result);
       goto restore_handle;
     }
   }
-  struct nvk_cublaslt_kernel *kernels[] = {&handle->gemm, &handle->gemm_i8, &handle->transform};
+  struct nvk_cublaslt_kernel *kernels[] = {
+      &handle->gemm, &handle->gemm_i8, &handle->gemm_i8_layout, &handle->transform};
   for (size_t i = 0; i < sizeof(kernels) / sizeof(kernels[0]); ++i) {
     if (!kernels[i]->module)
       continue;
@@ -880,8 +882,8 @@ cublasLtMatmulDescSetAttribute(cublasLtMatmulDesc_t candidate,
     const bool integer = desc->compute_type == CUBLAS_COMPUTE_32I ||
                          desc->compute_type == CUBLAS_COMPUTE_32I_PEDANTIC;
     if (raw == CUBLASLT_POINTER_MODE_HOST ||
-        (integer && (raw == CUBLASLT_POINTER_MODE_DEVICE ||
-                     raw == CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST))) {
+        (integer && raw >= CUBLASLT_POINTER_MODE_DEVICE &&
+         raw <= CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST)) {
       desc->pointer_mode = (cublasLtPointerMode_t)raw;
       return CUBLAS_STATUS_SUCCESS;
     }

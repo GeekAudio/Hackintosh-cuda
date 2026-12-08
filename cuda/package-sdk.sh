@@ -411,6 +411,7 @@ required_build_files=(
     cublaslt_gemm_i8_gpu
     cublaslt_algo_gpu
     cublaslt_transform_gpu
+    cublaslt_gemm_packed_i8_gpu
     blas_handle
     default_stream_handles
     pitched_copy
@@ -714,6 +715,7 @@ copy_source cuda/tests/cublaslt_matmul.c tests/cublaslt_matmul.c
 copy_source cuda/tests/cublaslt_gemm_i8_gpu.c tests/cublaslt_gemm_i8_gpu.c
 copy_source cuda/tests/cublaslt_algo_gpu.c tests/cublaslt_algo_gpu.c
 copy_source cuda/tests/cublaslt_transform_gpu.c tests/cublaslt_transform_gpu.c
+copy_source cuda/tests/cublaslt_gemm_packed_i8_gpu.c tests/cublaslt_gemm_packed_i8_gpu.c
 for component in blas_handle default_stream_handles pitched_copy pitched_copy3d pitched_memset pitched_alloc device_attributes device_pci device_flags; do
     copy_source "cuda/tests/$component.c" "tests/$component.c"
 done
@@ -1234,11 +1236,13 @@ copy_source cuda/tests/driver_link_max_registers_gpu.c tests/driver_link_max_reg
 for component in README.md gemm.cu gemm_abi.h gemm.ptx gemm.sm_86.cubin \
     gemm_device_helpers.h gemm_type_codes.h gemm_batched_ptrarray.cu \
     gemm_batched_ptrarray_abi.h gemm_batched_ptrarray.ptx \
-    gemm_batched_ptrarray.sm_86.cubin transform.cu transform_abi.h transform.ptx transform.sm_86.cubin; do
+    gemm_batched_ptrarray.sm_86.cubin transform.cu transform_abi.h transform.ptx transform.sm_86.cubin \
+    matrix_layout_abi.h matrix_layout_device.h gemm_i8_layout.cu gemm_i8_layout_abi.h \
+    gemm_i8_layout.ptx gemm_i8_layout.sm_86.cubin; do
     copy_source "cuda/kernels/cublaslt/$component" "cuda/kernels/cublaslt/$component"
 done
 for component in build_ptx.sh build_cubin.sh rebuild.sh build_ptrarray_ptx.sh \
-    build_ptrarray_cubin.sh rebuild_ptrarray.sh build_transform.sh verify_cubin.py; do
+    build_ptrarray_cubin.sh rebuild_ptrarray.sh build_transform.sh build_gemm_i8_layout.sh verify_cubin.py; do
     copy_source "cuda/kernels/cublaslt/$component" "cuda/kernels/cublaslt/$component" 755
 done
 
@@ -1262,7 +1266,7 @@ done
 for component in build_strsm_ptx.sh build_strsm_cubin.sh rebuild_strsm.sh build_vectors.sh build_vectors_double.sh build_reductions.sh build_gemm_double.sh build_gemm_complex.sh; do
     copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component" 755
 done
-for component in gemm_i8.cu gemm_i8_abi.h gemm_i8.ptx gemm_i8.sm_86.cubin; do
+for component in gemm_i8.cu gemm_i8_abi.h gemm_i8_device.h gemm_i8.ptx gemm_i8.sm_86.cubin; do
     copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component"
 done
 copy_source cuda/kernels/cublas/build_gemm_i8.sh cuda/kernels/cublas/build_gemm_i8.sh 755
@@ -2116,6 +2120,16 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublaslt_transform --parameter-size 168 \
     --ptx "$lt_transform_fixture.ptx" --cubin "$lt_transform_fixture.sm_86.cubin" ||
     fail 'cuBLASLt matrix transform PTX/cubin ABI verification failed'
+lt_packed_i8_fixture="$REPO_ROOT/cuda/kernels/cublaslt/gemm_i8_layout"
+verify_nvptx_fixture "$lt_packed_i8_fixture.ptx" nvk_cublaslt_gemm_i8_layout
+verify_sha256 "$lt_packed_i8_fixture.ptx" \
+    f5077c76d7de5c1e2d17a6630c45b613b4fb39698f0a6ba6a40e1c0b4aa51ebb
+verify_sha256 "$lt_packed_i8_fixture.sm_86.cubin" \
+    da56ff24ba76c8a21b133932ddfc7afbf2410744e629cc405afba7628d4837f2
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cublaslt_gemm_i8_layout --parameter-size 216 \
+    --ptx "$lt_packed_i8_fixture.ptx" --cubin "$lt_packed_i8_fixture.sm_86.cubin" ||
+    fail 'cuBLASLt INT8 layout GEMM PTX/cubin ABI verification failed'
 verify_nvptx_fixture "$REPO_ROOT/cuda/kernels/cublaslt/gemm.ptx" nvk_cublaslt_gemm 8
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm.ptx" \
     d952865e1cc42adac72829600a765f046cbc4b0ac86c481780496eeae69f686c
@@ -3477,6 +3491,7 @@ for relative_file in \
     bin/cublaslt_gemm_i8_gpu \
     bin/cublaslt_algo_gpu \
     bin/cublaslt_transform_gpu \
+    bin/cublaslt_gemm_packed_i8_gpu \
     bin/cublas_gemm_batched_ex \
     bin/cublas_gemm_i8_gpu \
     bin/cublas_strsm_batched \
@@ -3491,6 +3506,7 @@ for relative_file in \
     tests/cublaslt_gemm_i8_gpu.c \
     tests/cublaslt_algo_gpu.c \
     tests/cublaslt_transform_gpu.c \
+    tests/cublaslt_gemm_packed_i8_gpu.c \
     tests/cublas_gemm_batched_ex.c \
     tests/cublas_gemm_i8_gpu.c \
     tests/cublas_strsm_batched.c \

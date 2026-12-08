@@ -123,6 +123,25 @@ grid-stride launch beyond 65,535 blocks. Run
 `make -C cuda test-cublaslt-transform`.
 [Regression source](../tests/cublaslt_transform_gpu.c)
 
+### cuBLASLt packed INT8 matrix multiplication
+
+`cublasLtMatmul` reads `COL32` A with no transpose and a transposed
+`COL4_4R2_8C` or `COL32_2R_4R4` B, and writes `COL32` C/D layouts.
+The GPU kernel uses signed DP4A dot products and 32-bit integer
+accumulation. It supports INT32 scaling and output, or FP32 scaling
+with rounding and saturation to INT8. The FP32 scale path also accepts
+regular layouts. Packed execution supports host scalars, device
+scalars, and device row vectors with a device beta vector or implicit
+zero beta.
+
+On RTX 3080, the regression packs with `cublasLtMatrixTransform`,
+executes a checked algorithm, and transforms the result back. It
+compares logical results and packed output padding with an independent
+CPU reference, covering both packed B layouts, both output types,
+strided batches, independent C and D, and event-ordered vector updates
+through CUDA Graph replay. Run `make -C cuda test-cublaslt-gemm-packed-i8`.
+[Regression source](../tests/cublaslt_gemm_packed_i8_gpu.c)
+
 ### cuFFT long non-power-of-two axes
 
 FP32 and FP64 complex and real plans use GPU Bluestein convolution for

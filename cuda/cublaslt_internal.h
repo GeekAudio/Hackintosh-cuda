@@ -24,6 +24,7 @@ struct cublasLtContext {
   CUcontext context;
   struct nvk_cublaslt_kernel gemm;
   struct nvk_cublaslt_kernel gemm_i8;
+  struct nvk_cublaslt_kernel gemm_i8_layout;
   struct nvk_cublaslt_kernel transform;
   pthread_mutex_t kernel_mutex;
   size_t active_calls;

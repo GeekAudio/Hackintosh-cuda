@@ -1,0 +1,53 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+REPO_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/../../.." && pwd -P)
+TOOLCHAIN_BIN=${CUDA_LLVM_TOOLCHAIN_BIN:-"${HOME}/Library/Application Support/GeekAudio/CUDA-LLVM-Toolchain/prefix/bin"}
+CLANG=${CLANG:-"$TOOLCHAIN_BIN/clang"}
+LLC=${LLC:-"$TOOLCHAIN_BIN/llc"}
+PTXJIT=${PTXJIT:-"$REPO_ROOT/cuda/build/ptxjit"}
+NVJITLINK=${NVJITLINK:-"$REPO_ROOT/cuda/build/nvvm-probe/libnvJitLink.so.12"}
+PYTHON=${PYTHON:-python3}
+OUTPUT_DIR=${1:-"$SCRIPT_DIR"}
+TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/nvk-cublaslt-gemm_i8_layout.XXXXXX")
+trap 'rm -rf "$TEMP_DIR"' EXIT HUP INT TERM
+
+for executable in "$CLANG" "$LLC" "$PTXJIT"; do
+    if [ ! -x "$executable" ]; then
+        echo "missing executable: $executable" >&2
+        exit 1
+    fi
+done
+if [ ! -f "$NVJITLINK" ]; then
+    echo "missing NVJITLINK library: $NVJITLINK" >&2
+    exit 1
+fi
+
+"$CLANG" --cuda-device-only --cuda-gpu-arch=sm_86 -nocudainc -nocudalib \
+    '-D__global__=__attribute__((global))' \
+    '-D__device__=__attribute__((device))' \
+    -include __clang_cuda_builtin_vars.h -I "$SCRIPT_DIR" \
+    -O2 -ffp-contract=off -S -emit-llvm "$SCRIPT_DIR/gemm_i8_layout.cu" \
+    -o "$TEMP_DIR/device.ll"
+"$LLC" -march=nvptx64 -mcpu=sm_86 -mattr=+ptx71 -O=2 \
+    "$TEMP_DIR/device.ll" -o "$TEMP_DIR/gemm_i8_layout.ptx"
+grep -Fqx '.version 7.1' "$TEMP_DIR/gemm_i8_layout.ptx"
+grep -Fqx '.target sm_86' "$TEMP_DIR/gemm_i8_layout.ptx"
+if grep -Eq '^[[:space:]]*\.local|%SP' "$TEMP_DIR/gemm_i8_layout.ptx"; then
+    echo "cuBLASLt INT8 layout GEMM PTX unexpectedly uses thread-local storage" >&2
+    exit 1
+fi
+if grep -Eq '^[[:space:]]*call([[:space:].]|$)|^[[:space:]]*\.extern|^[[:space:]]*\.callprototype' \
+    "$TEMP_DIR/gemm_i8_layout.ptx"; then
+    echo "cuBLASLt INT8 layout GEMM PTX contains calls or unresolved external symbols" >&2
+    exit 1
+fi
+"$PTXJIT" "$NVJITLINK" "$TEMP_DIR/gemm_i8_layout.ptx" \
+    "$TEMP_DIR/gemm_i8_layout.sm_86.cubin"
+"$PYTHON" "$SCRIPT_DIR/verify_cubin.py" \
+    --entry nvk_cublaslt_gemm_i8_layout --parameter-size 216 \
+    --ptx "$TEMP_DIR/gemm_i8_layout.ptx" --cubin "$TEMP_DIR/gemm_i8_layout.sm_86.cubin"
+mkdir -p "$OUTPUT_DIR"
+cp "$TEMP_DIR/gemm_i8_layout.ptx" "$TEMP_DIR/gemm_i8_layout.sm_86.cubin" "$OUTPUT_DIR/"
+shasum -a 256 "$OUTPUT_DIR/gemm_i8_layout.ptx" "$OUTPUT_DIR/gemm_i8_layout.sm_86.cubin"

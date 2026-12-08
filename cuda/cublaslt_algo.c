@@ -36,8 +36,11 @@ nvk_cublaslt_select_algorithm(struct nvk_cublaslt_gemm_types types) {
 
   if (types.compute == CUBLAS_COMPUTE_32I ||
       types.compute == CUBLAS_COMPUTE_32I_PEDANTIC) {
-    return types.scale == CUDA_R_32I && types.a == CUDA_R_8I &&
-           types.d == CUDA_R_32I ? NVK_CUBLASLT_ALGO_INT8 : NVK_CUBLASLT_ALGO_NONE;
+    if (types.a == CUDA_R_8I &&
+        ((types.scale == CUDA_R_32I && types.d == CUDA_R_32I) ||
+         (types.scale == CUDA_R_32F && types.d == CUDA_R_8I)))
+      return NVK_CUBLASLT_ALGO_INT8;
+    return NVK_CUBLASLT_ALGO_NONE;
   }
 
   if (types.compute == CUBLAS_COMPUTE_32F && types.scale == CUDA_R_32F &&
@@ -249,7 +252,12 @@ cublasLtMatmulAlgoCapGetAttribute(const cublasLtMatmulAlgo_t *algo,
     value = CUBLASLT_POINTER_MODE_MASK_HOST;
     if (integer)
       value |= CUBLASLT_POINTER_MODE_MASK_DEVICE |
+               CUBLASLT_POINTER_MODE_MASK_DEVICE_VECTOR |
+               CUBLASLT_POINTER_MODE_MASK_ALPHA_DEVICE_VECTOR_BETA_ZERO |
                CUBLASLT_POINTER_MODE_MASK_ALPHA_DEVICE_VECTOR_BETA_HOST;
+    break;
+  case CUBLASLT_ALGO_CAP_CUSTOM_MEMORY_ORDER:
+    value = integer ? 1 : 0;
     break;
   case CUBLASLT_ALGO_CAP_EPILOGUE_MASK:
     value = CUBLASLT_EPILOGUE_DEFAULT;
@@ -290,7 +298,6 @@ cublasLtMatmulAlgoCapGetAttribute(const cublasLtMatmulAlgo_t *algo,
   case CUBLASLT_ALGO_CAP_CTA_SWIZZLING_SUPPORT:
   case CUBLASLT_ALGO_CAP_UPLO_SUPPORT:
   case CUBLASLT_ALGO_CAP_CUSTOM_OPTION_MAX:
-  case CUBLASLT_ALGO_CAP_CUSTOM_MEMORY_ORDER:
   case CUBLASLT_ALGO_CAP_LD_NEGATIVE:
   case CUBLASLT_ALGO_CAP_ATOMIC_SYNC:
   case CUBLASLT_ALGO_CAP_POINTER_ARRAY_BATCH_SUPPORT:

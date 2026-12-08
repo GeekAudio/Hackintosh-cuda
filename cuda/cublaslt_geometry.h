@@ -1,7 +1,7 @@
 #ifndef NVK_CUBLASLT_GEOMETRY_H
 #define NVK_CUBLASLT_GEOMETRY_H
 
-#include "cuda_subset.h"
+#include "cublaslt_internal.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -116,6 +116,25 @@ ranges_overlap(CUdeviceptr a, size_t a_bytes, CUdeviceptr b, size_t b_bytes)
       !checked_add_u64(b, (uint64_t)b_bytes, &b_end))
     return true;
   return a < b_end && b < a_end;
+}
+
+static inline bool
+nvk_cublaslt_packed_span(const nvk_cublaslt_matrix_snapshot *layout, uint64_t *span)
+{
+  if (!layout->rows || !layout->cols || layout->ld <= 0)
+    return false;
+  uint64_t tile_rows = 1;
+  if (layout->order == CUBLASLT_ORDER_COL4_4R2_8C)
+    tile_rows = 8;
+  else if (layout->order == CUBLASLT_ORDER_COL32_2R_4R4)
+    tile_rows = 32;
+  uint64_t rows = (layout->rows - 1) / tile_rows + 1;
+  uint64_t last_tile_end;
+  uint64_t tile_offset;
+  return checked_mul_u64(rows, tile_rows * 32, &last_tile_end) &&
+         last_tile_end <= (uint64_t)layout->ld &&
+         checked_mul_u64((layout->cols - 1) / 32, (uint64_t)layout->ld, &tile_offset) &&
+         checked_add_u64(tile_offset, last_tile_end, span);
 }
 
 #endif
