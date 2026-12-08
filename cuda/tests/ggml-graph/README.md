@@ -141,6 +141,39 @@ and the output layer to CUDA0. The input embedding remains CPU-mapped.
 The tested renderer's 2 GiB limit allows ggml to distribute the 4455.34 MiB
 of GPU weights across multiple allocations. See the [model-level comparisons](../../COMPATIBILITY.md#evidence-and-how-to-verify).
 
+### Qwen3-8B with an E4M3 KV cache
+
+With the b12921 GGML CUDA plugin that lists `f8_e4m3-f8_e4m3` under
+`FA_QUANTS`, Flash Attention can read E4M3 keys and values. Set `LLAMA_BIN`
+to the staged tools directory, `QWEN_GGUF` to the Qwen3-8B Q4_K_M file,
+`NVK_CUDA_SDK_BIN` to the extracted SDK's `bin` directory and
+`NVK_CUDA_RENDERER` to the renderer library.
+
+```sh
+for kv in f16 f8_e4m3
+do
+  for ub in 2 8
+  do
+    CUDA_VK_ICD_LIBRARY="$NVK_CUDA_RENDERER" GGML_CUDA_PDL=0 \
+      NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
+      GGML_BACKEND_PATH="$LLAMA_BIN/libggml-cuda.dylib" \
+      DYLD_LIBRARY_PATH="$NVK_CUDA_SDK_BIN:$LLAMA_BIN" \
+      "$LLAMA_BIN/llama-completion" --verbose --offline --fit off -m "$QWEN_GGUF" \
+      --device CUDA0 -ngl 37 -c 1024 -b 8 -ub "$ub" -fa on -ctk "$kv" -ctv "$kv" \
+      -t 4 -n 4 --temp 0 --seed 42 --no-conversation --no-warmup \
+      --no-display-prompt -p "The capital of France is" || exit 1
+  done
+done
+```
+
+On RTX 3080 with 1,024 KV slots and 37/37 layers offloaded, the log reported
+144.00 MiB for the CUDA0 FP16 KV buffer and 72.00 MiB for E4M3 (36.00 MiB
+each for K and V). Both microbatch settings produced the same four greedy
+tokens, ` Paris. The capital`, for this prompt. These sizes measure the KV
+buffer. Model weights retain their Q4_K_M quantization. This comparison
+runs the GGML CUDA attention backend. The cuDNN API has a separate
+[FP8 graph regression](../cudnn_fp8_frontend.cpp).
+
 ## Verifying CUDA Graph replay
 
 The staged framework's VERSION file records whether its backend was built

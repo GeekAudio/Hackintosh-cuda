@@ -150,6 +150,29 @@ NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 GGML_CUDA_PDL=0 \
 输入嵌入仍由 CPU 映射。已测渲染器的 2 GiB 上限允许 ggml 将 4455.34 MiB GPU 权重
 分散到多次分配。详见[整模型对照](../../COMPATIBILITY.zh-CN.md#验收证据与复测方法)。
 
+### 用 E4M3 缓存运行 Qwen3-8B
+
+b12921 的 GGML CUDA 插件在 `FA_QUANTS` 列出 `f8_e4m3-f8_e4m3` 时，可用 Flash Attention 读取 E4M3 格式的 K 和 V。将 `LLAMA_BIN` 设为已准备好的工具目录，`QWEN_GGUF` 设为 Qwen3-8B Q4_K_M 模型文件，`NVK_CUDA_SDK_BIN` 设为 SDK 解包后的 `bin` 目录，`NVK_CUDA_RENDERER` 设为渲染库文件。
+
+```sh
+for kv in f16 f8_e4m3
+do
+  for ub in 2 8
+  do
+    CUDA_VK_ICD_LIBRARY="$NVK_CUDA_RENDERER" GGML_CUDA_PDL=0 \
+      NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
+      GGML_BACKEND_PATH="$LLAMA_BIN/libggml-cuda.dylib" \
+      DYLD_LIBRARY_PATH="$NVK_CUDA_SDK_BIN:$LLAMA_BIN" \
+      "$LLAMA_BIN/llama-completion" --verbose --offline --fit off -m "$QWEN_GGUF" \
+      --device CUDA0 -ngl 37 -c 1024 -b 8 -ub "$ub" -fa on -ctk "$kv" -ctv "$kv" \
+      -t 4 -n 4 --temp 0 --seed 42 --no-conversation --no-warmup \
+      --no-display-prompt -p "The capital of France is" || exit 1
+  done
+done
+```
+
+RTX 3080 在 1,024 个 KV 缓存槽位、37/37 层卸载到 GPU 的配置下，日志显示 CUDA0 上的 FP16 KV 缓冲区为 144.00 MiB，E4M3 为 72.00 MiB，K 和 V 各占 36.00 MiB。两种微批量设置对该提示都生成了相同的四个贪心 token，即 ` Paris. The capital`。这里的数字仅计 KV 缓冲区，模型权重仍为 Q4_K_M。这组对照使用 GGML CUDA 注意力后端。cuDNN 接口另有独立的 [FP8 图回归测试](../cudnn_fp8_frontend.cpp)。
+
 <a id="verifying-cuda-graph-replay"></a>
 
 ## 验证 CUDA Graph 回放
