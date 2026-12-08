@@ -71,7 +71,9 @@ The FFT build selects PTX 7.1 for sm_86. Cubin generation does not use the GPU.
 
 SHA-256:
 
-- CUDA source: `4cc26a8c1461509835a59fda85cdf9a9b61d16589cac45fa7e7252e8e2054182`
+- CUDA source: `873ea174beaa8cc1d24522b3ddcf48b4e610f334b541dfefe305e2d80e7814c6`
 - double-complex ABI header: `4d5951092977a02dd3e81c82be8eb5217492f21ce083cb8e6415a6fe8594c1a2`
-- PTX: `11fc76ea3df7d7d644cced41dc4a4a5f7eefc38ec1eb1367ea2cf0fe00323357`
-- sm_86 cubin: `9e1420288b5593e664fd04d1962d5d1ada0f238dc636eafe4ab362ad57e0888a`
+- PTX: `3137fbc1923ab9078917e06f5821afc9cd85e33cf269fb3f18697599306b0669`
+- sm_86 cubin: `a510bb0655568048877976585bfe25dc69747e3f79826e8527a3548cb93937cd`
+
+- Embedded layout ABI header `3859b103d13b14191286a2387840bf637614fbcc7d49d1367dfa1710bf14b78d`
