@@ -5,6 +5,7 @@
 #include "cublaslt_geometry.h"
 #include "cublaslt_overlap.h"
 #include "kernels/cublaslt/gemm_abi.h"
+#include "kernels/cublaslt/gemm_fp8_abi.h"
 #include "kernels/cublas/gemm_i8_abi.h"
 #include "kernels/cublaslt/gemm_i8_layout_abi.h"
 
@@ -23,6 +24,8 @@
 #define CUBLASLT_GEMM_I8_LAYOUT_CUBIN_ENV "NVK_CUBLASLT_GEMM_I8_LAYOUT_CUBIN"
 #define CUBLASLT_GEMM_I8_LAYOUT_KERNEL_NAME "nvk_cublaslt_gemm_i8_layout"
 #define CUBLASLT_GEMM_KERNEL_NAME "nvk_cublaslt_gemm"
+#define CUBLASLT_GEMM_FP8_CUBIN_ENV "NVK_CUBLASLT_GEMM_FP8_CUBIN"
+#define CUBLASLT_GEMM_FP8_KERNEL_NAME "nvk_cublaslt_gemm_fp8"
 #define CUBLASLT_GEMM_BLOCK_SIZE 128u
 
 struct LtGemmPlan {
@@ -67,6 +70,7 @@ struct LtGemmPlan {
   uint64_t output_elements;
   uint32_t grid_x;
   bool integer;
+  bool fp8;
   bool packed;
   bool layout_kernel;
   bool read_inputs;
@@ -119,6 +123,14 @@ type_info(cudaDataType type, uint32_t *kernel_type, size_t *element_size)
   case CUDA_R_16BF:
     *kernel_type = NVK_CUBLASLT_TYPE_BF16;
     *element_size = sizeof(uint16_t);
+    return true;
+  case CUDA_R_8F_E4M3:
+    *kernel_type = NVK_CUBLASLT_TYPE_FP8_E4M3;
+    *element_size = sizeof(uint8_t);
+    return true;
+  case CUDA_R_8F_E5M2:
+    *kernel_type = NVK_CUBLASLT_TYPE_FP8_E5M2;
+    *element_size = sizeof(uint8_t);
     return true;
   default:
     return false;
@@ -254,6 +266,7 @@ configure_matrix_types(const nvk_cublaslt_matmul_snapshot *snapshot,
   if (id == NVK_CUBLASLT_ALGO_NONE)
     return CUBLAS_STATUS_NOT_SUPPORTED;
   plan->integer = id == NVK_CUBLASLT_ALGO_INT8;
+  plan->fp8 = id == NVK_CUBLASLT_ALGO_FP8;
   plan->packed = snapshot->a.order > CUBLASLT_ORDER_ROW ||
                  snapshot->b.order > CUBLASLT_ORDER_ROW ||
                  snapshot->c.order > CUBLASLT_ORDER_ROW ||
@@ -271,6 +284,17 @@ configure_matrix_types(const nvk_cublaslt_matmul_snapshot *snapshot,
         snapshot->d.type == CUDA_R_8I ? sizeof(int8_t) : sizeof(int32_t);
     return CUBLAS_STATUS_SUCCESS;
   }
+
+  if (plan->fp8 &&
+      (snapshot->pointer_mode != CUBLASLT_POINTER_MODE_HOST ||
+       snapshot->epilogue != CUBLASLT_EPILOGUE_DEFAULT ||
+       snapshot->a_scale_mode != CUBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F ||
+       snapshot->b_scale_mode != CUBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F ||
+       snapshot->alpha_batch_stride != 0 || snapshot->fast_accum != 0))
+    return CUBLAS_STATUS_NOT_SUPPORTED;
+
+  if (!plan->fp8 && snapshot->has_scale_pointers)
+    return CUBLAS_STATUS_NOT_SUPPORTED;
 
   if (snapshot->pointer_mode != CUBLASLT_POINTER_MODE_HOST ||
       !type_info(snapshot->a.type, &plan->a_type, &plan->a_element_size) ||
@@ -303,9 +327,6 @@ build_plan(const nvk_cublaslt_matmul_snapshot *snapshot,
   memset(plan, 0, sizeof(*plan));
   plan->snapshot = *snapshot;
 
-  /* No kernel applies A/B scale pointers yet: never compute without them. */
-  if (snapshot->has_scale_pointers)
-    return CUBLAS_STATUS_NOT_SUPPORTED;
   cublasStatus_t status = configure_matrix_types(snapshot, plan);
   if (status != CUBLAS_STATUS_SUCCESS)
     return status;
@@ -826,7 +847,8 @@ cublasLtMatmulAlgoGetHeuristic(cublasLtHandle_t lightHandle,
          sizeof(heuristicResultsArray[0]));
   nvk_cublaslt_initialize_algorithm(
       &heuristicResultsArray[0].algo, nvk_cublaslt_snapshot_types(&snapshot),
-      plan.integer ? NVK_CUBLASLT_ALGO_INT8 : NVK_CUBLASLT_ALGO_FLOAT);
+      plan.integer ? NVK_CUBLASLT_ALGO_INT8 :
+      plan.fp8 ? NVK_CUBLASLT_ALGO_FP8 : NVK_CUBLASLT_ALGO_FLOAT);
   heuristicResultsArray[0].workspaceSize = 0;
   heuristicResultsArray[0].state = CUBLAS_STATUS_SUCCESS;
   heuristicResultsArray[0].wavesCount = waves_count;
@@ -858,6 +880,68 @@ integer_layout(CUdeviceptr base, const nvk_cublaslt_matrix_snapshot *snapshot,
       .base = base, .ld = (uint64_t)snapshot->ld, .batch_stride = batch_stride,
       .type = type, .order = (uint32_t)snapshot->order, .transpose = op != CUBLAS_OP_N,
   };
+}
+
+static nvk_cublaslt_matrix_layout
+fp8_layout(CUdeviceptr base, const nvk_cublaslt_matrix_snapshot *snapshot,
+           uint64_t batch_stride, cublasOperation_t op, uint32_t type)
+{
+  return (nvk_cublaslt_matrix_layout){
+      .base = base,
+      .ld = (uint64_t)snapshot->ld,
+      .batch_stride = batch_stride,
+      .type = type,
+      .order = (uint32_t)snapshot->order,
+      .transpose = op != CUBLAS_OP_N,
+  };
+}
+
+static cublasStatus_t
+validate_fp8_scale_pointer(const struct LtGemmPlan *plan, const void *pointer,
+                           CUdeviceptr d_pointer)
+{
+  if (!pointer)
+    return CUBLAS_STATUS_SUCCESS;
+  const CUdeviceptr address = (CUdeviceptr)(uintptr_t)pointer;
+  if (!aligned_pointer(pointer, sizeof(float)) ||
+      !device_range_contains(address, sizeof(float)))
+    return CUBLAS_STATUS_INVALID_VALUE;
+  if (ranges_overlap(address, sizeof(float), d_pointer, plan->d_bytes))
+    return CUBLAS_STATUS_INVALID_VALUE;
+  return CUBLAS_STATUS_SUCCESS;
+}
+
+static cublasStatus_t
+launch_fp8(struct cublasLtContext *handle, const struct LtGemmPlan *plan,
+           CUdeviceptr a, CUdeviceptr b, CUdeviceptr c, CUdeviceptr d,
+           float alpha, float beta, cudaStream_t stream)
+{
+  const nvk_cublaslt_matmul_snapshot *s = &plan->snapshot;
+  nvk_cublaslt_gemm_fp8_params params = {
+      .a = fp8_layout(a, &s->a, plan->a_batch_stride, s->transa, plan->a_type),
+      .b = fp8_layout(b, &s->b, plan->b_batch_stride, s->transb, plan->b_type),
+      .c = fp8_layout(c, &s->c, plan->c_batch_stride, CUBLAS_OP_N, plan->c_type),
+      .d = fp8_layout(d, &s->d, plan->d_batch_stride, CUBLAS_OP_N, plan->d_type),
+      .scale_a = (uint64_t)(uintptr_t)s->a_scale_pointer,
+      .scale_b = (uint64_t)(uintptr_t)s->b_scale_pointer,
+      .m = plan->m,
+      .n = plan->n,
+      .k = plan->k,
+      .batch_count = plan->batch_count,
+      .alpha = alpha,
+      .beta = beta,
+  };
+  CUfunction function = NULL;
+  cublasStatus_t status = nvk_cublaslt_ensure_kernel(
+      handle, &handle->gemm_fp8, "cublaslt/gemm_fp8",
+      CUBLASLT_GEMM_FP8_CUBIN_ENV, CUBLASLT_GEMM_FP8_KERNEL_NAME,
+      &function);
+  if (status != CUBLAS_STATUS_SUCCESS)
+    return status;
+  void *arguments[] = {&params};
+  return nvk_cublaslt_map_driver_error(cuLaunchKernel(
+      function, plan->grid_x, 1, 1, CUBLASLT_GEMM_BLOCK_SIZE, 1, 1, 0,
+      (CUstream)stream, arguments, NULL));
 }
 
 static cublasStatus_t
@@ -969,6 +1053,17 @@ cublasLtMatmul(cublasLtHandle_t lightHandle,
     plan.read_c = beta_value != 0.0f;
   }
 
+  if (plan.fp8) {
+    status = validate_fp8_scale_pointer(&plan, snapshot.a_scale_pointer,
+                                        d_pointer);
+    if (status != CUBLAS_STATUS_SUCCESS)
+      return status;
+    status = validate_fp8_scale_pointer(&plan, snapshot.b_scale_pointer,
+                                        d_pointer);
+    if (status != CUBLAS_STATUS_SUCCESS)
+      return status;
+  }
+
   if (c_pointer == d_pointer && effective_Cdesc != Ddesc)
     return CUBLAS_STATUS_INVALID_VALUE;
   bool in_place = c_pointer == d_pointer;
@@ -979,6 +1074,10 @@ cublasLtMatmul(cublasLtHandle_t lightHandle,
   status = validate_workspace(workspace, workspaceSizeInBytes);
   if (status != CUBLAS_STATUS_SUCCESS)
     return status;
+
+  if (plan.fp8)
+    return launch_fp8(state_lease, &plan, a_pointer, b_pointer, c_pointer,
+                      d_pointer, alpha_value, beta_value, stream);
 
   if (plan.layout_kernel)
     return launch_integer_layout(state_lease, &plan, &integer_parameters, stream);

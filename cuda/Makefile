@@ -82,6 +82,7 @@ CLANG_HOST_FATBIN = kernels/vector_add.sm_86.nvfatbin
 BLAS_KERNEL = kernels/macuda/gemm.sm_$(KERNEL_CUBIN_SM).cubin
 BLASLT_KERNEL = kernels/cublaslt/gemm.sm_$(KERNEL_CUBIN_SM).cubin
 BLASLT_TRANSFORM_KERNEL = kernels/cublaslt/transform.sm_$(KERNEL_CUBIN_SM).cubin
+BLASLT_FP8_KERNEL = kernels/cublaslt/gemm_fp8.sm_$(KERNEL_CUBIN_SM).cubin
 BLASLT_PACKED_I8_KERNEL = kernels/cublaslt/gemm_i8_layout.sm_$(KERNEL_CUBIN_SM).cubin
 BLAS_BATCHED_KERNEL = kernels/cublaslt/gemm_batched_ptrarray.sm_$(KERNEL_CUBIN_SM).cubin
 BLAS_BATCHED_WIDE_KERNEL = kernels/cublas/gemm_batched_wide.sm_$(KERNEL_CUBIN_SM).cubin
@@ -294,6 +295,7 @@ all: $(OUT)/blas_handle $(OUT)/pitched_copy $(OUT)/pitched_alloc $(OUT)/device_p
 all: $(OUT)/graph_memory $(OUT)/memory_pools $(OUT)/device_max_allocation_size $(OUT)/cusparse_spmv $(OUT)/cusparse_spmm $(OUT)/cusolver_cholesky $(OUT)/cusolver_lu $(OUT)/device_reset $(OUT)/cuda_graph
 all: $(OUT)/make_module_fatbin $(OUT)/module_fatbin_gpu $(OUT)/driver_library $(OUT)/runtime_library
 all: $(OUT)/cuda_kernel_trace_gpu $(OUT)/cupti_runtime_driver_join_gpu
+all: $(OUT)/cublaslt_fp8_scaled
 all: $(ALIASES) $(VECTOR) $(GEMM) $(OUT)/function_resources $(OUT)/runtime_matmul $(OUT)/gemm_ex $(OUT)/cublas_gemm_i8_gpu $(OUT)/cublas_gemm_batched_ex $(OUT)/cublas_strsm_batched $(OUT)/cublas_geqrf_batched_gpu $(OUT)/cublas_gels_batched_gpu $(OUT)/cublaslt_matmul $(OUT)/cublaslt_gemm_i8_gpu $(OUT)/cublaslt_algo_gpu $(OUT)/cublaslt_transform_gpu $(OUT)/cublaslt_gemm_packed_i8_gpu $(OUT)/ggml_scale_driver $(OUT)/cudnn_forward $(OUT)/cudnn_backward $(OUT)/cudnn_softmax $(OUT)/cudnn_activation $(OUT)/cudnn_batchnorm $(OUT)/cudnn_graph $(OUT)/cudnn_pooling $(OUT)/cudnn_norm $(OUT)/cudnn_norm_backward $(OUT)/cudnn_sdpa $(OUT)/runtime_vector_add $(CLANG_HOST_TEST) $(OUT)/runtime_launch_config $(OUT)/legacy_argument_sizes $(OUT)/stream_events $(OUT)/library_streams $(OUT)/async_memory $(OUT)/fft $(OUT)/ptxjit $(OUT)/make_nvfatbin $(OUT)/host_register $(OUT)/driver_proc_address $(OUT)/nvrtc_compile_run $(NVRTC_WORKER) $(NVJITLINK_WORKER) $(OUT)/nvrtc_lto $(OUT)/nvjitlink_public
 
 $(OUT):
@@ -345,7 +347,7 @@ $(BLAS): Makefile cublas_api.c cublaslt_classic.h kernels/cublas/gemm_i8_abi.h i
 	    -Wl,-install_name,@rpath/libcublas_nvk.dylib '-Wl,-exported_symbol,_cublas*' \
 	    cublas_api.c $(LOCAL_LINK) -Wl,-weak-lcublasLt_nvk -lcudart_nvk -lcuda_nvk $(LDFLAGS) -o "$@"
 
-$(BLASLT): Makefile cublaslt_desc.c cublaslt_algo.c cublaslt_matmul.c cublaslt_transform.c cublaslt_internal.h cublaslt_classic.h cublaslt_overlap.h cublaslt_geometry.h kernels/cublaslt/gemm_abi.h kernels/cublaslt/transform_abi.h kernels/cublaslt/gemm_i8_layout_abi.h kernels/cublaslt/matrix_layout_abi.h kernels/cublas/gemm_i8_abi.h include/cublasLt.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h cuda_subset.h $(RUNTIME) $(LIB)
+$(BLASLT): Makefile cublaslt_desc.c cublaslt_algo.c cublaslt_matmul.c cublaslt_transform.c cublaslt_internal.h cublaslt_classic.h cublaslt_overlap.h cublaslt_geometry.h kernels/cublaslt/gemm_abi.h kernels/cublaslt/transform_abi.h kernels/cublaslt/gemm_fp8_abi.h kernels/cublaslt/gemm_type_codes.h kernels/cublaslt/gemm_i8_layout_abi.h kernels/cublaslt/matrix_layout_abi.h kernels/cublas/gemm_i8_abi.h include/cublasLt.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h cuda_subset.h $(RUNTIME) $(LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) -dynamiclib \
 	    -Wl,-install_name,@rpath/libcublasLt_nvk.dylib '-Wl,-exported_symbol,_cublasLt*' '-Wl,-exported_symbol,_nvkCublasLt*' \
 	    cublaslt_desc.c cublaslt_algo.c cublaslt_matmul.c cublaslt_transform.c $(LOCAL_LINK) -lcudart_nvk -lcuda_nvk $(LDFLAGS) -o "$@"
@@ -1081,6 +1083,10 @@ $(OUT)/cublaslt_matmul $(OUT)/cublaslt_algo_gpu $(OUT)/cublaslt_transform_gpu $(
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" \
 	    $(LOCAL_LINK) -lcublasLt -lcudart -lcuda $(LDFLAGS) -o "$@"
 
+$(OUT)/cublaslt_fp8_scaled: tests/cublaslt_fp8_scaled.cpp include/cublasLt.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h $(OUT)/libcublasLt.dylib $(OUT)/libcublas.dylib $(OUT)/libcudart.dylib $(OUT)/libcuda.dylib
+	$(CXX) $(CPPFLAGS) $(CFLAGS) -std=c++17 $(WARNINGS) -Iinclude "$<" \
+	    $(LOCAL_LINK) -lcublasLt -lcublas -lcudart -lcuda $(LDFLAGS) -o "$@"
+
 $(OUT)/cublaslt_gemm_i8_gpu: tests/cublaslt_gemm_i8_gpu.c include/cublasLt.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h $(OUT)/libcublas.dylib $(OUT)/libcublasLt.dylib $(OUT)/libcudart.dylib
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" \
 	    $(LOCAL_LINK) -lcublas -lcublasLt -lcudart $(LDFLAGS) -o "$@"
@@ -1775,6 +1781,7 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	$(MAKE) test-cudnn-matmul-overrides
 	$(MAKE) test-cudnn-diagonal-band
 	$(MAKE) test-cudnn-fp8-decode
+	$(MAKE) test-cublaslt-fp8
 	$(MAKE) test-cudnn-sdpa-fp8
 	$(MAKE) test-cudnn-sdpa-fp8-composite
 	"$(CLANG_HOST_TEST)"
@@ -1845,6 +1852,12 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_plan3d_padded_gpu"
 	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_embedded_complex_gpu"
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_BACKWARD_CUBIN="$(abspath $(DNN_BACKWARD_KERNEL))" NVK_CUDNN_ACTIVATION_CUBIN="$(abspath $(DNN_ACTIVATION_KERNEL))" "$(OUT)/library_streams"
+
+.PHONY: test-cublaslt-fp8
+test-cublaslt-fp8: $(OUT)/cublaslt_fp8_scaled $(BLAS_KERNEL) $(BLASLT_FP8_KERNEL)
+	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" \
+	    NVK_CUBLASLT_GEMM_FP8_CUBIN="$(abspath $(BLASLT_FP8_KERNEL))" \
+	    "$(OUT)/cublaslt_fp8_scaled"
 
 .PHONY: test-cublaslt-gemm-packed-i8
 test-cublaslt-gemm-packed-i8: $(OUT)/cublaslt_gemm_packed_i8_gpu $(BLASLT_TRANSFORM_KERNEL) $(BLASLT_PACKED_I8_KERNEL)

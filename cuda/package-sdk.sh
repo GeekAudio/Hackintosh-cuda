@@ -414,6 +414,7 @@ required_build_files=(
     cublaslt_algo_gpu
     cublaslt_transform_gpu
     cublaslt_gemm_packed_i8_gpu
+    cublaslt_fp8_scaled
     blas_handle
     default_stream_handles
     pitched_copy
@@ -725,6 +726,7 @@ copy_source cuda/tests/cublaslt_gemm_i8_gpu.c tests/cublaslt_gemm_i8_gpu.c
 copy_source cuda/tests/cublaslt_algo_gpu.c tests/cublaslt_algo_gpu.c
 copy_source cuda/tests/cublaslt_transform_gpu.c tests/cublaslt_transform_gpu.c
 copy_source cuda/tests/cublaslt_gemm_packed_i8_gpu.c tests/cublaslt_gemm_packed_i8_gpu.c
+copy_source cuda/tests/cublaslt_fp8_scaled.cpp tests/cublaslt_fp8_scaled.cpp
 for component in blas_handle default_stream_handles pitched_copy pitched_copy3d pitched_memset pitched_alloc device_attributes device_pci device_flags; do
     copy_source "cuda/tests/$component.c" "tests/$component.c"
 done
@@ -1254,11 +1256,12 @@ for component in README.md gemm.cu gemm_abi.h gemm.ptx gemm.sm_86.cubin \
     gemm_batched_ptrarray_abi.h gemm_batched_ptrarray.ptx \
     gemm_batched_ptrarray.sm_86.cubin transform.cu transform_abi.h transform.ptx transform.sm_86.cubin \
     matrix_layout_abi.h matrix_layout_device.h gemm_i8_layout.cu gemm_i8_layout_abi.h \
-    gemm_i8_layout.ptx gemm_i8_layout.sm_86.cubin; do
+    gemm_i8_layout.ptx gemm_i8_layout.sm_86.cubin \
+    gemm_fp8_abi.h gemm_fp8.cu gemm_fp8.ptx gemm_fp8.sm_86.cubin; do
     copy_source "cuda/kernels/cublaslt/$component" "cuda/kernels/cublaslt/$component"
 done
 for component in build_ptx.sh build_cubin.sh rebuild.sh build_ptrarray_ptx.sh \
-    build_ptrarray_cubin.sh rebuild_ptrarray.sh build_transform.sh build_gemm_i8_layout.sh verify_cubin.py; do
+    build_ptrarray_cubin.sh rebuild_ptrarray.sh build_transform.sh build_gemm_i8_layout.sh rebuild-fp8.sh verify_cubin.py; do
     copy_source "cuda/kernels/cublaslt/$component" "cuda/kernels/cublaslt/$component" 755
 done
 
@@ -2145,6 +2148,18 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublaslt_transform --parameter-size 168 \
     --ptx "$lt_transform_fixture.ptx" --cubin "$lt_transform_fixture.sm_86.cubin" ||
     fail 'cuBLASLt matrix transform PTX/cubin ABI verification failed'
+lt_fp8_fixture="$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8"
+verify_nvptx_fixture "$lt_fp8_fixture.ptx" nvk_cublaslt_gemm_fp8
+verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8.cu" 4c505ec90022e7c9b150f71cb3a3ed07b2f4d0377a75bbc5d14696f202ef68ff
+verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8_abi.h" bce937086e61eb2a90040eb6480477852c3528e3cc85cdd56452d459f09c0d8e
+verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8.ptx" 7afbf2fadbad3669fc589077be81286ba901ab2eed06b8ee23fb703ec6b9f0d7
+verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8.sm_86.cubin" 692d63669306718dd99911cdad232d29c47234036abbd178cdeafb23c2bf1a62
+verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/rebuild-fp8.sh" e56e9c976b2fd332643506c02b304ce5f1a96ea53918c4fb3fa47ed387e1e9e9
+verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_type_codes.h" 6b25d756ba2b42995bc6755e952ebb293e31be5392eff2485ef98accceba1f22
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cublaslt_gemm_fp8 --parameter-size 200 \
+    --ptx "$lt_fp8_fixture.ptx" --cubin "$lt_fp8_fixture.sm_86.cubin" ||
+    fail 'cuBLASLt scaled FP8 GEMM PTX/cubin ABI verification failed'
 lt_packed_i8_fixture="$REPO_ROOT/cuda/kernels/cublaslt/gemm_i8_layout"
 verify_nvptx_fixture "$lt_packed_i8_fixture.ptx" nvk_cublaslt_gemm_i8_layout
 verify_sha256 "$lt_packed_i8_fixture.ptx" \
@@ -3585,6 +3600,7 @@ for relative_file in \
     bin/cublaslt_gemm_i8_gpu \
     bin/cublaslt_algo_gpu \
     bin/cublaslt_transform_gpu \
+    bin/cublaslt_fp8_scaled \
     bin/cublaslt_gemm_packed_i8_gpu \
     bin/cublas_gemm_batched_ex \
     bin/cublas_gemm_batched_wide_gpu \
@@ -3602,6 +3618,7 @@ for relative_file in \
     tests/cublaslt_gemm_i8_gpu.c \
     tests/cublaslt_algo_gpu.c \
     tests/cublaslt_transform_gpu.c \
+    tests/cublaslt_fp8_scaled.cpp \
     tests/cublaslt_gemm_packed_i8_gpu.c \
     tests/cublas_gemm_batched_ex.c \
     tests/cublas_gemm_batched_wide_gpu.cpp \
@@ -4013,6 +4030,11 @@ for relative_file in \
     cuda/kernels/cublaslt/gemm_batched_ptrarray.sm_86.cubin \
     cuda/kernels/cublaslt/gemm_batched_ptrarray_abi.h \
     cuda/kernels/cublaslt/gemm_device_helpers.h \
+    cuda/kernels/cublaslt/gemm_fp8.cu \
+    cuda/kernels/cublaslt/gemm_fp8_abi.h \
+    cuda/kernels/cublaslt/gemm_fp8.ptx \
+    cuda/kernels/cublaslt/gemm_fp8.sm_86.cubin \
+    cuda/kernels/cublaslt/rebuild-fp8.sh \
     cuda/kernels/cublaslt/gemm_type_codes.h \
     cuda/kernels/cublaslt/build_ptrarray_ptx.sh \
     cuda/kernels/cublaslt/build_ptrarray_cubin.sh \

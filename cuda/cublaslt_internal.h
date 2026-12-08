@@ -23,6 +23,7 @@ struct cublasLtContext {
   cublasLtHandle_t public_handle;
   CUcontext context;
   struct nvk_cublaslt_kernel gemm;
+  struct nvk_cublaslt_kernel gemm_fp8;
   struct nvk_cublaslt_kernel gemm_i8;
   struct nvk_cublaslt_kernel gemm_i8_layout;
   struct nvk_cublaslt_kernel transform;
@@ -64,6 +65,11 @@ typedef struct nvk_cublaslt_matmul_snapshot {
   int64_t bias_batch_stride;
   int32_t bias_data_type;
   int has_scale_pointers;
+  const void *a_scale_pointer;
+  const void *b_scale_pointer;
+  int32_t a_scale_mode;
+  int32_t b_scale_mode;
+  int8_t fast_accum;
   nvk_cublaslt_matrix_snapshot a;
   nvk_cublaslt_matrix_snapshot b;
   nvk_cublaslt_matrix_snapshot c;
@@ -85,6 +91,7 @@ enum nvk_cublaslt_algo_id {
   NVK_CUBLASLT_ALGO_NONE = 0,
   NVK_CUBLASLT_ALGO_FLOAT = 1,
   NVK_CUBLASLT_ALGO_INT8 = 2,
+  NVK_CUBLASLT_ALGO_FP8 = 3,
 };
 
 enum nvk_cublaslt_algo_id

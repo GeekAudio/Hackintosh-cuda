@@ -31,7 +31,17 @@ _Static_assert(offsetof(struct LtAlgorithm, split_k) == 36,
 
 enum nvk_cublaslt_algo_id
 nvk_cublaslt_select_algorithm(struct nvk_cublaslt_gemm_types types) {
-  if (types.a != types.b || types.c != types.d)
+  if (types.c != types.d)
+    return NVK_CUBLASLT_ALGO_NONE;
+
+  if (types.compute == CUBLAS_COMPUTE_32F && types.scale == CUDA_R_32F &&
+      (types.a == CUDA_R_8F_E4M3 || types.a == CUDA_R_8F_E5M2) &&
+      (types.b == CUDA_R_8F_E4M3 || types.b == CUDA_R_8F_E5M2) &&
+      (types.c == CUDA_R_32F || types.c == CUDA_R_16F ||
+       types.c == CUDA_R_16BF))
+    return NVK_CUBLASLT_ALGO_FP8;
+
+  if (types.a != types.b)
     return NVK_CUBLASLT_ALGO_NONE;
 
   if (types.compute == CUBLAS_COMPUTE_32I ||
@@ -70,7 +80,9 @@ decode_algorithm(const cublasLtMatmulAlgo_t *algo, struct LtAlgorithm *decoded) 
     return false;
   memcpy(decoded, algo, sizeof(*decoded));
   if (decoded->magic != CUBLASLT_ALGORITHM_MAGIC || decoded->reserved != 0 ||
-      (decoded->id != NVK_CUBLASLT_ALGO_FLOAT && decoded->id != NVK_CUBLASLT_ALGO_INT8))
+      (decoded->id != NVK_CUBLASLT_ALGO_FLOAT &&
+       decoded->id != NVK_CUBLASLT_ALGO_INT8 &&
+       decoded->id != NVK_CUBLASLT_ALGO_FP8))
     return false;
 
   /* Older SDK heuristics stored only the magic and the kernel ID. */
@@ -157,7 +169,9 @@ cublasLtMatmulAlgoInit(cublasLtHandle_t handle, cublasComputeType_t compute,
                      cudaDataType scale, cudaDataType a, cudaDataType b,
                      cudaDataType c, cudaDataType d, int id,
                      cublasLtMatmulAlgo_t *algo) {
-  if (!algo || (id != NVK_CUBLASLT_ALGO_FLOAT && id != NVK_CUBLASLT_ALGO_INT8))
+  if (!algo || (id != NVK_CUBLASLT_ALGO_FLOAT &&
+                id != NVK_CUBLASLT_ALGO_INT8 &&
+                id != NVK_CUBLASLT_ALGO_FP8))
     return CUBLAS_STATUS_INVALID_VALUE;
   cublasStatus_t status = validate_query_handle(handle);
   if (status != CUBLAS_STATUS_SUCCESS)
@@ -230,6 +244,8 @@ cublasLtMatmulAlgoConfigSetAttribute(cublasLtMatmulAlgo_t *algo,
 }
 
 static uint32_t min_float_alignment(cudaDataType type) {
+  if (type == CUDA_R_8F_E4M3 || type == CUDA_R_8F_E5M2)
+    return 1u;
   return type == CUDA_R_16F || type == CUDA_R_16BF ? 2u : 4u;
 }
 
@@ -241,6 +257,7 @@ cublasLtMatmulAlgoCapGetAttribute(const cublasLtMatmulAlgo_t *algo,
   if (!decode_algorithm(algo, &decoded))
     return CUBLAS_STATUS_INVALID_VALUE;
   const bool integer = decoded.id == NVK_CUBLASLT_ALGO_INT8;
+  const bool fp8 = decoded.id == NVK_CUBLASLT_ALGO_FP8;
   const struct nvk_cublaslt_gemm_types types = algorithm_types(&decoded);
   uint32_t value = 0;
   switch (attr) {
@@ -261,7 +278,7 @@ cublasLtMatmulAlgoCapGetAttribute(const cublasLtMatmulAlgo_t *algo,
     break;
   case CUBLASLT_ALGO_CAP_EPILOGUE_MASK:
     value = CUBLASLT_EPILOGUE_DEFAULT;
-    if (!integer)
+    if (!integer && !fp8)
       value |= CUBLASLT_EPILOGUE_RELU | CUBLASLT_EPILOGUE_BIAS |
                CUBLASLT_EPILOGUE_GELU;
     break;
@@ -271,6 +288,13 @@ cublasLtMatmulAlgoCapGetAttribute(const cublasLtMatmulAlgo_t *algo,
     if (integer) {
       flags = CUBLASLT_NUMERICAL_IMPL_FLAGS_ACCUMULATOR_32I |
               CUBLASLT_NUMERICAL_IMPL_FLAGS_INPUT_8I;
+    } else if (fp8) {
+      flags |= (types.a == CUDA_R_8F_E4M3
+                    ? CUBLASLT_NUMERICAL_IMPL_FLAGS_INPUT_8F_E4M3
+                    : CUBLASLT_NUMERICAL_IMPL_FLAGS_INPUT_8F_E5M2) |
+               (types.b == CUDA_R_8F_E4M3
+                    ? CUBLASLT_NUMERICAL_IMPL_FLAGS_INPUT_8F_E4M3
+                    : CUBLASLT_NUMERICAL_IMPL_FLAGS_INPUT_8F_E5M2);
     } else if (decoded.compute != 0) {
       flags |= types.a == CUDA_R_16F ? CUBLASLT_NUMERICAL_IMPL_FLAGS_INPUT_16F :
                types.a == CUDA_R_16BF ? CUBLASLT_NUMERICAL_IMPL_FLAGS_INPUT_16BF :
@@ -279,10 +303,14 @@ cublasLtMatmulAlgoCapGetAttribute(const cublasLtMatmulAlgo_t *algo,
     return nvk_cublaslt_get_output(&flags, sizeof(flags), buf, size, size_written);
   }
   case CUBLASLT_ALGO_CAP_MIN_ALIGNMENT_A_BYTES:
-  case CUBLASLT_ALGO_CAP_MIN_ALIGNMENT_B_BYTES:
     value = integer ? 4u : min_float_alignment(types.a);
     break;
+  case CUBLASLT_ALGO_CAP_MIN_ALIGNMENT_B_BYTES:
+    value = integer ? 4u : min_float_alignment(types.b);
+    break;
   case CUBLASLT_ALGO_CAP_MIN_ALIGNMENT_C_BYTES:
+    value = integer ? 4u : min_float_alignment(types.c);
+    break;
   case CUBLASLT_ALGO_CAP_MIN_ALIGNMENT_D_BYTES:
     value = integer ? 4u : min_float_alignment(types.d);
     break;

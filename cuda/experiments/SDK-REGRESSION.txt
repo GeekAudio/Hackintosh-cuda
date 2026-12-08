@@ -598,3 +598,10 @@ with a prebuilt vector-add cubin and does not need the LLVM or NVVM compile
 path. PTX module loading and driver linking need the separately supplied
 NVK_CUDA_NVJITLINK library; these optional paths do not bundle or install
 NVIDIA software.
+
+Tensorwise FP8 cuBLASLt GEMM (RTX 3080, sm_86)
+Run bin/cublaslt_fp8_scaled from the unpacked SDK. The program checks all four
+E4M3/E5M2 input pairs, FP32, FP16 and BF16 outputs, and changes device-resident
+scale factors between CUDA Graph replays. It also checks default unity scales,
+a classic cuBLAS handle, null C with zero beta, separate C and D, transposed
+and batched layouts, invalid scale buffers, and reciprocal extreme scales.

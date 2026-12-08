@@ -429,3 +429,9 @@ SDK 也提供有限的本地 nvJitLink API 包件。 它们会通过一个siblin
   env -u NVK_CUDA_NVJITLINK ./bin/driver_link --expect-no-compiler
 
 单独的 `tests/numba_cuda.py` 检查仍然使用预建向量加法的 cubin 来练习 Numba 设备阵列，不需要 LLVM 或 NVVM 编译路径。 PTX 模块装入和驱动程序连接需要单独提供的 NVK_CUDA_NVJITLINK 库；这些可选路径并不捆绑或安装 NVIDIA 软件。
+
+按张量缩放的 FP8 cuBLASLt 矩阵乘法（RTX 3080，sm_86）
+从解压后的 SDK 运行 bin/cublaslt_fp8_scaled。测试覆盖 E4M3/E5M2 的全部四种输入组合、
+FP32、FP16 和 BF16 输出，并在 CUDA Graph 重放之间更新设备上的缩放系数。
+测试还覆盖默认缩放系数 1、经典 cuBLAS 句柄、beta 为 0 时传入空 C 指针、
+C 与 D 使用独立缓冲区、转置与分批布局、无效缩放缓冲区，以及互为倒数的极端缩放值。

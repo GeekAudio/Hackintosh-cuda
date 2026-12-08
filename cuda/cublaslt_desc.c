@@ -38,10 +38,14 @@ struct LtMatmulDescState {
   const void *bias_pointer;
   int64_t bias_batch_stride;
   int32_t bias_data_type;
-  /* Per-tensor scale pointers (FP8 GEMM). Stored so callers that set them
-   * succeed; a plan that carries one is refused until a kernel applies them. */
+  /* Tensorwise FP8 A/B scale pointers. The scalar FP32 device-pointer path is
+   * implemented by the FP8 GEMM; unsupported scale modes are rejected while
+   * forming a plan. */
   const void *a_scale_pointer;
   const void *b_scale_pointer;
+  int32_t a_scale_mode;
+  int32_t b_scale_mode;
+  int8_t fast_accum;
   struct LtMatmulDescState *next;
 };
 
@@ -497,7 +501,8 @@ prepare_handle_destroy(cublasLtHandle_t candidate, CUcontext current,
   nvk_cublaslt_registry_scope_.locked = false;
 
   CUresult result = CUDA_SUCCESS;
-  if (classic_owner || handle->gemm.module || handle->gemm_i8.module ||
+  if (classic_owner || handle->gemm.module || handle->gemm_fp8.module ||
+      handle->gemm_i8.module ||
       handle->gemm_i8_layout.module || handle->transform.module) {
     result = cuCtxSynchronize();
     if (result != CUDA_SUCCESS) {
@@ -506,7 +511,8 @@ prepare_handle_destroy(cublasLtHandle_t candidate, CUcontext current,
     }
   }
   struct nvk_cublaslt_kernel *kernels[] = {
-      &handle->gemm, &handle->gemm_i8, &handle->gemm_i8_layout, &handle->transform};
+      &handle->gemm, &handle->gemm_fp8, &handle->gemm_i8,
+      &handle->gemm_i8_layout, &handle->transform};
   for (size_t i = 0; i < sizeof(kernels) / sizeof(kernels[0]); ++i) {
     if (!kernels[i]->module)
       continue;
@@ -814,6 +820,9 @@ cublasLtMatmulDescCreate(cublasLtMatmulDesc_t *desc_out,
   desc->bias_pointer = NULL;
   desc->a_scale_pointer = NULL;
   desc->b_scale_pointer = NULL;
+  desc->a_scale_mode = CUBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
+  desc->b_scale_mode = CUBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
+  desc->fast_accum = 0;
   desc->bias_batch_stride = 0;
   desc->bias_data_type = -1;
   desc->next = g_matmul_descs;
@@ -946,15 +955,35 @@ cublasLtMatmulDescSetAttribute(cublasLtMatmulDesc_t candidate,
   }
   case CUBLASLT_MATMUL_DESC_A_SCALE_POINTER:
   case CUBLASLT_MATMUL_DESC_B_SCALE_POINTER: {
-    /* llama.cpp sets these for FP8 weights and asks the heuristic for an
-     * algorithm; with none it falls back to its own path. Refusing the
-     * setter instead aborted the whole process (CUBLAS_CHECK). */
+    /* Keep pointer configuration in the descriptor snapshot. The selected
+     * GEMM validates that each non-null value is a device FP32 scalar. */
     const void *value = NULL;
     memcpy(&value, buf, sizeof(value));
     if (attr == CUBLASLT_MATMUL_DESC_A_SCALE_POINTER)
       desc->a_scale_pointer = value;
     else
       desc->b_scale_pointer = value;
+    return CUBLAS_STATUS_SUCCESS;
+  }
+  case CUBLASLT_MATMUL_DESC_A_SCALE_MODE:
+  case CUBLASLT_MATMUL_DESC_B_SCALE_MODE: {
+    int32_t value = 0;
+    memcpy(&value, buf, sizeof(value));
+    if (value < CUBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F ||
+        value >= CUBLASLT_MATMUL_MATRIX_SCALE_END)
+      return CUBLAS_STATUS_INVALID_VALUE;
+    if (attr == CUBLASLT_MATMUL_DESC_A_SCALE_MODE)
+      desc->a_scale_mode = value;
+    else
+      desc->b_scale_mode = value;
+    return CUBLAS_STATUS_SUCCESS;
+  }
+  case CUBLASLT_MATMUL_DESC_FAST_ACCUM: {
+    int8_t value = 0;
+    memcpy(&value, buf, sizeof(value));
+    if (value != 0)
+      return CUBLAS_STATUS_NOT_SUPPORTED;
+    desc->fast_accum = value;
     return CUBLAS_STATUS_SUCCESS;
   }
   case CUBLASLT_MATMUL_DESC_ALPHA_VECTOR_BATCH_STRIDE: {
@@ -1036,6 +1065,25 @@ cublasLtMatmulDescGetAttribute(cublasLtMatmulDesc_t candidate,
   case CUBLASLT_MATMUL_DESC_BIAS_POINTER:
     return nvk_cublaslt_get_output(&desc->bias_pointer, sizeof(desc->bias_pointer), buf,
                       size_in_bytes, size_written);
+  case CUBLASLT_MATMUL_DESC_A_SCALE_POINTER:
+    return nvk_cublaslt_get_output(&desc->a_scale_pointer,
+                      sizeof(desc->a_scale_pointer), buf, size_in_bytes,
+                      size_written);
+  case CUBLASLT_MATMUL_DESC_B_SCALE_POINTER:
+    return nvk_cublaslt_get_output(&desc->b_scale_pointer,
+                      sizeof(desc->b_scale_pointer), buf, size_in_bytes,
+                      size_written);
+  case CUBLASLT_MATMUL_DESC_A_SCALE_MODE:
+    return nvk_cublaslt_get_output(&desc->a_scale_mode,
+                      sizeof(desc->a_scale_mode), buf, size_in_bytes,
+                      size_written);
+  case CUBLASLT_MATMUL_DESC_B_SCALE_MODE:
+    return nvk_cublaslt_get_output(&desc->b_scale_mode,
+                      sizeof(desc->b_scale_mode), buf, size_in_bytes,
+                      size_written);
+  case CUBLASLT_MATMUL_DESC_FAST_ACCUM:
+    return nvk_cublaslt_get_output(&desc->fast_accum, sizeof(desc->fast_accum),
+                      buf, size_in_bytes, size_written);
   case CUBLASLT_MATMUL_DESC_ALPHA_VECTOR_BATCH_STRIDE:
     return nvk_cublaslt_get_output(&desc->alpha_batch_stride, sizeof(desc->alpha_batch_stride),
                       buf, size_in_bytes, size_written);
@@ -1479,6 +1527,11 @@ cublasStatus_t nvk_cublaslt_snapshot_matmul(
   local.epilogue = desc->epilogue;
   local.bias_pointer = desc->bias_pointer;
   local.has_scale_pointers = desc->a_scale_pointer != NULL || desc->b_scale_pointer != NULL;
+  local.a_scale_pointer = desc->a_scale_pointer;
+  local.b_scale_pointer = desc->b_scale_pointer;
+  local.a_scale_mode = desc->a_scale_mode;
+  local.b_scale_mode = desc->b_scale_mode;
+  local.fast_accum = desc->fast_accum;
   local.bias_batch_stride = desc->bias_batch_stride;
   local.bias_data_type = desc->bias_data_type;
   snapshot_layout(a, &local.a);
