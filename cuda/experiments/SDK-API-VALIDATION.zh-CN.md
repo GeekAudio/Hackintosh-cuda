@@ -638,15 +638,19 @@ RTX 3080 后端测试比较 2,100 双精度输出元素 CPU 四个配置的引�
 RTX 3080, 后端 C 测试比对 5,831 输入梯度和 545 扇形梯度，相对于 CPU 引用。 它覆盖 257-feature LayerNorm 与 CUDA 图重播、 压缩 RMSNorm 统计数据和 137-row RMSNorm 折形减小。 被拒绝的别名保存了整个输入和输出缓冲。NVIDIA cuDNN Frontend v1.33.0 测试运行26 前向后向图，有cuDNN 9.28.1头文件，包括FP32、FP16和BF16、虚拟保存统计数据、多功能轴和未缩放输入梯度。 [后端测试](../tests/cudnn_norm_backward.c) / [前端测试](../tests/cudnn_norm_backward_frontend.cpp) [NVIDIA 正常化图 API](https://docs.nvidia.com/cudnn/operations/Normalizations/)
 
 <a id="cudnn-scaled-dot-product-attention-forward"></a>
-### cuDNN 级点积注意向前
+### cuDNN 缩放点积注意力前向计算
 
-统一的后端 SDPA 描述符在 `[batch, heads, sequence, depth]` 中取自 rank-4 Q、 K、 V 和 O 顺序。 它支持积极的不重叠的步态、 不同的查询和关键值序列长度以及不同的 Q/K 和 V 深度。 查询头必须由 K 和 V 头数进行切换。 感应器存储可以是 FP32、 FP16 或 BF16 , 点数产品和Softmax算术使用 FP32。缩放是可选的( 默认为 1.0 ) , 可以通过数值传递或绑定到设备端标量。 Paired INT32 / INT64 查询和键值长度 10 应用每个批次的挂式。 嵌入的对角带面罩支持左上和右下对齐，与可选的左侧和右边框对齐。 右下对齐可以使用固定序列长度或每批次设备长度。由于水槽不存在或禁用，完全遮盖的行产生零输出和负无限的日志和表达。
+Unified Backend SDPA 使用四维 Q、K、V 和 O 张量。连续 KV 缓存的布局为 `[batch, heads, sequence, depth]`，各轴可使用有间距且不重叠的正步长。Q 与 KV 可以有不同的序列长度，V 的特征维度也可以不同于 Q/K。查询头数必须同时是 K 头数和 V 头数的整数倍，即 `Hq % Hk == 0` 和 `Hq % Hv == 0`。张量可用 FP32、FP16 或 BF16 存储，点积和 softmax 采用 FP32 计算。缩放系数默认为 1，可通过主机按值传入，也可绑定到设备标量。设备端的 INT32 或 INT64 长度张量可指定每个序列的有效范围。对角带掩码支持左上或右下对齐，可分别设置左右边界。右下对齐可使用固定长度或逐序列长度。未启用 attention sink 时，完全被遮蔽的行输出零，log-sum-exp 为负无穷。
 
-嵌入的评分图可以在QK尺度之后和可选的对角带遮罩之前添加 rank-4 偏差。 每个偏差轴可以匹配分数的振幅或播放单吨。 偏差可以使用 FP32 或相同的 FP16 或 BF16 存储 Q。 连接的内核将偏差添加到每个键盘上，并保留固定的共享存储。完全遮盖的瓷砖即使发生于可见钥匙之前，也造成零重量。
+RTX 3080（`sm_86`）上的前向推理支持 K 单独分页、V 单独分页或两者同时分页。每个分页操作数各有一个物理缓存池 `[num_blocks, heads, block_size, depth]` 和一个设备端 INT32 页表 `[batch, 1, ceil(max_kv_length / block_size), 1]`。用 `CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_KDESC` 和 `CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_VDESC` 分别绑定两张表。对逻辑位置 `t`，先用 `t / block_size` 查询物理块号，再用 `t % block_size` 定位块内元素。K 和 V 可使用不同的块大小，多个序列可以共享同一个前缀块。Backend 分页需要设备端 KV 长度。使用 NVIDIA Frontend 时，选择 `UNIFIED`，启用 padding mask 并绑定 Q 和 KV 长度。最后一页未填满时，可通过 `set_paged_attention_max_seq_len_kv` 指定逻辑最大长度。
 
-操作可以直接或通过嵌入软式描述符返回 FP32 自然对数 LSE。 嵌入描述测试还暴露了 base-2 LSE、 行数和指数数。 内核使用128-key 瓷砖和恒定共享内存的在线软式。 CUDA 图捕获和重播期间，句柄流和输入连接会被保存。 此表面覆盖密、 挂式、 因果和滑动窗口前向关注。嵌入的对角带面罩使用数值边框和副值负无限填充。 种子Bernoulli的退出接受设备 INT64 种子和抵消以及可选的 FP32 RNG 倾弃。 任意分数修改、 标注或块状偏移以及 FP8 仍然在统一的前方表面之外。
+嵌入的分数子图可以在 QK 缩放后、对角带掩码之前添加四维偏置。各轴均支持相同长度或长度为一的广播。偏置可使用 FP32，也可使用与 Q 相同的 FP16 或 BF16。融合内核按块添加偏置，使用固定大小的共享内存。完全遮蔽的块对输出的贡献为零，包括位于首个可见 token 之前的块。
 
-RTX 3080 测试比较了 FP32 后端和 NVIDIA 前端 v1.33.0 FP16 / BF16 的结果，从存储的输入中创建了双精度 CPU 引用。 测试使用 257 关键位置，组合了 K 和 V 头数，添加了长高、 统计和 CUDA Graph在重塑输出后重放。后端测试还应用了 144-wide 值 stror、 省略比例尺、 设备比例尺和不完全的操作描述符。 掩码测试包括固定和可变序列长度、 较短的 KV 序列，带有完全遮蔽的查询行、 逆向两个操作子图，以及在任何输出写入前拒绝限定填充。官方前端统一测试还覆盖 FP16 关注，带有 FP32 广播偏差和全面遮盖头，BF16 关注，带有 BF16 偏差，加上一个因果带。 它们检查了直接执行期间的前方输出和日志总和以及 CUDA Graph重播。 FP16 案例还验证了行数和指数数。 [测试源](../tests/cudnn_sdpa.cpp) · [NVIDIA 后端图 API](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.28.0/api/cudnn-graph-library.html#cudnn-backend-operation-sdpa-fwd-descriptor)
+前向操作可直接返回 FP32 自然对数 LSE，也可通过嵌入的 softmax 描述符返回以 2 为底的 LSE、每行最大值和指数和。在线 softmax 每次处理 128 个键位置。计算支持连续缓存、变长 padding、因果掩码和滑动窗口，CUDA Graph 捕获和重放沿用句柄上的流及张量绑定。对角带使用按值传入的边界和负无穷填充值。Bernoulli dropout 可读取设备上的 INT64 种子和偏移，选配 FP32 随机掩码输出。分页路径使用固定步长张量。ragged offsets 紧凑布局、独立的 paged-cache-load 算子、任意分数修改、块稀疏注意力及 FP8 尚待支持。
+
+RTX 3080 验证将 Backend FP32 和官方 Frontend v1.33.0 的 FP16、BF16 输出与按实际存储值计算的双精度 CPU 参考比对。测试覆盖 257 个键位置、不同 K/V 头数的分组查询、带间距的张量、softmax 统计量和 CUDA Graph 重放。Backend 还覆盖 V 深度 144、默认缩放、设备缩放、描述符缺少输入、固定和变长掩码、短 KV 序列形成的空查询行、顺序相反的双算子子图，以及有限掩码填充值在写输出前被拒绝。Frontend Unified 测试覆盖 FP16 与 FP32 广播偏置、完全遮蔽的头、BF16 偏置与因果掩码，以及直接执行和重放所得的 LSE、行最大值和指数和。
+
+分页测试用相同逻辑数据运行连续和分页两条 GPU 路径，逐字节比对输出、启用的统计量和填充区，并与独立 CPU 参考比对。捕获后，在另一条 CUDA 流先后上传两组页表并通过事件交接，每次重放都与当次映射的连续缓存结果比对。用例包含有间距的页表、跨批次共享前缀块、末页未满、空序列、滑动窗口，以及广播偏置与 attention sink 同时启用。原生 Backend FP32 测试仅提供 KV 长度，还核对无效块号的结果，并验证设备页表缓冲区过短时输出保持原值。 [测试源码](../tests/cudnn_sdpa.cpp) · [NVIDIA Backend 图 API](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.28.0/api/cudnn-graph-library.html#cudnn-backend-operation-sdpa-fwd-descriptor)
 
 <a id="cudnn-backend-softmax-and-composite-attention-forward"></a>
 ### cuDNN 后端Softmax和复合注意向前

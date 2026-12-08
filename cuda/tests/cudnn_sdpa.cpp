@@ -107,7 +107,8 @@ struct Tensor {
                                 tolerance = std::max(tolerance, next - rounded);
                             }
                         }
-                        if (got != want && !(std::abs(got - want) <= tolerance)) {
+                        if (got != want && !(std::isnan(got) && std::isnan(want)) &&
+                            !(std::abs(got - want) <= tolerance)) {
                             std::fprintf(stderr, "%s (%d,%d,%d,%d) got %.9g expected %.9g\n", label,
                                          b, h, s, d, got, want);
                             throw std::runtime_error(label);
@@ -346,12 +347,12 @@ struct Data {
                ((role == SEED || role == OFFSET) && dropout.probability > 0.0f) ||
                (role == RNG_DUMP && dropout.dump);
     }
-    void verify() const {
+    void verify(bool allow_half_rounding = false) const {
         for (int role = 0; role < ROLE_COUNT; ++role) {
             const bool output = role == O || (role == STATS && stats) ||
                                 ((role == MAX || role == SUM_EXP) && score_stats) ||
                                 (role == RNG_DUMP && dropout.dump);
-            tensors[role]->verify(output, (bias_enabled || sink_enabled) &&
+            tensors[role]->verify(output, (allow_half_rounding || bias_enabled || sink_enabled) &&
                                   tensors[role]->type == CUDNN_DATA_HALF && role == O);
         }
         bias.verify(false);
@@ -561,7 +562,8 @@ struct Descriptor {
 };
 
 void describe_tensor(Descriptor &desc, const Shape &dim, const Shape &stride,
-                     cudnnDataType_t type, int64_t uid, bool is_virtual, bool by_value) {
+                     cudnnDataType_t type, int64_t uid, bool is_virtual, bool by_value,
+                     cudnnBackendDescriptor_t ragged = nullptr) {
     const int64_t alignment = 16;
     desc.create(CUDNN_BACKEND_TENSOR_DESCRIPTOR);
     desc.set(CUDNN_ATTR_TENSOR_DATA_TYPE, CUDNN_TYPE_DATA_TYPE, &type);
@@ -573,7 +575,125 @@ void describe_tensor(Descriptor &desc, const Shape &dim, const Shape &stride,
         desc.set(CUDNN_ATTR_TENSOR_IS_VIRTUAL, CUDNN_TYPE_BOOLEAN, &is_virtual);
     if (by_value)
         desc.set(CUDNN_ATTR_TENSOR_IS_BY_VALUE, CUDNN_TYPE_BOOLEAN, &by_value);
+    if (ragged)
+        desc.set(CUDNN_ATTR_TENSOR_RAGGED_OFFSET_DESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, &ragged);
     desc.finalize();
+}
+
+struct BackendPlan {
+    Descriptor engine, config, plan;
+    BackendPlan(const Session &session, const Descriptor &graph) {
+        const int64_t index = 0;
+        engine.create(CUDNN_BACKEND_ENGINE_DESCRIPTOR);
+        engine.set(CUDNN_ATTR_ENGINE_OPERATION_GRAPH, CUDNN_TYPE_BACKEND_DESCRIPTOR, &graph.value);
+        engine.set(CUDNN_ATTR_ENGINE_GLOBAL_INDEX, CUDNN_TYPE_INT64, &index);
+        engine.finalize();
+        config.create(CUDNN_BACKEND_ENGINECFG_DESCRIPTOR);
+        config.set(CUDNN_ATTR_ENGINECFG_ENGINE, CUDNN_TYPE_BACKEND_DESCRIPTOR, &engine.value);
+        config.finalize();
+        plan.create(CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR);
+        plan.set(CUDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG, CUDNN_TYPE_BACKEND_DESCRIPTOR, &config.value);
+        plan.set(CUDNN_ATTR_EXECUTION_PLAN_HANDLE, CUDNN_TYPE_HANDLE, &session.handle);
+        plan.finalize();
+    }
+};
+
+void check_paged_backend(const Session &session) {
+    Tensor q({2, 1, 2, 1}, CUDNN_DATA_FLOAT, 4), k({2, 1, 5, 1}, CUDNN_DATA_FLOAT, 4);
+    Tensor v({3, 1, 2, 1}, CUDNN_DATA_FLOAT, 4), o(q.dim, q.type, q.width);
+    Tensor lengths({2, 1, 1, 1}, CUDNN_DATA_INT32, 4), table({2, 1, 3, 1}, CUDNN_DATA_INT32, 4, 2);
+    const std::array<Tensor *, 6> tensors{&q, &k, &v, &o, &lengths, &table};
+    const std::array<int64_t, 6> ids{100, 101, 102, 103, 104, 105};
+    std::array<Descriptor, 6> desc;
+    for (size_t i = 0; i < tensors.size(); ++i) {
+        const auto &t = *tensors[i];
+        describe_tensor(desc[i], t.dim, t.stride, t.type, ids[i], false, false);
+    }
+    const auto finalize_graph = [&](Descriptor &op, Descriptor &graph, const Descriptor &pages) {
+        const cudnnBackendAttributeName_t names[] = {
+            CUDNN_ATTR_OPERATION_SDPA_FWD_QDESC, CUDNN_ATTR_OPERATION_SDPA_FWD_KDESC,
+            CUDNN_ATTR_OPERATION_SDPA_FWD_VDESC, CUDNN_ATTR_OPERATION_SDPA_FWD_ODESC};
+        op.create(CUDNN_BACKEND_OPERATION_SDPA_FWD_DESCRIPTOR);
+        for (int i = 0; i < 4; ++i) op.set(names[i], CUDNN_TYPE_BACKEND_DESCRIPTOR, &desc[i].value);
+        op.set(CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_VDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, &pages.value);
+        require(cudnnBackendFinalize(op.value) == CUDNN_STATUS_BAD_PARAM, "paged V accepted missing KV lengths");
+        op.set(CUDNN_ATTR_OPERATION_SDPA_FWD_SEQ_LEN_KVDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, &desc[4].value);
+        op.finalize();
+        graph.create(CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR);
+        graph.set(CUDNN_ATTR_OPERATIONGRAPH_OPS, CUDNN_TYPE_BACKEND_DESCRIPTOR, &op.value);
+        graph.set(CUDNN_ATTR_OPERATIONGRAPH_HANDLE, CUDNN_TYPE_HANDLE, &session.handle);
+        return cudnnBackendFinalize(graph.value);
+    };
+    struct InvalidTable { Shape dim; cudnnDataType_t type; cudnnBackendDescriptor_t ragged; cudnnStatus_t status; };
+    for (const auto &invalid : std::array<InvalidTable, 3>{{
+             {table.dim, CUDNN_DATA_INT64, nullptr, CUDNN_STATUS_NOT_SUPPORTED_SHAPE},
+             {{2, 1, 2, 1}, CUDNN_DATA_INT32, nullptr, CUDNN_STATUS_BAD_PARAM_SHAPE_MISMATCH},
+             {table.dim, CUDNN_DATA_INT32, desc[4].value, CUDNN_STATUS_NOT_SUPPORTED_GRAPH_PATTERN}}}) {
+        Descriptor bad, op, graph;
+        describe_tensor(bad, invalid.dim, table.stride, invalid.type, ids[5], false, false, invalid.ragged);
+        require(finalize_graph(op, graph, bad) == invalid.status, "unexpected invalid page-table graph status");
+    }
+    Descriptor op, graph;
+    check(finalize_graph(op, graph, desc[5]));
+    BackendPlan built(session, graph);
+    const auto pack_with = [&](Descriptor &pack, void *pages) {
+        void *buffers[] = {q.data(), k.data(), v.data(), o.data(), lengths.data(), pages};
+        pack.create(CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR);
+        pack.set(CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS, CUDNN_TYPE_VOID_PTR, buffers, ids.size());
+        pack.set(CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS, CUDNN_TYPE_INT64, ids.data(), ids.size());
+        pack.finalize();
+    };
+    for (auto *t : {&q, &k})
+        for (int b = 0; b < 2; ++b)
+            for (int s = 0; s < t->dim[2]; ++s) t->write(t->host, t->offset(b, 0, s, 0), 0.0f);
+    const float values[3][2] = {{2, 4}, {10, 14}, {6, 8}};
+    for (int block = 0; block < 3; ++block)
+        for (int i = 0; i < 2; ++i) v.write(v.host, v.offset(block, 0, i, 0), values[block][i]);
+    const int32_t valid_lengths[] = {5, 2};
+    for (int b = 0; b < 2; ++b)
+        std::memcpy(&lengths.host[lengths.offset(b, 0, 0, 0)], &valid_lengths[b], sizeof(int32_t));
+    for (auto *t : tensors) t->upload();
+    Buffer short_table(sizeof(int32_t));
+    Descriptor short_pack, pack;
+    pack_with(short_pack, short_table.data);
+    require(cudnnBackendExecute(session.handle, built.plan.value, short_pack.value) == CUDNN_STATUS_BAD_PARAM_OUT_OF_BOUND,
+            "undersized device page table accepted");
+    check(cudaStreamSynchronize(session.stream));
+    o.verify(false);
+    pack_with(pack, table.data());
+    const int32_t maps[2][2][3] = {{{1, 2, 0}, {0, 1, 2}}, {{-1, 3, 0}, {3, -1, 0}}};
+    const float means[2][2] = {{8, 3}, {2, 0}};
+    for (int test = 0; test < 2; ++test) {
+        for (int b = 0; b < 2; ++b) {
+            for (int page = 0; page < 3; ++page)
+                std::memcpy(&table.host[table.offset(b, 0, page, 0)], &maps[test][b][page], sizeof(int32_t));
+            for (int row = 0; row < 2; ++row)
+                o.write(o.expected, o.offset(b, 0, row, 0), means[test][b]);
+        }
+        table.upload();
+        o.upload();
+        check(cudnnBackendExecute(session.handle, built.plan.value, pack.value));
+        check(cudaStreamSynchronize(session.stream));
+        for (auto *t : tensors) t->verify(t == &o);
+    }
+    // The last valid token in batch 0 underflows to zero probability. The
+    // dense FP32 multiply-add still propagates its NaN value through O.
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    for (int b = 0; b < 2; ++b) {
+        for (int row = 0; row < 2; ++row) {
+            q.write(q.host, q.offset(b, 0, row, 0), 1.0f);
+            o.write(o.expected, o.offset(b, 0, row, 0), nan);
+        }
+        for (int page = 0; page < 3; ++page)
+            std::memcpy(&table.host[table.offset(b, 0, page, 0)], &maps[0][b][page], sizeof(int32_t));
+    }
+    k.write(k.host, k.offset(0, 0, 4, 0), -1000.0f);
+    v.write(v.host, v.offset(0, 0, 0, 0), nan);
+    for (auto *t : tensors) t->upload();
+    check(cudnnBackendExecute(session.handle, built.plan.value, pack.value));
+    check(cudaStreamSynchronize(session.stream));
+    for (auto *t : tensors) t->verify(t == &o);
+    std::puts("PASS cuDNN Backend paged SDPA FP32, KV lengths only, partial and invalid pages, descriptor and buffer guards");
 }
 
 struct BandGraph {
@@ -715,7 +835,7 @@ void run_backend(const Session &session, Data &data, Gradients *gradients = null
     std::array<Descriptor, Gradients::COUNT> gradient_tensors;
     Descriptor dbias_tensor;
     const bool windowed = data.band.left >= 0 && data.band.right >= 0;
-    Descriptor op, backward, graph, engine, config, plan, pack;
+    Descriptor op, backward, graph, pack;
     if (run_forward) {
         op.create(CUDNN_BACKEND_OPERATION_SDPA_FWD_DESCRIPTOR);
         require(cudnnBackendFinalize(op.value) != CUDNN_STATUS_SUCCESS, "missing Q/K/V/O accepted");
@@ -865,18 +985,8 @@ void run_backend(const Session &session, Data &data, Gradients *gradients = null
         return;
     }
     graph.finalize();
-    const int64_t index = 0;
-    engine.create(CUDNN_BACKEND_ENGINE_DESCRIPTOR);
-    engine.set(CUDNN_ATTR_ENGINE_OPERATION_GRAPH, CUDNN_TYPE_BACKEND_DESCRIPTOR, &graph.value);
-    engine.set(CUDNN_ATTR_ENGINE_GLOBAL_INDEX, CUDNN_TYPE_INT64, &index);
-    engine.finalize();
-    config.create(CUDNN_BACKEND_ENGINECFG_DESCRIPTOR);
-    config.set(CUDNN_ATTR_ENGINECFG_ENGINE, CUDNN_TYPE_BACKEND_DESCRIPTOR, &engine.value);
-    config.finalize();
-    plan.create(CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR);
-    plan.set(CUDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG, CUDNN_TYPE_BACKEND_DESCRIPTOR, &config.value);
-    plan.set(CUDNN_ATTR_EXECUTION_PLAN_HANDLE, CUDNN_TYPE_HANDLE, &session.handle);
-    plan.finalize();
+    BackendPlan built(session, graph);
+    const Descriptor &plan = built.plan;
     int64_t bytes = 0, returned = 0;
     check(cudnnBackendGetAttribute(plan.value, CUDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE,
                                    CUDNN_TYPE_INT64, 1, &returned, &bytes));
@@ -955,28 +1065,138 @@ fe::DataType_t frontend_type(const Tensor &tensor) {
     if (tensor.type == CUDNN_DATA_BFLOAT16) return fe::DataType_t::BFLOAT16;
     throw std::runtime_error("unsupported SDPA bias tensor type");
 }
-void run_frontend(const Session &session, Data &data, fe::DataType_t type,
-                  fe::AttentionImplementation_t bias_implementation = fe::AttentionImplementation_t::COMPOSITE) {
-    fe::graph::Graph graph;
+
+struct PageCache {
+    Tensor &dense;
+    const int block_size, pages, rotation;
+    Tensor storage, table;
+
+    PageCache(Tensor &source, int size, int shift)
+        : dense(source), block_size(size), pages((source.dim[2] + size - 1) / size), rotation(shift),
+          storage({B * pages, source.dim[1], size, source.dim[3]}, source.type, source.width),
+          table({B, 1, pages, 1}, CUDNN_DATA_INT32, sizeof(int32_t), 2) {
+        for (int b = 0; b < B; ++b)
+            for (int s = 0; s < pages * size; ++s) {
+                const int block = physical(b, s / size);
+                for (int h = 0; h < dense.dim[1]; ++h)
+                    std::memcpy(&storage.host[storage.offset(block, h, s % size, 0)],
+                                &dense.host[dense.offset(b, h, s % dense.dim[2], 0)],
+                                dense.dim[3] * dense.width);
+            }
+        storage.upload();
+    }
+    int physical(int batch, int page) const {
+        return (B * pages - 1 - (batch * pages + page) + rotation) % (B * pages);
+    }
+    void remap(int phase) {
+        for (int b = 0; b < B; ++b)
+            for (int page = 0; page < pages; ++page) {
+                const int owner = phase && page == 0 ? 0 : b;
+                const int32_t block = physical(owner, (page + phase) % pages);
+                std::memcpy(&table.host[table.offset(b, 0, page, 0)], &block, sizeof(block));
+                for (int i = 0; i < block_size && page * block_size + i < dense.dim[2]; ++i)
+                    for (int h = 0; h < dense.dim[1]; ++h)
+                        std::memcpy(&dense.host[dense.offset(b, h, page * block_size + i, 0)],
+                                    &storage.host[storage.offset(block, h, i, 0)], dense.dim[3] * dense.width);
+            }
+        dense.upload();
+    }
+};
+
+template <class Execute, class DenseExecute>
+void check_paged_replays(const Session &session, Data &data, PageCache *key, PageCache *value,
+                         Execute execute, DenseExecute execute_dense) {
+    cudaStream_t producer{};
+    cudaEvent_t ready{};
+    cudaGraph_t graph{};
+    cudaGraphExec_t exec{};
+    check(cudaStreamCreateWithFlags(&producer, cudaStreamNonBlocking));
+    check(cudaEventCreateWithFlags(&ready, cudaEventDisableTiming));
+    check(cudaStreamBeginCapture(session.stream, cudaStreamCaptureModeThreadLocal));
+    execute();
+    check(cudaStreamEndCapture(session.stream, &graph));
+    size_t nodes = 0;
+    check(cudaGraphGetNodes(graph, nullptr, &nodes));
+    require(nodes == 1, "expected one fused paged attention kernel");
+    check(cudaGraphInstantiate(&exec, graph, 0));
+    std::vector<Tensor *> outputs{&data.o};
+    if (data.stats) outputs.push_back(&data.stats_out);
+    if (data.score_stats) {
+        outputs.push_back(&data.max_out);
+        outputs.push_back(&data.sum_out);
+    }
+    const auto read_outputs = [&] {
+        std::vector<std::vector<unsigned char>> result;
+        for (const auto *tensor : outputs) {
+            auto &bytes = result.emplace_back(tensor->host.size());
+            check(cudaMemcpy(bytes.data(), tensor->buffer.data, bytes.size(), cudaMemcpyDeviceToHost));
+        }
+        return result;
+    };
+    std::vector<unsigned char> previous;
+    for (int phase : {0, 1, 2}) {
+        if (key) key->remap(phase);
+        if (value) value->remap(phase);
+        data.make_reference();
+        require(phase == 0 || previous != data.o.expected, "changing the page table did not change the CPU reference");
+        previous = data.o.expected;
+        data.reset_outputs();
+        execute_dense();
+        check(cudaStreamSynchronize(session.stream));
+        const auto dense_results = read_outputs();
+        data.reset_outputs();
+        for (auto *cache : {key, value}) {
+            if (!cache) continue;
+            auto &table = cache->table;
+            check(cudaMemcpyAsync(table.buffer.data, table.host.data(), table.host.size(),
+                                  cudaMemcpyHostToDevice, producer));
+        }
+        check(cudaEventRecord(ready, producer));
+        check(cudaStreamWaitEvent(session.stream, ready, 0));
+        if (phase) check(cudaGraphLaunch(exec, session.stream));
+        else execute();
+        check(cudaStreamSynchronize(session.stream));
+        require(read_outputs() == dense_results, "paged and dense attention results differ");
+        data.verify(true);
+        for (auto *cache : {key, value})
+            if (cache) { cache->storage.verify(false); cache->table.verify(false); }
+    }
+    check(cudaGraphExecDestroy(exec));
+    check(cudaGraphDestroy(graph));
+    check(cudaEventDestroy(ready));
+    check(cudaStreamDestroy(producer));
+}
+
+int64_t build_frontend(const Session &session, Data &data, fe::DataType_t type,
+                       fe::AttentionImplementation_t bias_implementation,
+                       PageCache *key_cache, PageCache *value_cache,
+                       fe::graph::Graph &graph, std::unordered_map<int64_t, void *> &bindings) {
     graph.set_io_data_type(type).set_intermediate_data_type(fe::DataType_t::FLOAT)
          .set_compute_data_type(fe::DataType_t::FLOAT);
-    std::unordered_map<int64_t, void *> bindings;
     auto set_layout = [](fe::graph::Tensor_attributes &attr, const Tensor &t, fe::DataType_t dtype, int role) {
         attr.set_data_type(dtype).set_dim({t.dim.begin(), t.dim.end()})
             .set_stride({t.stride.begin(), t.stride.end()}).set_uid(100 + role);
     };
-    auto input = [&](int role, fe::DataType_t dtype) {
-        const auto &tensor = *data.tensors[role];
+    auto bind = [&](const Tensor &tensor, int role, fe::DataType_t dtype) {
         fe::graph::Tensor_attributes attributes;
         set_layout(attributes, tensor, dtype, role);
         bindings[100 + role] = tensor.data();
         return graph.tensor(attributes);
     };
+    auto input = [&](int role, fe::DataType_t dtype) {
+        if (role == K && key_cache) return bind(key_cache->storage, role, dtype);
+        if (role == V && value_cache) return bind(value_cache->storage, role, dtype);
+        return bind(*data.tensors[role], role, dtype);
+    };
     auto options = fe::graph::SDPA_attributes().set_name("attention").set_attn_scale(data.scale)
         .set_generate_stats(data.stats).set_stats_use_log2(data.log2);
-    if (data.bias_enabled || data.sink_enabled) {
+    if (data.bias_enabled || data.sink_enabled || key_cache || value_cache ||
+        bias_implementation == fe::AttentionImplementation_t::UNIFIED) {
         options.set_implementation(bias_implementation);
     }
+    if (key_cache) options.set_paged_attention_k_table(bind(key_cache->table, 17, fe::DataType_t::INT32));
+    if (value_cache) options.set_paged_attention_v_table(bind(value_cache->table, 18, fe::DataType_t::INT32));
+    if (key_cache || value_cache) options.set_paged_attention_max_seq_len_kv(data.sk);
     if (data.bias_enabled) {
         fe::graph::Tensor_attributes attributes;
         set_layout(attributes, data.bias, frontend_type(data.bias), 15);
@@ -1031,8 +1251,31 @@ void run_frontend(const Session &session, Data &data, fe::DataType_t type,
     check(graph.get_workspace_size(bytes));
     if (!data.bias_enabled && !data.sink_enabled)
         require(bytes == 0, "fused SDPA unexpectedly requested workspace");
-    Buffer workspace((size_t)bytes);
-    execute_and_capture(session, data, [&] { check(graph.execute(session.handle, bindings, workspace.data)); });
+    return bytes;
+}
+
+void run_frontend(const Session &session, Data &data, fe::DataType_t type,
+                  fe::AttentionImplementation_t bias_implementation = fe::AttentionImplementation_t::COMPOSITE,
+                  PageCache *key_cache = nullptr, PageCache *value_cache = nullptr) {
+    fe::graph::Graph graph;
+    std::unordered_map<int64_t, void *> bindings;
+    Buffer workspace(build_frontend(session, data, type, bias_implementation, key_cache, value_cache,
+                                    graph, bindings));
+    const auto execute = [&] { check(graph.execute(session.handle, bindings, workspace.data)); };
+    if (key_cache || value_cache) {
+        fe::graph::Graph dense;
+        std::unordered_map<int64_t, void *> dense_bindings;
+        Buffer dense_workspace(build_frontend(session, data, type, bias_implementation, nullptr, nullptr,
+                                              dense, dense_bindings));
+        check_paged_replays(session, data, key_cache, value_cache, execute,
+                            [&] { check(dense.execute(session.handle, dense_bindings, dense_workspace.data)); });
+        std::printf("PASS NVIDIA Frontend paged SDPA %s, %s, %sdense equivalence and two remapped CUDA Graph replays\n",
+                    type == fe::DataType_t::HALF ? "FP16" : "BF16",
+                    key_cache && value_cache ? "K and V" : key_cache ? "K only" : "V only",
+                    data.bias_enabled && data.sink_enabled ? "bias and sink, " : "");
+        return;
+    }
+    execute_and_capture(session, data, execute);
     if (data.bias_enabled || data.sink_enabled) {
         const char *implementation = bias_implementation == fe::AttentionImplementation_t::UNIFIED
             ? "Unified" : "COMPOSITE";
@@ -1069,6 +1312,14 @@ void run_frontend(const Session &session, Data &data, fe::DataType_t type,
                 data.stats ? (data.log2 ? "base-2 LSE" : "natural LSE") :
                 data.score_stats ? "row maximum and sum of exponentials" : "inference");
 }
+void run_paged_attention(const Session &session, Data &data, fe::DataType_t type,
+                         int key_block_size, int value_block_size) {
+    std::unique_ptr<PageCache> key, value;
+    if (key_block_size) key = std::make_unique<PageCache>(data.k, key_block_size, 1);
+    if (value_block_size) value = std::make_unique<PageCache>(data.v, value_block_size, 3);
+    run_frontend(session, data, type, fe::AttentionImplementation_t::UNIFIED, key.get(), value.get());
+}
+
 void run_frontend_backward(const Session &session, Data &data, Gradients &gradients,
                            fe::DataType_t storage, bool deterministic, bool unified_forward = false) {
     fe::graph::Graph graph;
@@ -1195,7 +1446,13 @@ void run_frontend_backward(const Session &session, Data &data, Gradients &gradie
 int main() {
     try {
         const Session session;
+        int device = 0, major = 0, minor = 0;
+        check(cudaGetDevice(&device));
+        check(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device));
+        check(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device));
+        std::printf("SDPA device %d, compute capability %d.%d\n", device, major, minor);
 #ifndef NVK_TEST_FRONTEND
+        check_paged_backend(session);
         Data dense(CUDNN_DATA_FLOAT, 144, 1.0f, false, false, false, false);
         run_backend(session, dense);
         Data masked(CUDNN_DATA_FLOAT, 33, -0.37f, true, true, false, true);
@@ -1235,6 +1492,19 @@ int main() {
         run_backend(session, backend_sink, &backend_sink_gradients);
 #else
         select_libraries();
+        Data paged_keys(CUDNN_DATA_HALF, D, 0.015625f, true, true, false, false,
+                        false, {}, {257, 93});
+        run_paged_attention(session, paged_keys, fe::DataType_t::HALF, 64, 0);
+        Data paged_values(CUDNN_DATA_BFLOAT16, D, 0.0078125f, false, true, false, false,
+                          false, {}, {246, 0});
+        run_paged_attention(session, paged_values, fe::DataType_t::BFLOAT16, 0, 32);
+        Data paged_pair(CUDNN_DATA_HALF, D, 0.015625f, true, true, false, false,
+                        false, {true, 91, 0}, {249, 185});
+        run_paged_attention(session, paged_pair, fe::DataType_t::HALF, 64, 48);
+        Data paged_bias_sink(CUDNN_DATA_HALF, D, 0.015625f, true, true, false, false,
+                             true, {}, {257, 93}, SQ, HK, HV, {}, true, {1, H, 1, SK});
+        paged_bias_sink.enable_sink();
+        run_paged_attention(session, paged_bias_sink, fe::DataType_t::HALF, 32, 64);
         Data f16(CUDNN_DATA_HALF, D, 0.375f, false, false, false, false);
         run_frontend(session, f16, fe::DataType_t::HALF);
         Data padded(CUDNN_DATA_HALF, D, 0.1875f, true, true, false, false);

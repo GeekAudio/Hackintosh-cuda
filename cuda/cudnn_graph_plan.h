@@ -140,6 +140,9 @@ typedef struct nvk_cudnn_graph_node_view {
     nvk_cudnn_tensor_view sdpa_scale;
     nvk_cudnn_tensor_view sdpa_seq_q;
     nvk_cudnn_tensor_view sdpa_seq_kv;
+    nvk_cudnn_tensor_view sdpa_page_k, sdpa_page_v;
+    int64_t sdpa_score_length;
+    uint32_t sdpa_kv_length;
     nvk_cudnn_sdpa_band_view sdpa_bands[NVK_SDPA_BAND_SIDES];
     bool sdpa_stats_log2;
     nvk_cudnn_tensor_view sdpa_dq, sdpa_dk, sdpa_dv, sdpa_dout, sdpa_dbias;
@@ -221,6 +224,8 @@ enum {
     NVK_CUDNN_GRAPH_SDPA_DBIAS,
     NVK_CUDNN_GRAPH_SDPA_SINK,
     NVK_CUDNN_GRAPH_SDPA_DSINK,
+    NVK_CUDNN_GRAPH_SDPA_PAGE_K,
+    NVK_CUDNN_GRAPH_SDPA_PAGE_V,
     NVK_CUDNN_GRAPH_TENSOR_ROLES
 };
 
@@ -243,7 +248,8 @@ static inline nvk_cudnn_tensor_view *nvk_cudnn_graph_tensor_at(
         &node->sdpa_composite_padding_fill, &node->sdpa_dropout_seed,
         &node->sdpa_dropout_offset, &node->sdpa_dropout_dump,
         &node->sdpa_composite_dropout_scale, &node->pointwise_t,
-        &node->sdpa_bias, &node->sdpa_dbias, &node->sdpa_sink, &node->sdpa_dsink};
+        &node->sdpa_bias, &node->sdpa_dbias, &node->sdpa_sink, &node->sdpa_dsink,
+        &node->sdpa_page_k, &node->sdpa_page_v};
     return roles[role];
 }
 

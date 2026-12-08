@@ -114,7 +114,7 @@ static bool descriptor_has_attribute(cudnnBackendDescriptorType_t type,
   case CUDNN_BACKEND_OPERATION_SDPA_FWD_DESCRIPTOR:
     return (name >= CUDNN_ATTR_OPERATION_SDPA_FWD_QDESC &&
             name <= CUDNN_ATTR_OPERATION_SDPA_FWD_SCALEDESC) ||
-           (name >= CUDNN_ATTR_OPERATION_SDPA_FWD_SEQ_LEN_QDESC &&
+           (name >= CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_KDESC &&
             name <= CUDNN_ATTR_OPERATION_SDPA_FWD_DROPOUT_PROBABILITY);
   case CUDNN_BACKEND_OPERATION_SDPA_BWD_DESCRIPTOR:
     return (name >= CUDNN_ATTR_OPERATION_SDPA_BWD_QDESC &&
@@ -329,6 +329,8 @@ static bool get_attribute_schema(cudnnBackendAttributeName_t name,
   case CUDNN_ATTR_OPERATION_SDPA_FWD_ODESC:
   case CUDNN_ATTR_OPERATION_SDPA_FWD_STATSDESC:
   case CUDNN_ATTR_OPERATION_SDPA_FWD_SCALEDESC:
+  case CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_KDESC:
+  case CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_VDESC:
   case CUDNN_ATTR_OPERATION_SDPA_FWD_SEQ_LEN_QDESC:
   case CUDNN_ATTR_OPERATION_SDPA_FWD_SEQ_LEN_KVDESC:
   case CUDNN_ATTR_OPERATION_SDPA_FWD_SUBGRAPH:
@@ -1427,10 +1429,12 @@ static cudnnStatus_t validate_required_attributes(
     REQUIRE_ATTR(CUDNN_ATTR_OPERATION_SDPA_FWD_ODESC);
     const bool seq_q = find_attribute(entry, CUDNN_ATTR_OPERATION_SDPA_FWD_SEQ_LEN_QDESC) != NULL;
     const bool seq_kv = find_attribute(entry, CUDNN_ATTR_OPERATION_SDPA_FWD_SEQ_LEN_KVDESC) != NULL;
+    const bool paged = find_attribute(entry, CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_KDESC) ||
+                       find_attribute(entry, CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_VDESC);
     const bool subgraph = find_attribute(entry, CUDNN_ATTR_OPERATION_SDPA_FWD_SUBGRAPH) != NULL;
     const bool input_uid = find_attribute(entry, CUDNN_ATTR_OPERATION_SDPA_FWD_SUBGRAPH_INPUT_UID) != NULL;
     const bool output_uid = find_attribute(entry, CUDNN_ATTR_OPERATION_SDPA_FWD_SUBGRAPH_OUTPUT_UID) != NULL;
-    if (seq_q != seq_kv || subgraph != input_uid || subgraph != output_uid ||
+    if ((paged ? !seq_kv : seq_q != seq_kv) || subgraph != input_uid || subgraph != output_uid ||
         (find_attribute(entry, CUDNN_ATTR_OPERATION_SDPA_FWD_STATSDESC) &&
          find_attribute(entry, CUDNN_ATTR_OPERATION_SDPA_FWD_SOFTMAX_DESC)))
       return CUDNN_STATUS_BAD_PARAM;

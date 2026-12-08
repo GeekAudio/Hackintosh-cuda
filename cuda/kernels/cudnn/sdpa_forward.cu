@@ -27,12 +27,28 @@ DEVICE float reduce(float value, float *scratch, bool maximum) {
   return result;
 }
 
+DEVICE uint64_t cache_row(const nvk_cudnn_sdpa_forward_params &p, unsigned tensor,
+                          const nvk_cudnn_sdpa_page_table &table, uint64_t batch,
+                          unsigned head, unsigned token) {
+  if (!table.address)
+    return row_offset(p, tensor, batch, head, token);
+  const unsigned page = token / table.block_size;
+  const uint64_t index = batch * table.batch_stride + page * table.page_stride;
+  const int32_t block = ((const int32_t *)table.address)[index];
+  if (block < 0 || (uint32_t)block >= table.block_count)
+    return UINT64_MAX;
+  return row_offset(p, tensor, (uint32_t)block, head, token % table.block_size);
+}
+
+template<bool Paged>
 DEVICE void sdpa_forward_impl(
     const nvk_cudnn_sdpa_forward_params &p,
     const nvk_cudnn_sdpa_bias_tensor *bias,
-    const nvk_cudnn_sdpa_forward_sink_params *sink) {
+    const nvk_cudnn_sdpa_forward_sink_params *sink,
+    const nvk_cudnn_sdpa_forward_paged_params *pages) {
   __attribute__((shared)) float scratch[NVK_CUDNN_SDPA_THREADS];
   __attribute__((shared)) float probabilities[NVK_CUDNN_SDPA_THREADS];
+  __attribute__((shared)) uint64_t value_rows[NVK_CUDNN_SDPA_THREADS];
   const unsigned lane = threadIdx.x;
   const unsigned column = blockIdx.y * NVK_CUDNN_SDPA_THREADS + lane;
   const unsigned row = blockIdx.x;
@@ -60,9 +76,20 @@ DEVICE void sdpa_forward_impl(
   for (uint64_t tile = first; tile < last; tile += NVK_CUDNN_SDPA_THREADS) {
     const uint64_t token = tile + lane;
     float score = -__builtin_inff();
-    if (token < last) {
+    bool active = token < last;
+    uint64_t offset = 0;
+    if (active) {
+      if constexpr (Paged) {
+        offset = cache_row(p, NVK_SDPA_K, pages->k, batch, key_head, (unsigned)token);
+        const uint64_t v = cache_row(p, NVK_SDPA_V, pages->v, batch, value_head, (unsigned)token);
+        active = offset != UINT64_MAX && v != UINT64_MAX;
+        value_rows[lane] = active ? v : UINT64_MAX;
+      } else {
+        offset = row_offset(p, NVK_SDPA_K, batch, key_head, (unsigned)token);
+      }
+    }
+    if (active) {
       score = 0.0f;
-      const uint64_t offset = row_offset(p, NVK_SDPA_K, batch, key_head, (unsigned)token);
       for (unsigned d = 0; d < p.qk_depth; ++d) {
         const float q = load_value(p.addresses[NVK_SDPA_Q],
             q_offset + d * p.strides[NVK_SDPA_Q][3], p.types[NVK_SDPA_Q]);
@@ -82,7 +109,7 @@ DEVICE void sdpa_forward_impl(
     const float new_max = max_value(row_max, tile_max);
     const bool empty_row = new_max == -__builtin_inff();
     const float previous_weight = row_sum == 0.0f ? 0.0f : exp_value(row_max - new_max);
-    const float weight = token < last && !empty_row ? exp_value(score - new_max) : 0.0f;
+    const float weight = active && !empty_row ? exp_value(score - new_max) : 0.0f;
     probabilities[lane] = token < last && dropout_keep(rng, (uint64_t)row * p.kv_length + token)
         ? weight * rng.inverse_keep : 0.0f;
     row_sum = row_sum * previous_weight + reduce(weight, scratch, false);
@@ -91,11 +118,14 @@ DEVICE void sdpa_forward_impl(
     if (column < p.value_depth) {
       weighted_value *= previous_weight;
       for (unsigned i = 0; i < NVK_CUDNN_SDPA_THREADS && tile + i < last; ++i) {
-        if ((p.dropout.seed_address || (bias && bias->address)) &&
-            probabilities[i] == 0.0f)
+        if constexpr (Paged) {
+          if (value_rows[i] == UINT64_MAX)
+            continue;
+        }
+        if ((p.dropout.seed_address || (bias && bias->address)) && probabilities[i] == 0.0f)
           continue;
-        const uint64_t offset = row_offset(p, NVK_SDPA_V, batch, value_head,
-                                           (unsigned)(tile + i));
+        const uint64_t offset = Paged ? value_rows[i] :
+            row_offset(p, NVK_SDPA_V, batch, value_head, (unsigned)(tile + i));
         const float v = load_value(p.addresses[NVK_SDPA_V],
             offset + column * p.strides[NVK_SDPA_V][3], p.types[NVK_SDPA_V]);
         const float probability = probabilities[i];
@@ -129,15 +159,20 @@ DEVICE void sdpa_forward_impl(
 
 extern "C" __global__ void
 nvk_cudnn_sdpa_forward(nvk_cudnn_sdpa_forward_params p) {
-  sdpa_forward_impl(p, nullptr, nullptr);
+  sdpa_forward_impl<false>(p, nullptr, nullptr, nullptr);
 }
 
 extern "C" __global__ void
 nvk_cudnn_sdpa_forward_bias_v1(nvk_cudnn_sdpa_forward_bias_params p) {
-  sdpa_forward_impl(p.base, &p.bias, nullptr);
+  sdpa_forward_impl<false>(p.base, &p.bias, nullptr, nullptr);
 }
 
 extern "C" __global__ void
 nvk_cudnn_sdpa_forward_sink_v1(nvk_cudnn_sdpa_forward_sink_params p) {
-  sdpa_forward_impl(p.base.base, &p.base.bias, &p);
+  sdpa_forward_impl<false>(p.base.base, &p.base.bias, &p, nullptr);
+}
+
+extern "C" __global__ void
+nvk_cudnn_sdpa_forward_paged_v1(nvk_cudnn_sdpa_forward_paged_params p) {
+  sdpa_forward_impl<true>(p.base.base.base, &p.base.base.bias, &p.base, &p);
 }

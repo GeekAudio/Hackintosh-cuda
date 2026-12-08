@@ -69,7 +69,18 @@ typedef struct nvk_cudnn_sdpa_forward_sink_params {
   uint64_t sink_head_stride; // Float elements; zero broadcasts one sink to all heads.
 } nvk_cudnn_sdpa_forward_sink_params;
 
+typedef struct nvk_cudnn_sdpa_page_table {
+  uint64_t address, batch_stride, page_stride;
+  uint32_t block_size, block_count;
+} nvk_cudnn_sdpa_page_table;
+
+typedef struct nvk_cudnn_sdpa_forward_paged_params {
+  nvk_cudnn_sdpa_forward_sink_params base;
+  nvk_cudnn_sdpa_page_table k, v;
+} nvk_cudnn_sdpa_forward_paged_params;
+
 #ifdef __cplusplus
+static_assert(sizeof(nvk_cudnn_sdpa_forward_paged_params) == 704, "SDPA paged launch ABI");
 static_assert(sizeof(nvk_cudnn_sdpa_forward_params) == 576, "SDPA launch ABI");
 static_assert(offsetof(nvk_cudnn_sdpa_forward_params, bands) == 384, "SDPA band offsets");
 static_assert(sizeof(nvk_cudnn_sdpa_bias_tensor) == 48, "SDPA bias tensor ABI");
@@ -79,6 +90,7 @@ static_assert(sizeof(nvk_cudnn_sdpa_forward_sink_params) == 640, "SDPA forward s
 static_assert(offsetof(nvk_cudnn_sdpa_forward_sink_params, sink_address) == 624, "SDPA forward sink address offset");
 static_assert(offsetof(nvk_cudnn_sdpa_forward_sink_params, sink_head_stride) == 632, "SDPA forward sink stride offset");
 #else
+_Static_assert(sizeof(nvk_cudnn_sdpa_forward_paged_params) == 704, "SDPA paged launch ABI");
 _Static_assert(sizeof(nvk_cudnn_sdpa_forward_params) == 576, "SDPA launch ABI");
 _Static_assert(offsetof(nvk_cudnn_sdpa_forward_params, bands) == 384, "SDPA band offsets");
 _Static_assert(sizeof(nvk_cudnn_sdpa_bias_tensor) == 48, "SDPA bias tensor ABI");

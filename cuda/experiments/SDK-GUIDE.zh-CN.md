@@ -155,11 +155,13 @@ v7 前向和后向算法查询返回一个决定因素 FMA 每个方向的候选
 使用 `make -C cuda test-cudnn-norm` 或 SDK 的 `bin/cudnn_norm` 来运行后端检查。 SDK 默认会装入捆绑的规范 cubin。 `NVK_CUDNN_NORM_FORWARD_CUBIN` 覆盖镜像路径。 使用 `make -C cuda test-cudnn-norm-backward` 或 `bin/cudnn_norm_backward` 来进行渐变检查。 其镜像覆盖为 `NVK_CUDNN_NORM_BACKWARD_CUBIN`。 [普通化图支持](SDK-API-VALIDATION.md#cudnn-layernorm-and-rmsnorm-forward)
 
 <a id="cudnn-scaled-dot-product-attention"></a>
-### cuDNN 缩放的点积关注
+### cuDNN 缩放点积注意力
 
-统一的 SDPA 前方操作使用 FP32 累积值，包括 FP32、 FP16 或 BF16 阵列存储量。 它支持密集和分组的阵列注意、 可选的垫线设备序列长度、 左上角和右下角因果或滑动窗口遮罩、 主机或设备焦距以及 FP32 软式数据。 后端后端描述符消耗了已保存的 O 和自然log LSE 来生成 dQ、 dK 和 dV。输入和梯度使用句柄流支持 CUDA Graph捕获。
+Unified SDPA 的前向计算支持 FP32、FP16 和 BF16 张量，统一用 FP32 累加。它支持连续缓存、分组查询注意力、以设备序列长度控制的 padding、左上或右下对齐的因果掩码和滑动窗口、主机或设备端缩放系数，以及 FP32 softmax 统计量。Backend 反向描述符读取保存的 O 和自然对数 LSE，计算 dQ、dK 和 dV。前向和反向运算均在句柄所选的流上执行，并支持 CUDA Graph 捕获。
 
-在后端测试中使用 `make -C cuda test-cudnn-sdpa` 或 SDK 的 `bin/cudnn_sdpa`。 在 NVIDIA 前端前端前向和后向测试中，`make -C cuda test-cudnn-sdpa-frontend` 使用下方的标记，包括下面的标记。 [SDPA图覆盖率](SDK-API-VALIDATION.md#cudnn-scaled-dot-product-attention-forward)
+在 `sm_86` 上，前向推理可以给 K、V 分别启用分页缓存。在 NVIDIA Frontend 中选择 `UNIFIED`，启用 padding mask，绑定 Q 和 KV 长度，然后用 `set_paged_attention_k_table` 或 `set_paged_attention_v_table` 绑定相应的设备端 INT32 页表。用 `set_paged_attention_max_seq_len_kv` 指定逻辑最大 KV 长度。未绑定页表的一侧使用普通连续缓存。
+
+从源码运行 `make -C cuda test-cudnn-sdpa`，或运行 SDK 内的 `bin/cudnn_sdpa` 验证 Backend。使用下节的官方头文件参数运行 `make -C cuda test-cudnn-sdpa-frontend`，可验证 NVIDIA Frontend 的前向和反向运算。 [SDPA 接口和实测范围](SDK-API-VALIDATION.zh-CN.md#cudnn-scaled-dot-product-attention-forward)
 
 <a id="using-the-nvidia-cudnn-c-frontend"></a>
 ### 使用 NVIDIA cuDNN C++ 前端

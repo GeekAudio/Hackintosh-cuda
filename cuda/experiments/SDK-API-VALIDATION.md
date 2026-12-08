@@ -1354,6 +1354,19 @@ Bottom-right alignment can use either fixed sequence lengths or per-batch
 device lengths. With the sink absent or disabled, fully masked rows yield
 zero output and negative infinity for log-sum-exp.
 
+On the RTX 3080 (`sm_86`), unified forward attention can read K, V or
+both from paged caches. Each paged operand has its own physical pool
+`[num_blocks, heads, block_size, depth]` and a device INT32 page table
+`[batch, 1, ceil(max_kv_length / block_size), 1]`. Bind the tables with
+`CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_KDESC` and
+`CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_VDESC`. For token `t`, the
+table entry at `t / block_size` selects a physical block and
+`t % block_size` selects the token within it. K and V may use different
+block sizes, and multiple sequences may reference the same block.
+The Backend requires device KV lengths for paging. With NVIDIA Frontend,
+select `UNIFIED`, set the padding mask and both length tensors, and set
+`set_paged_attention_max_seq_len_kv` when the final page is partially used.
+
 The embedded score graph can add a rank-4 bias after the QK scale
 and before optional diagonal band masks. Each bias axis may match the
 score tensor or broadcast a singleton. The bias may use FP32 or the
@@ -1369,8 +1382,9 @@ bindings are preserved during CUDA Graph capture and replay. This surface
 covers dense, padding-masked, causal, and sliding-window forward attention.
 Embedded diagonal band masks use by-value bounds and a by-value negative
 infinity fill. Seeded Bernoulli dropout accepts device INT64 seed and offset and an optional
-FP32 RNG dump. Arbitrary score modifiers, paged or block-sparse attention,
-and FP8 remain outside the unified forward surface.
+FP32 RNG dump. The paged path uses fixed-stride tensors. Packed ragged
+offsets, the standalone paged-cache-load operation, arbitrary score
+modifiers, block-sparse attention and FP8 are outside this coverage.
 
 The RTX 3080 tests compare FP32 Backend and NVIDIA Frontend v1.33.0
 FP16/BF16 results with a double-precision CPU reference built from the
@@ -1386,6 +1400,17 @@ FP32 broadcast bias and a fully masked head, and BF16 attention with BF16
 bias followed by a causal band. They check the forward output and
 log-sum-exp during direct execution and CUDA Graph replay. The FP16 case
 also verifies row maxima and sums of exponentials.
+
+The paged Frontend tests compare each output, including available
+statistics and padding, byte for byte with dense GPU attention over the
+same logical tokens. They also check a double-precision CPU reference.
+After capture, another CUDA stream uploads two different page maps. Each
+replay must match its own dense control. Tests cover padded table strides,
+a shared prefix block, different K/V head counts, a partial final block,
+an empty sequence, a sliding window and broadcast bias with an attention
+sink. The raw Backend FP32 test supplies
+only KV lengths, checks the result for invalid block IDs and verifies
+that an undersized table binding is rejected before any output write.
 [Test source](../tests/cudnn_sdpa.cpp) · [NVIDIA Backend graph API](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.28.0/api/cudnn-graph-library.html#cudnn-backend-operation-sdpa-fwd-descriptor)
 
 ### cuDNN Backend Softmax and composite attention forward

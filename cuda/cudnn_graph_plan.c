@@ -946,6 +946,16 @@ static bool sdpa_shape(const nvk_cudnn_tensor_view *tensor,
         tensor->dimensions[3] == depth;
 }
 
+static bool sdpa_score_shape(const nvk_cudnn_tensor_view *tensor, const nvk_cudnn_tensor_view *q,
+                             int64_t *key_length)
+{
+    if (!sdpa_shape(tensor, q->dimensions[0], q->dimensions[1], q->dimensions[2],
+                    *key_length ? *key_length : tensor->dimensions[3]))
+        return false;
+    *key_length = tensor->dimensions[3];
+    return true;
+}
+
 static bool sdpa_broadcast_tensor_layout(const nvk_cudnn_tensor_view *tensor)
 {
     if (!tensor || tensor->rank != 4)
@@ -1037,7 +1047,7 @@ static cudnnStatus_t get_sdpa_score_operations(
 static cudnnStatus_t read_sdpa_score_add(
     cudnnBackendDescriptor_t op, CUcontext context,
     cudnnBackendDescriptor_t *tensors, const nvk_cudnn_tensor_view *q,
-    const nvk_cudnn_tensor_view *k, nvk_cudnn_tensor_view endpoints[2])
+    int64_t *score_length, nvk_cudnn_tensor_view endpoints[2])
 {
     struct cudnnBackendDescriptorStruct *entry = NULL, *parameters = NULL;
     cudnnStatus_t status = nvk_cudnn_backend_lookup(
@@ -1130,12 +1140,10 @@ static cudnnStatus_t read_sdpa_score_add(
         read_tensor(output_descriptor, false, false, &endpoints[1]) != CUDNN_STATUS_SUCCESS)
         return CUDNN_STATUS_NOT_SUPPORTED_GRAPH_PATTERN;
     endpoints[0] = operand_views[score_operand];
-    const int64_t dimensions[] = {q->dimensions[0], q->dimensions[1], q->dimensions[2],
-                                  k->dimensions[2]};
     if (!endpoints[0].is_virtual || endpoints[0].data_type != CUDNN_DATA_FLOAT ||
         !endpoints[1].is_virtual || endpoints[1].data_type != CUDNN_DATA_FLOAT ||
-        !sdpa_shape(&endpoints[0], dimensions[0], dimensions[1], dimensions[2], dimensions[3]) ||
-        !sdpa_shape(&endpoints[1], dimensions[0], dimensions[1], dimensions[2], dimensions[3]) ||
+        !sdpa_score_shape(&endpoints[0], q, score_length) ||
+        !sdpa_score_shape(&endpoints[1], q, score_length) ||
         endpoints[0].uid == endpoints[1].uid)
         return CUDNN_STATUS_NOT_SUPPORTED_GRAPH_PATTERN;
     const nvk_cudnn_tensor_view *bias = &operand_views[bias_operand];
@@ -1168,7 +1176,7 @@ static cudnnStatus_t read_sdpa_band_inputs(cudnnBackendDescriptor_t op, bool lef
 static cudnnStatus_t read_sdpa_score_subgraph(cudnnBackendDescriptor_t sdpa,
                                              cudnnBackendDescriptor_t graph,
                                              CUcontext context, cudnnBackendDescriptor_t *tensors,
-                                             bool backward)
+                                             bool backward, int64_t *score_length)
 {
     struct cudnnBackendDescriptorStruct *entry = NULL;
     cudnnStatus_t status = nvk_cudnn_backend_lookup(
@@ -1199,11 +1207,8 @@ static cudnnStatus_t read_sdpa_score_subgraph(cudnnBackendDescriptor_t sdpa,
     if (input_uid == output_uid)
         return CUDNN_STATUS_BAD_PARAM;
 
-    nvk_cudnn_tensor_view q = {0}, k = {0};
+    nvk_cudnn_tensor_view q = {0};
     status = read_tensor(tensors[0], false, true, &q);
-    if (status != CUDNN_STATUS_SUCCESS)
-        return status;
-    status = read_tensor(tensors[1], false, true, &k);
     if (status != CUDNN_STATUS_SUCCESS)
         return status;
 
@@ -1215,7 +1220,7 @@ static cudnnStatus_t read_sdpa_score_subgraph(cudnnBackendDescriptor_t sdpa,
         if (is_add[i]) {
             if (has_add)
                 return CUDNN_STATUS_NOT_SUPPORTED_GRAPH_PATTERN;
-            status = read_sdpa_score_add(ops[i], context, tensors, &q, &k, add_endpoints);
+            status = read_sdpa_score_add(ops[i], context, tensors, &q, score_length, add_endpoints);
             if (status != CUDNN_STATUS_SUCCESS)
                 return status;
             has_add = true;
@@ -1250,7 +1255,7 @@ static cudnnStatus_t read_sdpa_score_subgraph(cudnnBackendDescriptor_t sdpa,
             if (status != CUDNN_STATUS_SUCCESS)
                 return status;
             if (!view->is_virtual || view->data_type != CUDNN_DATA_FLOAT ||
-                !sdpa_shape(view, q.dimensions[0], q.dimensions[1], q.dimensions[2], k.dimensions[2]))
+                !sdpa_score_shape(view, &q, score_length))
                 return CUDNN_STATUS_NOT_SUPPORTED_GRAPH_PATTERN;
         }
         if (band_endpoints[i][0].uid == band_endpoints[i][1].uid)
@@ -1305,7 +1310,7 @@ static cudnnStatus_t read_sdpa_score_subgraph(cudnnBackendDescriptor_t sdpa,
 
 static cudnnStatus_t read_sdpa_softmax(
     cudnnBackendDescriptor_t softmax, CUcontext context,
-    cudnnBackendDescriptor_t *tensors, bool *stats_log2)
+    cudnnBackendDescriptor_t *tensors, bool *stats_log2, int64_t *score_length)
 {
     struct cudnnBackendDescriptorStruct *entry = NULL;
     cudnnStatus_t status = nvk_cudnn_backend_lookup(
@@ -1313,11 +1318,8 @@ static cudnnStatus_t read_sdpa_softmax(
     if (status != CUDNN_STATUS_SUCCESS || entry->context != context)
         return CUDNN_STATUS_BAD_PARAM;
 
-    nvk_cudnn_tensor_view query = {0}, key = {0};
+    nvk_cudnn_tensor_view query = {0};
     status = read_tensor(tensors[0], false, true, &query);
-    if (status != CUDNN_STATUS_SUCCESS)
-        return status;
-    status = read_tensor(tensors[1], false, true, &key);
     if (status != CUDNN_STATUS_SUCCESS)
         return status;
 
@@ -1334,9 +1336,7 @@ static cudnnStatus_t read_sdpa_softmax(
         status = read_tensor(descriptor, false, true, &view);
         if (status != CUDNN_STATUS_SUCCESS)
             return status;
-        if (!view.is_virtual ||
-            !sdpa_shape(&view, query.dimensions[0], query.dimensions[1],
-                        query.dimensions[2], key.dimensions[2]))
+        if (!view.is_virtual || !sdpa_score_shape(&view, &query, score_length))
             return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
     }
     const cudnnBackendAttributeName_t outputs[] = {
@@ -1696,6 +1696,14 @@ static cudnnStatus_t read_operation(cudnnBackendDescriptor_t descriptor,
             if (status != CUDNN_STATUS_SUCCESS && status != CUDNN_STATUS_BAD_PARAM_NOT_FINALIZED)
                 return status;
         } else {
+            const cudnnBackendAttributeName_t page_attributes[] = {
+                CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_KDESC, CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_VDESC};
+            for (size_t i = 0; i < 2; ++i) {
+                status = get_one_descriptor(descriptor, page_attributes[i],
+                                            &tensor_descriptors[NVK_CUDNN_GRAPH_SDPA_PAGE_K + i]);
+                if (status != CUDNN_STATUS_SUCCESS && status != CUDNN_STATUS_BAD_PARAM_NOT_FINALIZED)
+                    return status;
+            }
             status = get_one_descriptor(descriptor, CUDNN_ATTR_OPERATION_SDPA_FWD_DROPOUT_RNG_DUMP_DESC,
                                         &tensor_descriptors[NVK_CUDNN_GRAPH_SDPA_DROPOUT_DUMP]);
             if (status != CUDNN_STATUS_SUCCESS && status != CUDNN_STATUS_BAD_PARAM_NOT_FINALIZED)
@@ -1704,7 +1712,7 @@ static cudnnStatus_t read_operation(cudnnBackendDescriptor_t descriptor,
             status = get_one_descriptor(descriptor, CUDNN_ATTR_OPERATION_SDPA_FWD_SOFTMAX_DESC, &softmax);
             if (status == CUDNN_STATUS_SUCCESS)
                 status = read_sdpa_softmax(softmax, graph_context, tensor_descriptors,
-                                           &node->view.sdpa_stats_log2);
+                                           &node->view.sdpa_stats_log2, &node->view.sdpa_score_length);
             else if (status == CUDNN_STATUS_BAD_PARAM_NOT_FINALIZED)
                 status = CUDNN_STATUS_SUCCESS;
             if (status != CUDNN_STATUS_SUCCESS)
@@ -1715,7 +1723,7 @@ static cudnnStatus_t read_operation(cudnnBackendDescriptor_t descriptor,
                                                          : CUDNN_ATTR_OPERATION_SDPA_FWD_SUBGRAPH, &mask);
         if (status == CUDNN_STATUS_SUCCESS)
             status = read_sdpa_score_subgraph(descriptor, mask, graph_context,
-                                               tensor_descriptors, backward);
+                                              tensor_descriptors, backward, &node->view.sdpa_score_length);
         else if (status == CUDNN_STATUS_BAD_PARAM_NOT_FINALIZED)
             status = CUDNN_STATUS_SUCCESS;
         if (status != CUDNN_STATUS_SUCCESS)
@@ -2061,11 +2069,23 @@ static cudnnStatus_t read_operation(cudnnBackendDescriptor_t descriptor,
 
     const bool resample = node->view.op_kind == NVK_CUDNN_GRAPH_RESAMPLE_FORWARD ||
                           node->view.op_kind == NVK_CUDNN_GRAPH_RESAMPLE_BACKWARD;
+    const bool paged_sdpa = tensor_descriptors[NVK_CUDNN_GRAPH_SDPA_PAGE_K] ||
+                            tensor_descriptors[NVK_CUDNN_GRAPH_SDPA_PAGE_V];
     for (size_t role = 0; role < NVK_CUDNN_GRAPH_TENSOR_ROLES; ++role)
         node->tensor_indices[role] = -1;
     for (size_t role = 0; role < NVK_CUDNN_GRAPH_TENSOR_ROLES; ++role) {
         if (!tensor_descriptors[role])
             continue;
+        if (paged_sdpa) {
+            const void *ragged = NULL;
+            int64_t count = 0;
+            status = nvk_cudnn_backend_get_attribute_data(tensor_descriptors[role],
+                CUDNN_ATTR_TENSOR_RAGGED_OFFSET_DESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, &ragged, &count);
+            if (status == CUDNN_STATUS_SUCCESS)
+                return CUDNN_STATUS_NOT_SUPPORTED_GRAPH_PATTERN;
+            if (status != CUDNN_STATUS_NOT_SUPPORTED)
+                return status;
+        }
         nvk_cudnn_tensor_view tensor = {0};
         const bool feature_norm =
             node->view.op_kind == NVK_CUDNN_GRAPH_FEATURE_NORM_FORWARD ||
@@ -2079,6 +2099,7 @@ static cudnnStatus_t read_operation(cudnnBackendDescriptor_t descriptor,
         const bool sdpa_band = role >= NVK_CUDNN_GRAPH_SDPA_LEFT_FILL &&
                                role <= NVK_CUDNN_GRAPH_SDPA_RIGHT_SEQ_KV;
         bool integer_tensor = role == NVK_CUDNN_GRAPH_RESAMPLE_INDEX ||
+            role == NVK_CUDNN_GRAPH_SDPA_PAGE_K || role == NVK_CUDNN_GRAPH_SDPA_PAGE_V ||
             role == NVK_CUDNN_GRAPH_SDPA_DROPOUT_SEED ||
             role == NVK_CUDNN_GRAPH_SDPA_DROPOUT_OFFSET ||
             role == NVK_CUDNN_GRAPH_SDPA_SEQ_Q || role == NVK_CUDNN_GRAPH_SDPA_SEQ_KV ||
@@ -2649,6 +2670,30 @@ static cudnnStatus_t validate_sdpa_band(const nvk_cudnn_sdpa_band_view *band,
     return CUDNN_STATUS_SUCCESS;
 }
 
+static cudnnStatus_t sdpa_cache_length(const nvk_cudnn_tensor_view *cache,
+                                       const nvk_cudnn_tensor_view *table, int64_t batch,
+                                       uint64_t *minimum, uint64_t *maximum)
+{
+    uint64_t low = (uint64_t)cache->dimensions[2], high = low;
+    if (table->present) {
+        if (table->data_type != CUDNN_DATA_INT32 || table->is_by_value ||
+            !sdpa_shape(table, batch, 1, table->dimensions[2], 1) ||
+            table->dimensions[2] > UINT32_MAX || !tensor_has_nonoverlapping_positive_strides(table))
+            return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
+        /* The final physical block may be only partly used. K and V may use
+         * different block sizes, so intersect their possible logical lengths. */
+        const uint64_t blocks = (uint64_t)table->dimensions[2];
+        const uint64_t block_size = (uint64_t)cache->dimensions[2];
+        low = (blocks - 1) * block_size + 1;
+        high = blocks * block_size;
+    } else if (cache->dimensions[0] != batch) {
+        return CUDNN_STATUS_BAD_PARAM_SHAPE_MISMATCH;
+    }
+    if (low > *minimum) *minimum = low;
+    if (high < *maximum) *maximum = high;
+    return *minimum <= *maximum ? CUDNN_STATUS_SUCCESS : CUDNN_STATUS_BAD_PARAM_SHAPE_MISMATCH;
+}
+
 static cudnnStatus_t validate_sdpa_node(nvk_cudnn_graph_node_view *node)
 {
     const nvk_cudnn_tensor_view *q = &node->x, *k = &node->b;
@@ -2662,9 +2707,24 @@ static cudnnStatus_t validate_sdpa_node(nvk_cudnn_graph_node_view *node)
                 return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
     }
     const int64_t batch = q->dimensions[0], heads = q->dimensions[1];
-    const int64_t queries = q->dimensions[2], keys = k->dimensions[2];
-    if (!sdpa_shape(k, batch, k->dimensions[1], keys, q->dimensions[3]) ||
-        !sdpa_shape(v, batch, v->dimensions[1], keys, v->dimensions[3]) ||
+    const int64_t queries = q->dimensions[2];
+    uint64_t minimum = 1, maximum = UINT32_MAX;
+    cudnnStatus_t status = sdpa_cache_length(k, &node->sdpa_page_k, batch, &minimum, &maximum);
+    if (status == CUDNN_STATUS_SUCCESS)
+        status = sdpa_cache_length(v, &node->sdpa_page_v, batch, &minimum, &maximum);
+    if (status != CUDNN_STATUS_SUCCESS)
+        return status;
+    int64_t keys = node->sdpa_score_length;
+    if (!keys && node->sdpa_dropout_dump.present)
+        keys = node->sdpa_dropout_dump.dimensions[3];
+    if (!keys && node->sdpa_bias.present && node->sdpa_bias.dimensions[3] > 1)
+        keys = node->sdpa_bias.dimensions[3];
+    if (!keys)
+        keys = (int64_t)maximum;
+    if ((uint64_t)keys < minimum || (uint64_t)keys > maximum)
+        return CUDNN_STATUS_BAD_PARAM_SHAPE_MISMATCH;
+    node->sdpa_kv_length = (uint32_t)keys;
+    if (k->dimensions[3] != q->dimensions[3] ||
         !sdpa_shape(o, batch, heads, queries, v->dimensions[3]) ||
         heads % k->dimensions[1] || heads % v->dimensions[1])
         return CUDNN_STATUS_BAD_PARAM_SHAPE_MISMATCH;
@@ -2782,7 +2842,8 @@ static cudnnStatus_t validate_sdpa_node(nvk_cudnn_graph_node_view *node)
         !sdpa_shape(dump, batch, heads, queries, keys) ||
         !tensor_has_nonoverlapping_positive_strides(dump)))
         return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
-    if (node->sdpa_seq_q.present != node->sdpa_seq_kv.present)
+    const bool paged = node->sdpa_page_k.present || node->sdpa_page_v.present;
+    if (paged ? !node->sdpa_seq_kv.present : node->sdpa_seq_q.present != node->sdpa_seq_kv.present)
         return CUDNN_STATUS_BAD_PARAM;
     for (size_t role = NVK_CUDNN_GRAPH_SDPA_SEQ_Q; role <= NVK_CUDNN_GRAPH_SDPA_SEQ_KV; ++role) {
         const nvk_cudnn_tensor_view *tensor = nvk_cudnn_graph_tensor_at(node, role);
@@ -4422,6 +4483,10 @@ static cudnnStatus_t build_graph(cudnnBackendDescriptor_t descriptor,
                 input_roles[input_count++] = NVK_CUDNN_GRAPH_SDPA_COMPOSITE_DROPOUT_SCALE;
             /* fall through */
         case NVK_CUDNN_GRAPH_SDPA_FORWARD:
+            if (node->tensor_indices[NVK_CUDNN_GRAPH_SDPA_PAGE_K] >= 0)
+                input_roles[input_count++] = NVK_CUDNN_GRAPH_SDPA_PAGE_K;
+            if (node->tensor_indices[NVK_CUDNN_GRAPH_SDPA_PAGE_V] >= 0)
+                input_roles[input_count++] = NVK_CUDNN_GRAPH_SDPA_PAGE_V;
             if (node->tensor_indices[NVK_CUDNN_GRAPH_SDPA_SINK] >= 0)
                 input_roles[input_count++] = NVK_CUDNN_GRAPH_SDPA_SINK;
             if (node->tensor_indices[NVK_CUDNN_GRAPH_SDPA_BIAS] >= 0)

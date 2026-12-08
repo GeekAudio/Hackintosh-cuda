@@ -210,6 +210,7 @@ struct cudnnContext {
   CUfunction sdpa_forward_function;
   CUfunction sdpa_forward_bias_function;
   CUfunction sdpa_forward_sink_function;
+  CUfunction sdpa_forward_paged_function;
   CUmodule sdpa_backward_module;
   CUfunction sdpa_backward_functions[NVK_SDPA_DO];
   CUfunction sdpa_backward_bias_functions[NVK_SDPA_DO];
@@ -4048,7 +4049,7 @@ cudnnStatus_t nvk_cudnn_graph_sdpa_backward_launch(
   return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t nvk_cudnn_graph_sdpa_forward_prepare(cudnnHandle_t candidate, bool bias, bool sink) {
+cudnnStatus_t nvk_cudnn_graph_sdpa_forward_prepare(cudnnHandle_t candidate, bool bias, bool sink, bool paged) {
   cudnnHandle_t handle;
   cudnnStatus_t status = validate_handle(candidate, &handle);
   if (status != CUDNN_STATUS_SUCCESS)
@@ -4069,6 +4070,9 @@ cudnnStatus_t nvk_cudnn_graph_sdpa_forward_prepare(cudnnHandle_t candidate, bool
     if (status != CUDNN_STATUS_SUCCESS)
       return status;
   }
+  if (paged)
+    return prepare_graph_kernel(handle->sdpa_forward_module, "nvk_cudnn_sdpa_forward_paged_v1",
+        sizeof(nvk_cudnn_sdpa_forward_paged_params), &handle->sdpa_forward_paged_function);
   if (sink)
     return prepare_graph_kernel(handle->sdpa_forward_module, "nvk_cudnn_sdpa_forward_sink_v1",
         sizeof(nvk_cudnn_sdpa_forward_sink_params), &handle->sdpa_forward_sink_function);
@@ -4079,14 +4083,18 @@ cudnnStatus_t nvk_cudnn_graph_sdpa_forward_prepare(cudnnHandle_t candidate, bool
 }
 
 cudnnStatus_t nvk_cudnn_graph_sdpa_forward_launch(
-    cudnnHandle_t candidate, const nvk_cudnn_sdpa_forward_sink_params *params, uint32_t rows) {
+    cudnnHandle_t candidate, const nvk_cudnn_sdpa_forward_paged_params *paged, uint32_t rows) {
   cudnnHandle_t handle;
   cudnnStatus_t status = validate_handle(candidate, &handle);
   if (status != CUDNN_STATUS_SUCCESS)
     return status;
+  const nvk_cudnn_sdpa_forward_sink_params *params = &paged->base;
   CUfunction function = handle->sdpa_forward_function;
   const void *parameter_block = &params->base.base;
-  if (params->sink_address) {
+  if (paged->k.address || paged->v.address) {
+    function = handle->sdpa_forward_paged_function;
+    parameter_block = paged;
+  } else if (params->sink_address) {
     function = handle->sdpa_forward_sink_function;
     parameter_block = params;
   } else if (params->base.bias.address) {

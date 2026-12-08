@@ -2482,18 +2482,19 @@ sdpa_fixture="$REPO_ROOT/cuda/kernels/cudnn/sdpa_forward"
 verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_sdpa_forward
 verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_sdpa_forward_bias_v1
 verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_sdpa_forward_sink_v1
+verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_sdpa_forward_paged_v1
 grep -Fqx '.version 7.1' "$sdpa_fixture.ptx" ||
     fail 'cuDNN SDPA PTX fixture version changed'
 verify_sha256 "${sdpa_fixture}.cu" \
-    748c1b31104f878269bfdfec00baebaa97232e0b4a3620170cd4a994ec10c552
+    796f918b072cfa7a60138a5560465d959b5647f09e3a0a4b7de609d669e98ca5
 verify_sha256 "${sdpa_fixture}.ptx" \
-    22125176472650bd88b7040cf7a94324f051fc1b9833e8f8edc43890fd9b03e9
+    8078ac9d45433488f7b994f6081cd450dd8ae67f9d1cbe6fd04ef1dcd67ec1b5
 verify_sha256 "${sdpa_fixture}.sm_86.cubin" \
-    9d27367d7f50dbbad6f41c2a595a3027ae57d75516c7094a4f2f59a8710fd173
+    b274c0157d8b3307825defa7f281a265fe2d3e6e5daaf329da3f2ab1234c65f2
 verify_sha256 "${sdpa_fixture}_abi.h" \
-    6186b2286a3244383cd067a53da3bc98dfe275feedc150c7b4c51bb3f80377a9
+    6b862ad40c0e42292515650a16d1dabea62ace8c9f8182a954c1927bffb3e49f
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/rebuild-sdpa-forward.sh" \
-    672addfad2c844725fd4ede90e775e80270fa113dbf60e97ab4321d1c1984869
+    6f5edf6ea4423aae0653f3ff4a49b679e046e8dd22ef06be09d61a9d22df44eb
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_sdpa_forward --parameter-size 576 \
     --ptx "$sdpa_fixture.ptx" --cubin "$sdpa_fixture.sm_86.cubin" ||
@@ -2506,6 +2507,10 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_sdpa_forward_sink_v1 --parameter-size 640 \
     --ptx "$sdpa_fixture.ptx" --cubin "$sdpa_fixture.sm_86.cubin" ||
     fail 'cuDNN SDPA sink forward PTX/cubin ABI verification failed'
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cudnn_sdpa_forward_paged_v1 --parameter-size 704 \
+    --ptx "$sdpa_fixture.ptx" --cubin "$sdpa_fixture.sm_86.cubin" ||
+    fail 'cuDNN paged SDPA forward PTX/cubin ABI verification failed'
 
 
 sdpa_backward_fixture="$REPO_ROOT/cuda/kernels/cudnn/sdpa_backward"
