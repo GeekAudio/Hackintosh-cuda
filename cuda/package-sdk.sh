@@ -410,6 +410,7 @@ required_build_files=(
     cublaslt_matmul
     cublaslt_gemm_i8_gpu
     cublaslt_algo_gpu
+    cublaslt_transform_gpu
     blas_handle
     default_stream_handles
     pitched_copy
@@ -712,6 +713,7 @@ copy_source cuda/tests/cublas_complex_gemv_abi.c tests/cublas_complex_gemv_abi.c
 copy_source cuda/tests/cublaslt_matmul.c tests/cublaslt_matmul.c
 copy_source cuda/tests/cublaslt_gemm_i8_gpu.c tests/cublaslt_gemm_i8_gpu.c
 copy_source cuda/tests/cublaslt_algo_gpu.c tests/cublaslt_algo_gpu.c
+copy_source cuda/tests/cublaslt_transform_gpu.c tests/cublaslt_transform_gpu.c
 for component in blas_handle default_stream_handles pitched_copy pitched_copy3d pitched_memset pitched_alloc device_attributes device_pci device_flags; do
     copy_source "cuda/tests/$component.c" "tests/$component.c"
 done
@@ -1232,11 +1234,11 @@ copy_source cuda/tests/driver_link_max_registers_gpu.c tests/driver_link_max_reg
 for component in README.md gemm.cu gemm_abi.h gemm.ptx gemm.sm_86.cubin \
     gemm_device_helpers.h gemm_type_codes.h gemm_batched_ptrarray.cu \
     gemm_batched_ptrarray_abi.h gemm_batched_ptrarray.ptx \
-    gemm_batched_ptrarray.sm_86.cubin; do
+    gemm_batched_ptrarray.sm_86.cubin transform.cu transform_abi.h transform.ptx transform.sm_86.cubin; do
     copy_source "cuda/kernels/cublaslt/$component" "cuda/kernels/cublaslt/$component"
 done
 for component in build_ptx.sh build_cubin.sh rebuild.sh build_ptrarray_ptx.sh \
-    build_ptrarray_cubin.sh rebuild_ptrarray.sh verify_cubin.py; do
+    build_ptrarray_cubin.sh rebuild_ptrarray.sh build_transform.sh verify_cubin.py; do
     copy_source "cuda/kernels/cublaslt/$component" "cuda/kernels/cublaslt/$component" 755
 done
 
@@ -2104,6 +2106,16 @@ for fixture in partial:56 final:40; do
         --ptx "$reductions_double_fixture.ptx" --cubin "$reductions_double_fixture.sm_86.cubin" ||
         fail "cuBLAS FP64 reduction PTX/cubin ABI verification failed: $kernel"
 done
+lt_transform_fixture="$REPO_ROOT/cuda/kernels/cublaslt/transform"
+verify_nvptx_fixture "$lt_transform_fixture.ptx" nvk_cublaslt_transform
+verify_sha256 "$lt_transform_fixture.ptx" \
+    e76c597c0bb4d1c7fd396f63381f218c17b2f968a3c0f2708498ec2032ed0424
+verify_sha256 "$lt_transform_fixture.sm_86.cubin" \
+    b106a49b393cb7a074642d1622b735984137d14598bd030d70baa9c47df45192
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cublaslt_transform --parameter-size 168 \
+    --ptx "$lt_transform_fixture.ptx" --cubin "$lt_transform_fixture.sm_86.cubin" ||
+    fail 'cuBLASLt matrix transform PTX/cubin ABI verification failed'
 verify_nvptx_fixture "$REPO_ROOT/cuda/kernels/cublaslt/gemm.ptx" nvk_cublaslt_gemm 8
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm.ptx" \
     d952865e1cc42adac72829600a765f046cbc4b0ac86c481780496eeae69f686c
@@ -3464,6 +3476,7 @@ for relative_file in \
     bin/cublaslt_matmul \
     bin/cublaslt_gemm_i8_gpu \
     bin/cublaslt_algo_gpu \
+    bin/cublaslt_transform_gpu \
     bin/cublas_gemm_batched_ex \
     bin/cublas_gemm_i8_gpu \
     bin/cublas_strsm_batched \
@@ -3477,6 +3490,7 @@ for relative_file in \
     tests/cublaslt_matmul.c \
     tests/cublaslt_gemm_i8_gpu.c \
     tests/cublaslt_algo_gpu.c \
+    tests/cublaslt_transform_gpu.c \
     tests/cublas_gemm_batched_ex.c \
     tests/cublas_gemm_i8_gpu.c \
     tests/cublas_strsm_batched.c \

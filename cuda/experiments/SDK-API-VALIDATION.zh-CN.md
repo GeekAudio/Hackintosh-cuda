@@ -104,6 +104,21 @@ RTX 3080 测试覆盖 FP32、FP16 和 BF16 输入配合 FP32 累加，以及 INT
 在仓库根目录运行 `make -C cuda test-cublaslt-algo`。
 [回归测试源码](../tests/cublaslt_algo_gpu.c)
 
+### cuBLASLt 矩阵变换
+
+`cublasLtMatrixTransform` 在 GPU 上完成实数矩阵的转置、缩放、求和
+及数据类型转换。矩阵可使用 FP16、BF16、FP32、FP64、有符号 INT8
+或有符号 INT32，缩放类型可选 FP32、FP64 或 INT32。支持行主序、
+列主序及 `COL32`、`COL4_4R2_8C`、`COL32_2R_4R4` 分块布局，
+并支持步长分批、输入广播和主机或设备端的标量。在设备指针模式下省略
+矩阵时，对应的标量指针也须省略。
+
+RTX 3080 测试逐字节核对跨瓦片的打包结果及还原结果，并检查跨流更新
+标量后的 Graph 重放、舍入和饱和、输出填充区域、重叠拒绝及超过
+65,535 个线程块的矩阵变换。在仓库根目录运行
+`make -C cuda test-cublaslt-transform`。
+[回归测试源码](../tests/cublaslt_transform_gpu.c)
+
 ### cuFFT Xt和调用员分配的工作区
 
 FP32 和 FP64 实数及复数计划在 GPU 上执行长尺寸 Bluestein 卷积。

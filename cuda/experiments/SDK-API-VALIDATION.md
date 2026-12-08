@@ -106,6 +106,23 @@ checks that an unsupported split-K configuration leaves the output
 intact. Run `make -C cuda test-cublaslt-algo`.
 [Regression source](../tests/cublaslt_algo_gpu.c)
 
+### cuBLASLt matrix transform
+
+`cublasLtMatrixTransform` transposes, scales, adds and converts real
+matrices on the GPU. Matrix storage can be FP16, BF16, FP32, FP64,
+signed INT8 or signed INT32, with FP32, FP64 or INT32 scales. Transforms
+support row and column order and `COL32`, `COL4_4R2_8C` and
+`COL32_2R_4R4` packing. The operation supports strided batches, input
+broadcast, and host or device scalar pointers. If a matrix is omitted in
+device pointer mode, omit its scalar pointer as well.
+
+RTX 3080 tests check the packed bytes and inverse transforms across
+tile boundaries, graph replay after cross-stream scalar updates,
+rounding and saturation, output padding, overlap rejection, and a
+grid-stride launch beyond 65,535 blocks. Run
+`make -C cuda test-cublaslt-transform`.
+[Regression source](../tests/cublaslt_transform_gpu.c)
+
 ### cuFFT long non-power-of-two axes
 
 FP32 and FP64 complex and real plans use GPU Bluestein convolution for

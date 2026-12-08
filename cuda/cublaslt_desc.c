@@ -45,6 +45,21 @@ struct LtMatmulDescState {
   struct LtMatmulDescState *next;
 };
 
+#define NVK_LT_TRANSFORM_DESC_MAGIC UINT64_C(0x4e564b4c5454524e)
+
+struct LtTransformDesc {
+  uint64_t magic;
+  int32_t scale_type, pointer_mode, transa, transb;
+};
+
+struct LtOwnedTransformDesc {
+  cublasLtMatrixTransformDescOpaque_t object;
+  struct LtOwnedTransformDesc *next;
+};
+
+_Static_assert(sizeof(struct LtTransformDesc) <= sizeof(cublasLtMatrixTransformDescOpaque_t),
+               "matrix transform descriptor ABI");
+
 struct LtPreferenceState {
   cublasLtMatmulPreference_t object;
   uint32_t search_mode;
@@ -62,6 +77,7 @@ struct LtPreferenceState {
 static struct cublasLtContext *g_handles;
 static struct LtLayoutState *g_layouts;
 static struct LtMatmulDescState *g_matmul_descs;
+static struct LtOwnedTransformDesc *g_transform_descs;
 static struct LtPreferenceState *g_preferences;
 static pthread_mutex_t g_registry_mutex;
 static pthread_cond_t g_registry_idle = PTHREAD_COND_INITIALIZER;
@@ -481,14 +497,14 @@ prepare_handle_destroy(cublasLtHandle_t candidate, CUcontext current,
   nvk_cublaslt_registry_scope_.locked = false;
 
   CUresult result = CUDA_SUCCESS;
-  if (classic_owner || handle->gemm.module || handle->gemm_i8.module) {
+  if (classic_owner || handle->gemm.module || handle->gemm_i8.module || handle->transform.module) {
     result = cuCtxSynchronize();
     if (result != CUDA_SUCCESS) {
       status = classic_owner ? CUBLAS_STATUS_EXECUTION_FAILED : map_driver_error(result);
       goto restore_handle;
     }
   }
-  struct nvk_cublaslt_kernel *kernels[] = {&handle->gemm, &handle->gemm_i8};
+  struct nvk_cublaslt_kernel *kernels[] = {&handle->gemm, &handle->gemm_i8, &handle->transform};
   for (size_t i = 0; i < sizeof(kernels) / sizeof(kernels[0]); ++i) {
     if (!kernels[i]->module)
       continue;
@@ -618,12 +634,8 @@ cublasLtMatrixLayoutSetAttribute(cublasLtMatrixLayout_t candidate,
     int32_t raw = 0;
     memcpy(&raw, buf, sizeof(raw));
     cublasLtOrder_t value = (cublasLtOrder_t)raw;
-    if (value != CUBLASLT_ORDER_COL && value != CUBLASLT_ORDER_ROW) {
-      if (value >= CUBLASLT_ORDER_COL32 &&
-          value <= CUBLASLT_ORDER_COL32_2R_4R4)
-        return CUBLAS_STATUS_NOT_SUPPORTED;
+    if (raw < CUBLASLT_ORDER_COL || raw > CUBLASLT_ORDER_COL32_2R_4R4)
       return CUBLAS_STATUS_INVALID_VALUE;
-    }
     layout->order = value;
     return CUBLAS_STATUS_SUCCESS;
   }
@@ -1239,6 +1251,178 @@ static void snapshot_layout(const struct LtLayoutState *layout,
   snapshot->order = layout->order;
   snapshot->batch_count = layout->batch_count;
   snapshot->batch_stride = layout->batch_stride;
+}
+
+static bool
+read_transform(cublasLtMatrixTransformDesc_t desc, struct LtTransformDesc *metadata) {
+  if (!desc)
+    return false;
+  memcpy(metadata, desc, sizeof(*metadata));
+  return metadata->magic == NVK_LT_TRANSFORM_DESC_MAGIC;
+}
+
+static cublasStatus_t
+init_transform(cublasLtMatrixTransformDesc_t desc, size_t size, cudaDataType scale) {
+  if (!desc || !known_data_type(scale))
+    return CUBLAS_STATUS_INVALID_VALUE;
+  if (size < sizeof(*desc))
+    return CUBLAS_STATUS_ALLOC_FAILED;
+  const struct LtTransformDesc metadata = {
+      .magic = NVK_LT_TRANSFORM_DESC_MAGIC, .scale_type = scale,
+      .pointer_mode = CUBLASLT_POINTER_MODE_HOST,
+      .transa = CUBLAS_OP_N, .transb = CUBLAS_OP_N,
+  };
+  memset(desc, 0, sizeof(*desc));
+  memcpy(desc, &metadata, sizeof(metadata));
+  return CUBLAS_STATUS_SUCCESS;
+}
+
+cublasStatus_t CUBLASWINAPI
+cublasLtMatrixTransformDescInit_internal(cublasLtMatrixTransformDesc_t desc,
+                                         size_t size, cudaDataType scale) {
+  NVK_CUBLASLT_REGISTRY_SCOPE();
+  return init_transform(desc, size, scale);
+}
+
+cublasStatus_t CUBLASWINAPI
+cublasLtMatrixTransformDescCreate(cublasLtMatrixTransformDesc_t *out, cudaDataType scale) {
+  if (!out)
+    return CUBLAS_STATUS_INVALID_VALUE;
+  *out = NULL;
+  NVK_CUBLASLT_REGISTRY_SCOPE();
+  struct LtOwnedTransformDesc *owned = calloc(1, sizeof(*owned));
+  if (!owned)
+    return CUBLAS_STATUS_ALLOC_FAILED;
+  cublasStatus_t status = init_transform(&owned->object, sizeof(owned->object), scale);
+  if (status != CUBLAS_STATUS_SUCCESS) {
+    free(owned);
+    return status;
+  }
+  owned->next = g_transform_descs;
+  g_transform_descs = owned;
+  *out = &owned->object;
+  return CUBLAS_STATUS_SUCCESS;
+}
+
+cublasStatus_t CUBLASWINAPI
+cublasLtMatrixTransformDescDestroy(cublasLtMatrixTransformDesc_t desc) {
+  if (!desc)
+    return CUBLAS_STATUS_INVALID_VALUE;
+  NVK_CUBLASLT_REGISTRY_SCOPE();
+  struct LtOwnedTransformDesc **link = &g_transform_descs;
+  while (*link && &(*link)->object != desc)
+    link = &(*link)->next;
+  if (!*link)
+    return CUBLAS_STATUS_INVALID_VALUE;
+  struct LtOwnedTransformDesc *owned = *link;
+  *link = owned->next;
+  free(owned);
+  return CUBLAS_STATUS_SUCCESS;
+}
+
+static int32_t *
+transform_field(struct LtTransformDesc *desc, cublasLtMatrixTransformDescAttributes_t attr) {
+  switch (attr) {
+  case CUBLASLT_MATRIX_TRANSFORM_DESC_SCALE_TYPE: return &desc->scale_type;
+  case CUBLASLT_MATRIX_TRANSFORM_DESC_POINTER_MODE: return &desc->pointer_mode;
+  case CUBLASLT_MATRIX_TRANSFORM_DESC_TRANSA: return &desc->transa;
+  case CUBLASLT_MATRIX_TRANSFORM_DESC_TRANSB: return &desc->transb;
+  default: return NULL;
+  }
+}
+
+cublasStatus_t CUBLASWINAPI
+cublasLtMatrixTransformDescSetAttribute(cublasLtMatrixTransformDesc_t desc,
+                                        cublasLtMatrixTransformDescAttributes_t attr,
+                                        const void *buf, size_t size) {
+  int32_t value;
+  if (!buf || size != sizeof(value))
+    return CUBLAS_STATUS_INVALID_VALUE;
+  memcpy(&value, buf, sizeof(value));
+  NVK_CUBLASLT_REGISTRY_SCOPE();
+  struct LtTransformDesc metadata;
+  if (!read_transform(desc, &metadata))
+    return CUBLAS_STATUS_INVALID_VALUE;
+  int32_t *field = transform_field(&metadata, attr);
+  if (!field)
+    return CUBLAS_STATUS_INVALID_VALUE;
+  switch (attr) {
+  case CUBLASLT_MATRIX_TRANSFORM_DESC_SCALE_TYPE:
+    if (!known_data_type((cudaDataType)value))
+      return CUBLAS_STATUS_INVALID_VALUE;
+    break;
+  case CUBLASLT_MATRIX_TRANSFORM_DESC_POINTER_MODE:
+    if (value != CUBLASLT_POINTER_MODE_HOST && value != CUBLASLT_POINTER_MODE_DEVICE)
+      return value >= CUBLASLT_POINTER_MODE_DEVICE_VECTOR &&
+             value <= CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST
+                 ? CUBLAS_STATUS_NOT_SUPPORTED : CUBLAS_STATUS_INVALID_VALUE;
+    break;
+  default:
+    if (!known_operation((cublasOperation_t)value))
+      return CUBLAS_STATUS_INVALID_VALUE;
+    break;
+  }
+  *field = value;
+  memcpy(desc, &metadata, sizeof(metadata));
+  return CUBLAS_STATUS_SUCCESS;
+}
+
+cublasStatus_t CUBLASWINAPI
+cublasLtMatrixTransformDescGetAttribute(cublasLtMatrixTransformDesc_t desc,
+                                        cublasLtMatrixTransformDescAttributes_t attr,
+                                        void *buf, size_t size, size_t *size_written) {
+  NVK_CUBLASLT_REGISTRY_SCOPE();
+  struct LtTransformDesc metadata;
+  if (!read_transform(desc, &metadata))
+    return CUBLAS_STATUS_INVALID_VALUE;
+  const int32_t *field = transform_field(&metadata, attr);
+  if (!field)
+    return CUBLAS_STATUS_INVALID_VALUE;
+  return nvk_cublaslt_get_output(field, sizeof(*field), buf, size, size_written);
+}
+
+cublasStatus_t
+nvk_cublaslt_snapshot_transform(cublasLtHandle_t candidate,
+                                cublasLtMatrixTransformDesc_t operation,
+                                cublasLtMatrixLayout_t a_desc, cublasLtMatrixLayout_t b_desc,
+                                cublasLtMatrixLayout_t c_desc,
+                                nvk_cublaslt_transform_snapshot *snapshot,
+                                struct cublasLtContext **lease) {
+  *lease = NULL;
+  cublasStatus_t status = nvk_cublaslt_require_initialized();
+  if (status != CUBLAS_STATUS_SUCCESS)
+    return status;
+  CUcontext current = NULL;
+  if (cuCtxGetCurrent(&current) != CUDA_SUCCESS || !current)
+    return CUBLAS_STATUS_NOT_INITIALIZED;
+
+  NVK_CUBLASLT_REGISTRY_SCOPE();
+  struct cublasLtContext *handle = NULL;
+  status = nvk_cublaslt_validate_handle(candidate, current, &handle);
+  if (status != CUBLAS_STATUS_SUCCESS)
+    return status;
+  struct LtTransformDesc metadata;
+  const struct LtLayoutState *a = a_desc ? find_layout(a_desc) : NULL;
+  const struct LtLayoutState *b = b_desc ? find_layout(b_desc) : NULL;
+  const struct LtLayoutState *c = find_layout(c_desc);
+  if (!read_transform(operation, &metadata) || !c || (a_desc && !a) || (b_desc && !b))
+    return CUBLAS_STATUS_INVALID_VALUE;
+  if (handle->active_calls == SIZE_MAX)
+    return CUBLAS_STATUS_INTERNAL_ERROR;
+
+  *snapshot = (nvk_cublaslt_transform_snapshot){
+      .context = current, .scale_type = (cudaDataType)metadata.scale_type,
+      .pointer_mode = (cublasLtPointerMode_t)metadata.pointer_mode,
+      .transa = (cublasOperation_t)metadata.transa, .transb = (cublasOperation_t)metadata.transb,
+  };
+  if (a)
+    snapshot_layout(a, &snapshot->a);
+  if (b)
+    snapshot_layout(b, &snapshot->b);
+  snapshot_layout(c, &snapshot->c);
+  ++handle->active_calls;
+  *lease = handle;
+  return CUBLAS_STATUS_SUCCESS;
 }
 
 cublasStatus_t nvk_cublaslt_snapshot_matmul(

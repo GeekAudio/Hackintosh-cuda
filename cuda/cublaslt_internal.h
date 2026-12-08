@@ -24,6 +24,7 @@ struct cublasLtContext {
   CUcontext context;
   struct nvk_cublaslt_kernel gemm;
   struct nvk_cublaslt_kernel gemm_i8;
+  struct nvk_cublaslt_kernel transform;
   pthread_mutex_t kernel_mutex;
   size_t active_calls;
   bool destroying;
@@ -39,6 +40,14 @@ typedef struct nvk_cublaslt_matrix_snapshot {
   int32_t batch_count;
   int64_t batch_stride;
 } nvk_cublaslt_matrix_snapshot;
+
+typedef struct nvk_cublaslt_transform_snapshot {
+  CUcontext context;
+  cudaDataType scale_type;
+  cublasLtPointerMode_t pointer_mode;
+  cublasOperation_t transa, transb;
+  nvk_cublaslt_matrix_snapshot a, b, c;
+} nvk_cublaslt_transform_snapshot;
 
 typedef struct nvk_cublaslt_matmul_snapshot {
   cublasLtHandle_t handle;
@@ -129,5 +138,18 @@ cublasStatus_t nvk_cublaslt_snapshot_matmul(
     cublasLtMatmulPreference_t preference,
     nvk_cublaslt_matmul_snapshot *snapshot,
     struct cublasLtContext **state_lease);
+
+cublasStatus_t nvk_cublaslt_snapshot_transform(
+    cublasLtHandle_t handle, cublasLtMatrixTransformDesc_t operation,
+    cublasLtMatrixLayout_t a, cublasLtMatrixLayout_t b, cublasLtMatrixLayout_t c,
+    nvk_cublaslt_transform_snapshot *snapshot, struct cublasLtContext **lease);
+
+cublasStatus_t nvk_cublaslt_map_driver_error(CUresult result);
+cublasStatus_t nvk_cublaslt_validate_stream(cudaStream_t stream, CUcontext context);
+cublasStatus_t nvk_cublaslt_ensure_kernel(
+    struct cublasLtContext *state, struct nvk_cublaslt_kernel *kernel,
+    const char *fixture, const char *override_env, const char *entry,
+    CUfunction *function_out);
+void nvk_cublaslt_release_handle_cleanup(struct cublasLtContext **state);
 
 #endif

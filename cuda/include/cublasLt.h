@@ -26,6 +26,18 @@ typedef struct cublasLtMatmulDescOpaque_t {
 } cublasLtMatmulDescOpaque_t;
 typedef cublasLtMatmulDescOpaque_t *cublasLtMatmulDesc_t;
 
+typedef struct {
+    uint64_t data[8];
+} cublasLtMatrixTransformDescOpaque_t;
+typedef cublasLtMatrixTransformDescOpaque_t *cublasLtMatrixTransformDesc_t;
+
+typedef enum {
+    CUBLASLT_MATRIX_TRANSFORM_DESC_SCALE_TYPE = 0,
+    CUBLASLT_MATRIX_TRANSFORM_DESC_POINTER_MODE = 1,
+    CUBLASLT_MATRIX_TRANSFORM_DESC_TRANSA = 2,
+    CUBLASLT_MATRIX_TRANSFORM_DESC_TRANSB = 3
+} cublasLtMatrixTransformDescAttributes_t;
+
 typedef struct cublasLtMatmulPreferenceOpaque_t {
     uint64_t data[8];
 } cublasLtMatmulPreferenceOpaque_t;
@@ -229,6 +241,32 @@ cublasStatus_t CUBLASWINAPI cublasLtMatrixLayoutGetAttribute(cublasLtMatrixLayou
                                                               void *buf,
                                                               size_t sizeInBytes,
                                                               size_t *sizeWritten);
+
+cublasStatus_t CUBLASWINAPI cublasLtMatrixTransformDescInit_internal(
+    cublasLtMatrixTransformDesc_t transformDesc, size_t size, cudaDataType scaleType);
+
+static inline cublasStatus_t
+cublasLtMatrixTransformDescInit(cublasLtMatrixTransformDesc_t transformDesc,
+                                cudaDataType scaleType) {
+    return cublasLtMatrixTransformDescInit_internal(transformDesc, sizeof(*transformDesc), scaleType);
+}
+
+cublasStatus_t CUBLASWINAPI cublasLtMatrixTransformDescCreate(
+    cublasLtMatrixTransformDesc_t *transformDesc, cudaDataType scaleType);
+cublasStatus_t CUBLASWINAPI cublasLtMatrixTransformDescDestroy(
+    cublasLtMatrixTransformDesc_t transformDesc);
+cublasStatus_t CUBLASWINAPI cublasLtMatrixTransformDescSetAttribute(
+    cublasLtMatrixTransformDesc_t transformDesc, cublasLtMatrixTransformDescAttributes_t attr,
+    const void *buf, size_t sizeInBytes);
+cublasStatus_t CUBLASWINAPI cublasLtMatrixTransformDescGetAttribute(
+    cublasLtMatrixTransformDesc_t transformDesc, cublasLtMatrixTransformDescAttributes_t attr,
+    void *buf, size_t sizeInBytes, size_t *sizeWritten);
+
+cublasStatus_t CUBLASWINAPI cublasLtMatrixTransform(
+    cublasLtHandle_t lightHandle, cublasLtMatrixTransformDesc_t transformDesc,
+    const void *alpha, const void *A, cublasLtMatrixLayout_t Adesc,
+    const void *beta, const void *B, cublasLtMatrixLayout_t Bdesc,
+    void *C, cublasLtMatrixLayout_t Cdesc, cudaStream_t stream);
 
 cublasStatus_t CUBLASWINAPI cublasLtMatmulDescCreate(cublasLtMatmulDesc_t *matmulDesc,
                                                       cublasComputeType_t computeType,

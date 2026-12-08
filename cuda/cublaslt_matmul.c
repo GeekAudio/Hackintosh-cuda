@@ -2,6 +2,7 @@
 #include "cubin_elf.h"
 
 #include "cublaslt_internal.h"
+#include "cublaslt_geometry.h"
 #include "cublaslt_overlap.h"
 #include "kernels/cublaslt/gemm_abi.h"
 #include "kernels/cublas/gemm_i8_abi.h"
@@ -68,40 +69,8 @@ struct LtGemmPlan {
   bool read_bias;
 };
 
-static bool
-checked_add_u64(uint64_t a, uint64_t b, uint64_t *result)
-{
-  if (!result || b > UINT64_MAX - a)
-    return false;
-  *result = a + b;
-  return true;
-}
-
-static bool
-checked_mul_u64(uint64_t a, uint64_t b, uint64_t *result)
-{
-  if (!result || (a != 0 && b > UINT64_MAX / a))
-    return false;
-  *result = a * b;
-  return true;
-}
-
-static bool
-checked_bytes(uint64_t elements, size_t element_size, size_t *bytes_out)
-{
-  uint64_t bytes;
-  if (!bytes_out || !checked_mul_u64(elements, (uint64_t)element_size, &bytes))
-    return false;
-#if SIZE_MAX < UINT64_MAX
-  if (bytes > SIZE_MAX)
-    return false;
-#endif
-  *bytes_out = (size_t)bytes;
-  return true;
-}
-
-static cublasStatus_t
-map_driver_error(CUresult result)
+cublasStatus_t
+nvk_cublaslt_map_driver_error(CUresult result)
 {
   switch (result) {
   case CUDA_SUCCESS:
@@ -207,44 +176,6 @@ logical_strides(const nvk_cublaslt_matrix_snapshot *layout,
   }
   *row_stride = row;
   *column_stride = column;
-  return true;
-}
-
-static bool
-matrix_span_elements(uint64_t rows,
-                     uint64_t columns,
-                     uint64_t row_stride,
-                     uint64_t column_stride,
-                     uint64_t *span_out)
-{
-  uint64_t row_offset;
-  uint64_t column_offset;
-  uint64_t last;
-  if (!span_out || rows == 0 || columns == 0 ||
-      !checked_mul_u64(rows - 1, row_stride, &row_offset) ||
-      !checked_mul_u64(columns - 1, column_stride, &column_offset) ||
-      !checked_add_u64(row_offset, column_offset, &last) ||
-      !checked_add_u64(last, 1, span_out))
-    return false;
-  return true;
-}
-
-static bool
-batched_span_bytes(uint64_t matrix_span,
-                   uint32_t batch_count,
-                   uint64_t batch_stride,
-                   size_t element_size,
-                   size_t *bytes_out)
-{
-  uint64_t batch_offset = 0;
-  uint64_t elements;
-  if (!bytes_out || matrix_span == 0 || batch_count == 0 ||
-      (batch_count > 1 &&
-       !checked_mul_u64((uint64_t)(batch_count - 1), batch_stride,
-                        &batch_offset)) ||
-      !checked_add_u64(batch_offset, matrix_span, &elements) ||
-      !checked_bytes(elements, element_size, bytes_out))
-    return false;
   return true;
 }
 
@@ -423,6 +354,10 @@ build_plan(const nvk_cublaslt_matmul_snapshot *snapshot,
     return CUBLAS_STATUS_INVALID_VALUE;
   plan->output_elements = output_elements;
 
+  if (snapshot->a.order > CUBLASLT_ORDER_ROW || snapshot->b.order > CUBLASLT_ORDER_ROW ||
+      snapshot->c.order > CUBLASLT_ORDER_ROW || snapshot->d.order > CUBLASLT_ORDER_ROW)
+    return CUBLAS_STATUS_NOT_SUPPORTED;
+
   if (!logical_strides(&snapshot->a, transpose_a, false,
                        &plan->a_row_stride, &plan->a_col_stride) ||
       !logical_strides(&snapshot->b, transpose_b, false,
@@ -497,58 +432,16 @@ build_plan(const nvk_cublaslt_matmul_snapshot *snapshot,
   grid_x = (uint32_t)output_blocks;
   driver_result = cuCtxGetDevice(&device);
   if (driver_result != CUDA_SUCCESS)
-    return map_driver_error(driver_result);
+    return nvk_cublaslt_map_driver_error(driver_result);
   driver_result = cuDeviceGetAttribute(&grid_limit,
                                       CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X,
                                       device);
   if (driver_result != CUDA_SUCCESS)
-    return map_driver_error(driver_result);
+    return nvk_cublaslt_map_driver_error(driver_result);
   if (grid_limit <= 0 || grid_x > (uint32_t)grid_limit)
     return CUBLAS_STATUS_NOT_SUPPORTED;
   plan->grid_x = grid_x;
   return CUBLAS_STATUS_SUCCESS;
-}
-
-static bool
-device_range_contains(CUdeviceptr pointer, size_t bytes)
-{
-  CUdeviceptr allocation_base = 0;
-  size_t allocation_size = 0;
-  CUresult result;
-  uint64_t offset;
-
-  if (!pointer || bytes == 0)
-    return false;
-  result = cuMemGetAddressRange_v2(&allocation_base, &allocation_size, pointer);
-  if (result != CUDA_SUCCESS || pointer < allocation_base)
-    return false;
-  offset = pointer - allocation_base;
-#if SIZE_MAX < UINT64_MAX
-  if (offset > SIZE_MAX)
-    return false;
-#endif
-  return (size_t)offset <= allocation_size &&
-         bytes <= allocation_size - (size_t)offset;
-}
-
-static bool
-aligned_pointer(const void *pointer, size_t element_size)
-{
-  return pointer && element_size != 0 &&
-         ((uintptr_t)pointer % element_size) == 0;
-}
-
-static bool
-ranges_overlap(CUdeviceptr a, size_t a_bytes, CUdeviceptr b, size_t b_bytes)
-{
-  uint64_t a_end;
-  uint64_t b_end;
-  if (a_bytes == 0 || b_bytes == 0 || !a || !b)
-    return false;
-  if (!checked_add_u64(a, (uint64_t)a_bytes, &a_end) ||
-      !checked_add_u64(b, (uint64_t)b_bytes, &b_end))
-    return true;
-  return a < b_end && b < a_end;
 }
 
 static cublasStatus_t
@@ -654,9 +547,9 @@ set_integer_scales(struct LtGemmPlan *plan, const void *alpha, const void *beta,
 }
 
 static bool
-find_kernel_path(char *path, size_t capacity, bool integer)
+find_kernel_path(char *path, size_t capacity, const char *fixture, const char *override_env)
 {
-  const char *override = getenv(integer ? CUBLASLT_GEMM_I8_CUBIN_ENV : CUBLASLT_GEMM_CUBIN_ENV);
+  const char *override = getenv(override_env);
   if (override && *override) {
     int length = snprintf(path, capacity, "%s", override);
     return length >= 0 && (size_t)length < capacity && access(path, R_OK) == 0;
@@ -675,7 +568,6 @@ find_kernel_path(char *path, size_t capacity, bool integer)
 
   static const char *const directories[] = {
       "../kernels", "../cuda/kernels", "kernels", "../share/nvk-cuda/kernels"};
-  const char *fixture = integer ? "cublas/gemm_i8" : "cublaslt/gemm";
   for (size_t index = 0;
        index < sizeof(directories) / sizeof(directories[0]); ++index) {
     int length = snprintf(path, capacity,
@@ -693,7 +585,7 @@ static void unlock_mutex_cleanup(pthread_mutex_t **mutex)
     (void)pthread_mutex_unlock(*mutex);
 }
 
-static void release_handle_lease_cleanup(struct cublasLtContext **state)
+void nvk_cublaslt_release_handle_cleanup(struct cublasLtContext **state)
 {
   if (state && *state) {
     nvk_cublaslt_release_handle(*state);
@@ -701,8 +593,10 @@ static void release_handle_lease_cleanup(struct cublasLtContext **state)
   }
 }
 
-static cublasStatus_t
-ensure_kernel(struct cublasLtContext *state, bool integer, CUfunction *function_out)
+cublasStatus_t
+nvk_cublaslt_ensure_kernel(struct cublasLtContext *state, struct nvk_cublaslt_kernel *kernel,
+                            const char *fixture, const char *override_env, const char *entry,
+                            CUfunction *function_out)
 {
   char path[PATH_MAX];
   CUmodule module = NULL;
@@ -716,7 +610,6 @@ ensure_kernel(struct cublasLtContext *state, bool integer, CUfunction *function_
   if (pthread_mutex_lock(&state->kernel_mutex) != 0)
     return CUBLAS_STATUS_INTERNAL_ERROR;
   kernel_mutex = &state->kernel_mutex;
-  struct nvk_cublaslt_kernel *kernel = integer ? &state->gemm_i8 : &state->gemm;
   if (kernel->module && kernel->function) {
     *function_out = kernel->function;
     return CUBLAS_STATUS_SUCCESS;
@@ -725,27 +618,26 @@ ensure_kernel(struct cublasLtContext *state, bool integer, CUfunction *function_
     if (kernel->module) {
       result = cuModuleUnload(kernel->module);
       if (result != CUDA_SUCCESS)
-        return map_driver_error(result);
+        return nvk_cublaslt_map_driver_error(result);
     }
     kernel->module = NULL;
     kernel->function = NULL;
   }
-  if (!find_kernel_path(path, sizeof(path), integer))
+  if (!find_kernel_path(path, sizeof(path), fixture, override_env))
     return CUBLAS_STATUS_NOT_SUPPORTED;
 
   result = cuModuleLoad(&module, path);
   if (result != CUDA_SUCCESS)
-    return map_driver_error(result);
-  result = cuModuleGetFunction(&function, module,
-      integer ? CUBLASLT_GEMM_I8_KERNEL_NAME : CUBLASLT_GEMM_KERNEL_NAME);
+    return nvk_cublaslt_map_driver_error(result);
+  result = cuModuleGetFunction(&function, module, entry);
   if (result != CUDA_SUCCESS) {
     CUresult unload_result = cuModuleUnload(module);
     if (unload_result != CUDA_SUCCESS) {
       kernel->module = module;
       kernel->function = NULL;
-      return map_driver_error(unload_result);
+      return nvk_cublaslt_map_driver_error(unload_result);
     }
-    return map_driver_error(result);
+    return nvk_cublaslt_map_driver_error(result);
   }
   kernel->module = module;
   kernel->function = function;
@@ -801,11 +693,11 @@ query_waves_count(const struct LtGemmPlan *plan, float *waves_count)
   int multiprocessor_count = 0;
   CUresult result = cuCtxGetDevice(&device);
   if (result != CUDA_SUCCESS)
-    return map_driver_error(result);
+    return nvk_cublaslt_map_driver_error(result);
   result = cuDeviceGetAttribute(&multiprocessor_count,
                                 CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, device);
   if (result != CUDA_SUCCESS)
-    return map_driver_error(result);
+    return nvk_cublaslt_map_driver_error(result);
   if (multiprocessor_count <= 0)
     return CUBLAS_STATUS_NOT_SUPPORTED;
   *waves_count = (float)plan->grid_x / (float)multiprocessor_count;
@@ -825,7 +717,7 @@ cublasLtMatmulAlgoCheck(cublasLtHandle_t lightHandle,
   nvk_cublaslt_matmul_snapshot snapshot;
   struct LtGemmPlan plan;
   struct cublasLtContext *state_lease
-      __attribute__((cleanup(release_handle_lease_cleanup))) = NULL;
+      __attribute__((cleanup(nvk_cublaslt_release_handle_cleanup))) = NULL;
 
   if (!algo || !result)
     return CUBLAS_STATUS_INVALID_VALUE;
@@ -866,7 +758,7 @@ cublasLtMatmulAlgoGetHeuristic(cublasLtHandle_t lightHandle,
   nvk_cublaslt_matmul_snapshot snapshot;
   struct LtGemmPlan plan;
   struct cublasLtContext *state_lease
-      __attribute__((cleanup(release_handle_lease_cleanup))) = NULL;
+      __attribute__((cleanup(nvk_cublaslt_release_handle_cleanup))) = NULL;
   cublasStatus_t status;
 
   if (returnAlgoCount)
@@ -903,6 +795,22 @@ cublasLtMatmulAlgoGetHeuristic(cublasLtHandle_t lightHandle,
   return CUBLAS_STATUS_SUCCESS;
 }
 
+cublasStatus_t
+nvk_cublaslt_validate_stream(cudaStream_t stream, CUcontext context)
+{
+  if (!stream)
+    return CUBLAS_STATUS_SUCCESS;
+  unsigned int flags;
+  CUresult result = cuStreamGetFlags((CUstream)stream, &flags);
+  if (result != CUDA_SUCCESS)
+    return nvk_cublaslt_map_driver_error(result);
+  CUcontext stream_context = NULL;
+  result = cuStreamGetCtx((CUstream)stream, &stream_context);
+  if (result != CUDA_SUCCESS)
+    return nvk_cublaslt_map_driver_error(result);
+  return stream_context == context ? CUBLAS_STATUS_SUCCESS : CUBLAS_STATUS_INVALID_VALUE;
+}
+
 cublasStatus_t CUBLASWINAPI
 cublasLtMatmul(cublasLtHandle_t lightHandle,
                cublasLtMatmulDesc_t computeDesc,
@@ -924,7 +832,7 @@ cublasLtMatmul(cublasLtHandle_t lightHandle,
   nvk_cublaslt_matmul_snapshot snapshot;
   struct LtGemmPlan plan;
   struct cublasLtContext *state_lease
-      __attribute__((cleanup(release_handle_lease_cleanup))) = NULL;
+      __attribute__((cleanup(nvk_cublaslt_release_handle_cleanup))) = NULL;
   nvk_cublaslt_gemm_params parameters;
   nvk_cublaslt_gemm_i8_params integer_parameters = {0};
   void *kernel_parameters[1];
@@ -936,7 +844,6 @@ cublasLtMatmul(cublasLtHandle_t lightHandle,
   cublasLtMatrixLayout_t effective_Cdesc = Cdesc ? Cdesc : Ddesc;
   cublasStatus_t status;
   CUresult driver_result;
-  unsigned int stream_flags = 0;
   float alpha_value = 0.0f;
   float beta_value = 0.0f;
 
@@ -954,17 +861,9 @@ cublasLtMatmul(cublasLtHandle_t lightHandle,
       return status;
   }
 
-  if (stream) {
-    driver_result = cuStreamGetFlags((CUstream)stream, &stream_flags);
-    if (driver_result != CUDA_SUCCESS)
-      return map_driver_error(driver_result);
-    CUcontext stream_context = NULL;
-    driver_result = cuStreamGetCtx((CUstream)stream, &stream_context);
-    if (driver_result != CUDA_SUCCESS)
-      return map_driver_error(driver_result);
-    if (stream_context != snapshot.context)
-      return CUBLAS_STATUS_INVALID_VALUE;
-  }
+  status = nvk_cublaslt_validate_stream(stream, snapshot.context);
+  if (status != CUBLAS_STATUS_SUCCESS)
+    return status;
 
   if (plan.integer) {
     integer_parameters = (nvk_cublaslt_gemm_i8_params){
@@ -1000,7 +899,12 @@ cublasLtMatmul(cublasLtHandle_t lightHandle,
   if (status != CUBLAS_STATUS_SUCCESS)
     return status;
 
-  status = ensure_kernel(state_lease, plan.integer, &function);
+  status = nvk_cublaslt_ensure_kernel(
+      state_lease, plan.integer ? &state_lease->gemm_i8 : &state_lease->gemm,
+      plan.integer ? "cublas/gemm_i8" : "cublaslt/gemm",
+      plan.integer ? CUBLASLT_GEMM_I8_CUBIN_ENV : CUBLASLT_GEMM_CUBIN_ENV,
+      plan.integer ? CUBLASLT_GEMM_I8_KERNEL_NAME : CUBLASLT_GEMM_KERNEL_NAME,
+      &function);
   if (status != CUBLAS_STATUS_SUCCESS)
     return status;
 
@@ -1044,5 +948,5 @@ cublasLtMatmul(cublasLtHandle_t lightHandle,
   driver_result = cuLaunchKernel(function, plan.grid_x, 1, 1,
                                  CUBLASLT_GEMM_BLOCK_SIZE, 1, 1, 0,
                                  (CUstream)stream, kernel_parameters, NULL);
-  return map_driver_error(driver_result);
+  return nvk_cublaslt_map_driver_error(driver_result);
 }
