@@ -1828,16 +1828,21 @@ static bool vmm_range_writable(const struct CudaAllocation *allocation,
     return false;
 }
 
-static CUresult find_buffer_range_scoped(CUcontext context, CUdeviceptr device_pointer,
-                                         size_t bytes, struct CudaAllocation **allocation,
-                                         size_t *offset, CUgraph capture, bool query)
+static CUresult find_buffer_range_internal(CUcontext context, CUdeviceptr device_pointer,
+                                           size_t bytes, struct CudaAllocation **allocation,
+                                           size_t *offset, CUgraph capture, bool query,
+                                           CUgraph definition)
 {
     for (struct CudaAllocation *candidate = g_allocations; candidate; candidate = candidate->next) {
         if (candidate->context != context || device_pointer < candidate->address)
             continue;
         bool capture_visible = candidate->capture_owner &&
             (query || capture == candidate->capture_owner);
-        if (!capture_visible && !device_allocation_live(candidate))
+        /* An allocation node publishes an address before it makes the memory
+         * live. Metadata queries and node construction can see the reservation. */
+        bool graph_visible = candidate->graph_owner && candidate->graph_references &&
+            (query || definition == candidate->graph_owner);
+        if (!capture_visible && !graph_visible && !device_allocation_live(candidate))
             continue;
         const uint64_t range_offset = device_pointer - candidate->address;
         if (!add_size_is_in_bounds(range_offset, bytes, candidate->size))
@@ -1878,6 +1883,14 @@ static CUresult find_buffer_range_scoped(CUcontext context, CUdeviceptr device_p
         return CUDA_SUCCESS;
     }
     return CUDA_ERROR_INVALID_VALUE;
+}
+
+static CUresult find_buffer_range_scoped(CUcontext context, CUdeviceptr device_pointer,
+                                         size_t bytes, struct CudaAllocation **allocation,
+                                         size_t *offset, CUgraph capture, bool query)
+{
+    return find_buffer_range_internal(context, device_pointer, bytes, allocation,
+                                      offset, capture, query, NULL);
 }
 
 static CUresult find_buffer_range(CUcontext context, CUdeviceptr pointer, size_t bytes,
@@ -5131,20 +5144,16 @@ static CUresult finish_async_copy(CUcontext context,
     return CUDA_SUCCESS;
 }
 
-CUresult nvkCuMemcpy3DPreflight(CUstream stream,
-                                CUdeviceptr device_source,
-                                const void *host_source,
-                                CUdeviceptr device_destination,
-                                void *host_destination,
-                                size_t bytes,
-                                int asynchronous)
+static CUresult validate_copy_row(CUgraph owner, CUstream stream,
+                                  CUdeviceptr device_source, const void *host_source,
+                                  CUdeviceptr device_destination, void *host_destination,
+                                  size_t bytes, bool asynchronous)
 {
     NVK_CUDA_DRIVER_GUARD();
     CUcontext context;
     CudaCaptureStream *capture = NULL;
-    struct CudaAllocation *device_allocation = NULL;
+    const CUgraph definition = owner;
     struct CudaHostAllocation *host_allocation = NULL;
-    size_t offset = 0;
     bool host_intersects = false;
     CUresult result = require_initialized();
     if (result != CUDA_SUCCESS)
@@ -5152,9 +5161,11 @@ CUresult nvkCuMemcpy3DPreflight(CUstream stream,
     result = current_context(&context);
     if (result != CUDA_SUCCESS)
         return result;
-    result = validate_stream_for_context(stream, context);
-    if (result != CUDA_SUCCESS)
-        return result;
+    if (!owner) {
+        result = validate_stream_for_context(stream, context);
+        if (result != CUDA_SUCCESS)
+            return result;
+    }
     if (bytes == 0)
         return CUDA_SUCCESS;
 
@@ -5169,24 +5180,24 @@ CUresult nvkCuMemcpy3DPreflight(CUstream stream,
         (host_destination && host_range_wraps(host_destination, bytes)))
         return CUDA_ERROR_INVALID_VALUE;
 
-    result = nvk_graph_capture_target(context->handle, stream, &capture);
-    if (result != CUDA_SUCCESS)
-        return result;
-    if (capture && !asynchronous)
-        return nvk_graph_unsupported(capture);
-    CUgraph owner = nvk_graph_capture_owner(capture);
+    if (!owner) {
+        result = nvk_graph_capture_target(context->handle, stream, &capture);
+        if (result != CUDA_SUCCESS)
+            return result;
+        if (capture && !asynchronous)
+            return nvk_graph_unsupported(capture);
+        owner = nvk_graph_capture_owner(capture);
+    }
 
     if (has_device_source) {
-        result = find_buffer_range_scoped(context, device_source, bytes,
-                                          &device_allocation, &offset,
-                                          owner, false);
+        result = find_buffer_range_internal(context, device_source, bytes,
+                                            NULL, NULL, owner, false, definition);
         if (result != CUDA_SUCCESS)
             return result;
     }
     if (has_device_destination) {
-        result = find_buffer_range_scoped(context, device_destination, bytes,
-                                          &device_allocation, &offset,
-                                          owner, false);
+        result = find_buffer_range_internal(context, device_destination, bytes,
+                                            NULL, NULL, owner, false, definition);
         if (result != CUDA_SUCCESS)
             return result;
     }
@@ -5217,9 +5228,10 @@ CUresult nvkCuMemcpy3DPreflight(CUstream stream,
     }
 
     CudaGraphReplayPhase phase = nvk_graph_replay_phase();
-    if (capture || phase != GRAPH_REPLAY_NONE) {
-        if (!has_device_source && !has_device_destination)
-            return capture ? nvk_graph_unsupported(capture) : CUDA_ERROR_INVALID_VALUE;
+    if (capture && !has_device_source && !has_device_destination)
+        return nvk_graph_unsupported(capture);
+    if ((owner || phase != GRAPH_REPLAY_NONE) &&
+        (has_device_source || has_device_destination)) {
         if (host_source) {
             host_allocation = find_host_range(host_source, bytes, NULL);
             if (!host_allocation || !host_allocation->vk)
@@ -5232,6 +5244,22 @@ CUresult nvkCuMemcpy3DPreflight(CUstream stream,
         }
     }
     return CUDA_SUCCESS;
+}
+
+CUresult nvkCuMemcpy3DPreflight(CUstream stream, CUdeviceptr device_source,
+                               const void *host_source, CUdeviceptr device_destination,
+                               void *host_destination, size_t bytes, int asynchronous)
+{
+    return validate_copy_row(NULL, stream, device_source, host_source, device_destination,
+                             host_destination, bytes, asynchronous != 0);
+}
+
+CUresult nvk_graph_validate_copy_row(CUgraph owner, CUdeviceptr device_source,
+                                    const void *host_source, CUdeviceptr device_destination,
+                                    void *host_destination, size_t bytes)
+{
+    return validate_copy_row(owner, NULL, device_source, host_source, device_destination,
+                             host_destination, bytes, true);
 }
 
 static CUresult copy_host_to_device(CUdeviceptr destination,

@@ -417,6 +417,7 @@ required_build_files=(
     driver_memset_16_32
     driver_memset_16_32_ptds
     cuda_graph_memset_nodes
+    cuda_graph_memcpy_nodes
     pitched_alloc
     device_attributes
     device_pci
@@ -924,6 +925,7 @@ copy_source cuda/tests/driver_library.c tests/driver_library.c
 copy_source cuda/tests/driver_module_introspection.c tests/driver_module_introspection.c
 copy_source cuda/tests/driver_memset_16_32.c tests/driver_memset_16_32.c
 copy_source cuda/tests/cuda_graph_memset_nodes.c tests/cuda_graph_memset_nodes.c
+copy_source cuda/tests/cuda_graph_memcpy_nodes.c tests/cuda_graph_memcpy_nodes.c
 copy_source cuda/tests/runtime_library.c tests/runtime_library.c
 copy_source cuda/tests/driver_copy3d.c tests/driver_copy3d.c
 copy_source cuda/tests/driver_copy2d.c tests/driver_copy2d.c
@@ -3638,6 +3640,7 @@ for relative_file in \
     bin/driver_memset_16_32 \
     bin/driver_memset_16_32_ptds \
     bin/cuda_graph_memset_nodes \
+    bin/cuda_graph_memcpy_nodes \
     tests/pitched_memset.c \
     bin/libcusolver_nvk.dylib \
     bin/libcusolver.dylib \
@@ -3918,6 +3921,7 @@ for relative_file in \
     tests/driver_module_introspection.c \
     tests/driver_memset_16_32.c \
     tests/cuda_graph_memset_nodes.c \
+    tests/cuda_graph_memcpy_nodes.c \
     tests/runtime_library.c \
     tests/driver_copy3d.c \
     tests/driver_copy2d.c \

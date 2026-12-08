@@ -1940,6 +1940,29 @@ builds for legacy and per-thread stream modes passed. Pool IPC and host NUMA
 pools remain open.
 [Memory pool API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__MEMORY__POOLS.html) · [Hardware test](../tests/memory_pools.c)
 
+### CUDA Graph memcpy nodes
+
+The CUDA 12.9 Driver and Runtime APIs can add, query and edit memcpy nodes
+for linear and pitched memory. Runtime callers can also use the 1D helpers
+and `cudaMemcpyDefault`. The graph keeps one node per explicit 3D copy,
+including its byte and row offsets, extent and slice geometry. Captured
+linear nodes use the same representation. Host-to-host copies run in graph
+order. Transfers between host and GPU memory use GPU-mapped pinned host
+buffers, such as those allocated with `cudaMallocHost`.
+
+Executable node updates accept nonempty 1D copies with the original source
+and destination memory types. Updates preserve independently instantiated
+executables and the source graph. Whole-graph updates also support pitched
+copy nodes with unchanged topology and memory types. Graph-owned device
+addresses can be bound when constructing nodes. GPU access still follows
+the graph's allocation and free dependencies. The copy paths cover linear
+host and device storage on the active CUDA context.
+
+The RTX 3080 test built with NVIDIA CUDA 12.9 headers checks all four copy
+directions, offset and padding guards in a 3D copy, cross-stream event
+ordering, clone queries, snapshot updates and allocation lifetimes.
+[Driver API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__GRAPH.html) · [Hardware test](../tests/cuda_graph_memcpy_nodes.c)
+
 ### CUDA Graph memory nodes
 
 Stream capture records allocations and frees from `cudaMallocAsync`,

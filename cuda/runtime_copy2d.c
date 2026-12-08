@@ -600,6 +600,163 @@ static cudaError_t validate_pitched_3d_region(
     return cudaSuccess;
 }
 
+static cudaError_t prepare_graph_copy(const struct cudaMemcpy3DParms *params,
+                                      CUDA_MEMCPY3D *copy)
+{
+    if (!params || !params->extent.width || !params->extent.height || !params->extent.depth)
+        return cudaErrorInvalidValue;
+    if (params->kind < cudaMemcpyHostToHost || params->kind > cudaMemcpyDefault)
+        return cudaErrorInvalidMemcpyDirection;
+    if (params->srcArray || params->dstArray)
+        return cudaErrorNotSupported;
+
+    uintptr_t source_start, destination_start;
+    size_t plane_stride;
+    cudaError_t status = validate_pitched_3d_region(&params->srcPtr, &params->srcPos,
+                                                    &params->extent, &source_start, &plane_stride);
+    if (status == cudaSuccess)
+        status = validate_pitched_3d_region(&params->dstPtr, &params->dstPos,
+                                            &params->extent, &destination_start, &plane_stride);
+    if (status != cudaSuccess)
+        return status;
+
+    status = cuda_runtime_ensure_context();
+    if (status != cudaSuccess)
+        return status;
+    RuntimeCopyPointerInfo source_info, destination_info;
+    status = nvkRuntimeClassifyCopyPointer((const void *)source_start, &source_info);
+    if (status == cudaSuccess)
+        status = nvkRuntimeClassifyCopyPointer((const void *)destination_start, &destination_info);
+    cudaMemcpyKind kind = params->kind;
+    if (status == cudaSuccess)
+        status = nvkRuntimeResolveCopyKind(&destination_info, &source_info, &kind);
+    if (status != cudaSuccess)
+        return status;
+
+    const bool source_device = nvkRuntimeCopyPointerIsDevice(&source_info);
+    const bool destination_device = nvkRuntimeCopyPointerIsDevice(&destination_info);
+    *copy = (CUDA_MEMCPY3D){
+        .srcXInBytes = params->srcPos.x, .srcY = params->srcPos.y, .srcZ = params->srcPos.z,
+        .srcMemoryType = source_device ? CU_MEMORYTYPE_DEVICE : CU_MEMORYTYPE_HOST,
+        .srcDevice = source_device ? (CUdeviceptr)(uintptr_t)params->srcPtr.ptr : 0,
+        .srcHost = source_device ? NULL : params->srcPtr.ptr,
+        .srcPitch = params->srcPtr.pitch, .srcHeight = params->srcPtr.ysize,
+        .dstXInBytes = params->dstPos.x, .dstY = params->dstPos.y, .dstZ = params->dstPos.z,
+        .dstMemoryType = destination_device ? CU_MEMORYTYPE_DEVICE : CU_MEMORYTYPE_HOST,
+        .dstDevice = destination_device ? (CUdeviceptr)(uintptr_t)params->dstPtr.ptr : 0,
+        .dstHost = destination_device ? NULL : params->dstPtr.ptr,
+        .dstPitch = params->dstPtr.pitch, .dstHeight = params->dstPtr.ysize,
+        .WidthInBytes = params->extent.width,
+        .Height = params->extent.height, .Depth = params->extent.depth
+    };
+    return cudaSuccess;
+}
+
+static struct cudaMemcpy3DParms linear_graph_copy(void *destination, const void *source,
+                                                 size_t bytes, cudaMemcpyKind kind)
+{
+    return (struct cudaMemcpy3DParms){
+        .srcPtr = {(void *)source, bytes, bytes, 1},
+        .dstPtr = {destination, bytes, bytes, 1},
+        .extent = {bytes, 1, 1},
+        .kind = kind
+    };
+}
+
+cudaError_t CUDARTAPI cudaGraphAddMemcpyNode(
+    cudaGraphNode_t *node, cudaGraph_t graph, const cudaGraphNode_t *dependencies,
+    size_t count, const struct cudaMemcpy3DParms *params)
+{
+    if (!node)
+        return return_error(cudaErrorInvalidValue);
+    CUDA_MEMCPY3D copy;
+    cudaError_t status = prepare_graph_copy(params, &copy);
+    if (status != cudaSuccess)
+        return return_error(status);
+    CUcontext context = NULL;
+    CUresult result = cuCtxGetCurrent(&context);
+    if (result != CUDA_SUCCESS)
+        return driver_error(result);
+    return driver_error(cuGraphAddMemcpyNode(node, graph, dependencies, count, &copy, context));
+}
+
+cudaError_t CUDARTAPI cudaGraphAddMemcpyNode1D(
+    cudaGraphNode_t *node, cudaGraph_t graph, const cudaGraphNode_t *dependencies,
+    size_t count, void *destination, const void *source, size_t bytes, cudaMemcpyKind kind)
+{
+    const struct cudaMemcpy3DParms params = linear_graph_copy(destination, source, bytes, kind);
+    return cudaGraphAddMemcpyNode(node, graph, dependencies, count, &params);
+}
+
+cudaError_t CUDARTAPI cudaGraphMemcpyNodeGetParams(
+    cudaGraphNode_t node, struct cudaMemcpy3DParms *params)
+{
+    if (!params)
+        return return_error(cudaErrorInvalidValue);
+    cudaError_t status = cuda_runtime_ensure_context();
+    if (status != cudaSuccess)
+        return status;
+    CUDA_MEMCPY3D copy;
+    CUresult result = cuGraphMemcpyNodeGetParams(node, &copy);
+    if (result != CUDA_SUCCESS)
+        return driver_error(result);
+    const bool source_device = copy.srcMemoryType == CU_MEMORYTYPE_DEVICE;
+    const bool destination_device = copy.dstMemoryType == CU_MEMORYTYPE_DEVICE;
+    const cudaMemcpyKind kind = source_device
+        ? (destination_device ? cudaMemcpyDeviceToDevice : cudaMemcpyDeviceToHost)
+        : (destination_device ? cudaMemcpyHostToDevice : cudaMemcpyHostToHost);
+    *params = (struct cudaMemcpy3DParms){
+        .srcPtr = {source_device ? (void *)(uintptr_t)copy.srcDevice : (void *)copy.srcHost,
+                   copy.srcPitch, copy.srcPitch, copy.srcHeight ? copy.srcHeight : copy.srcY + copy.Height},
+        .srcPos = {copy.srcXInBytes, copy.srcY, copy.srcZ},
+        .dstPtr = {destination_device ? (void *)(uintptr_t)copy.dstDevice : copy.dstHost,
+                   copy.dstPitch, copy.dstPitch, copy.dstHeight ? copy.dstHeight : copy.dstY + copy.Height},
+        .dstPos = {copy.dstXInBytes, copy.dstY, copy.dstZ},
+        .extent = {copy.WidthInBytes, copy.Height, copy.Depth},
+        .kind = kind
+    };
+    return cudaSuccess;
+}
+
+cudaError_t CUDARTAPI cudaGraphMemcpyNodeSetParams(
+    cudaGraphNode_t node, const struct cudaMemcpy3DParms *params)
+{
+    CUDA_MEMCPY3D copy;
+    cudaError_t status = prepare_graph_copy(params, &copy);
+    if (status != cudaSuccess)
+        return return_error(status);
+    return driver_error(cuGraphMemcpyNodeSetParams(node, &copy));
+}
+
+cudaError_t CUDARTAPI cudaGraphMemcpyNodeSetParams1D(
+    cudaGraphNode_t node, void *destination, const void *source, size_t bytes, cudaMemcpyKind kind)
+{
+    const struct cudaMemcpy3DParms params = linear_graph_copy(destination, source, bytes, kind);
+    return cudaGraphMemcpyNodeSetParams(node, &params);
+}
+
+cudaError_t CUDARTAPI cudaGraphExecMemcpyNodeSetParams(
+    cudaGraphExec_t exec, cudaGraphNode_t node, const struct cudaMemcpy3DParms *params)
+{
+    CUDA_MEMCPY3D copy;
+    cudaError_t status = prepare_graph_copy(params, &copy);
+    if (status != cudaSuccess)
+        return return_error(status);
+    CUcontext context = NULL;
+    CUresult result = cuCtxGetCurrent(&context);
+    if (result != CUDA_SUCCESS)
+        return driver_error(result);
+    return driver_error(cuGraphExecMemcpyNodeSetParams(exec, node, &copy, context));
+}
+
+cudaError_t CUDARTAPI cudaGraphExecMemcpyNodeSetParams1D(
+    cudaGraphExec_t exec, cudaGraphNode_t node, void *destination, const void *source,
+    size_t bytes, cudaMemcpyKind kind)
+{
+    const struct cudaMemcpy3DParms params = linear_graph_copy(destination, source, bytes, kind);
+    return cudaGraphExecMemcpyNodeSetParams(exec, node, &params);
+}
+
 static bool pitched_3d_regions_overlap(const Runtime3DPlan *plan,
                                       const struct cudaMemcpy3DParms *p)
 {

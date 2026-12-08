@@ -786,6 +786,27 @@ Driver 和 Runtime 支持设备 0, 的默认和自定义集合，以及免费、
 
 开 RTX 3080, 独立客户端已检查 16,384 GPU - 填充具有同一流再利用、事件排序的跨流再利用和普通分配留存的字节。 它还检查了池的选择、再利用控制、剪裁后的保留内存、高水标记，以及用实时分配的方式销毁池子后的清理。 NVIDIA CUDA 12.9 用于创建遗产和经传的每条线索模式的头文件。 IPC 和主机 NUMA 游泳池仍然开放。 [内存池 API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__MEMORY__POOLS.html) · [硬件测试](../tests/memory_pools.c)
 
+<a id="cuda-graph-memcpy-nodes"></a>
+### CUDA Graph 内存拷贝节点
+
+CUDA 12.9 Driver 和 Runtime 接口可以创建、查询及修改线性和带跨距的
+内存拷贝节点。Runtime 同时提供一维便捷接口，支持 `cudaMemcpyDefault`
+按地址判断拷贝方向。显式三维拷贝对应一个节点，保留字节偏移、行偏移、
+范围与切片布局。流捕获生成的一维拷贝也可查询和更新。主机到主机拷贝
+按图的顺序执行。主机与 GPU 间的传输使用映射到 GPU 的锁页缓冲区，
+例如用 `cudaMallocHost` 分配的缓冲区。
+
+更新可执行图中的单个拷贝节点时，拷贝必须是一维非空拷贝，源和目标
+内存类型保持一致。源图与独立实例化的其他可执行图各自保留参数。
+拓扑和内存类型一致时，整图更新也可更新带跨距的拷贝。构图时可绑定
+图内分配的设备地址，实际访问遵循图中的分配和释放依赖。当前拷贝路径
+覆盖同一 CUDA 上下文中的线性主机与设备存储。
+
+使用 NVIDIA CUDA 12.9 官方头文件构建的测试，在 RTX 3080 上验证了
+四种拷贝方向、三维偏移与填充、跨流事件顺序、克隆查询、快照更新及
+图内分配的生命周期。
+[Driver API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__GRAPH.html) · [真机测试](../tests/cuda_graph_memcpy_nodes.c)
+
 <a id="cuda-graph-memory-nodes"></a>
 ### CUDA Graph内存节点
 

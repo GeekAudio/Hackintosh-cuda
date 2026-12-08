@@ -1,9 +1,11 @@
 #define CUDA_SUBSET_NO_V2_SOURCE_ALIASES
 #include "cuda_subset.h"
+#include "cuda_graph_internal.h"
 #include "driver_state_lock.h"
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 _Static_assert(sizeof(CUDA_MEMCPY3D) == 200,
@@ -241,7 +243,8 @@ static bool regions_overlap(const DriverCopy3DPlan *plan)
 
 static CUresult preflight_copy3d(const DriverCopy3DPlan *plan,
                                  CUstream stream,
-                                 bool asynchronous)
+                                 bool asynchronous,
+                                 CUgraph owner)
 {
     CUdeviceptr device_source = 0;
     const void *host_source = NULL;
@@ -265,9 +268,11 @@ static CUresult preflight_copy3d(const DriverCopy3DPlan *plan,
                 ? (CUdeviceptr)destination : 0;
             host_destination = destination_device
                 ? NULL : (void *)destination;
-            CUresult result = nvkCuMemcpy3DPreflight(
-                stream, device_source, host_source, device_destination,
-                host_destination, plan->width, asynchronous ? 1 : 0);
+            CUresult result = owner
+                ? nvk_graph_validate_copy_row(owner, device_source, host_source,
+                                              device_destination, host_destination, plan->width)
+                : nvkCuMemcpy3DPreflight(stream, device_source, host_source, device_destination,
+                                         host_destination, plan->width, asynchronous ? 1 : 0);
             if (result != CUDA_SUCCESS)
                 return result;
         }
@@ -275,34 +280,73 @@ static CUresult preflight_copy3d(const DriverCopy3DPlan *plan,
     return CUDA_SUCCESS;
 }
 
+static bool copy3d_overlaps(const DriverCopy3DPlan *plan)
+{
+    return (plan->kind == DRIVER_COPY3D_DEVICE_TO_DEVICE ||
+            plan->kind == DRIVER_COPY3D_HOST_TO_HOST) && regions_overlap(plan);
+}
+
+CUresult nvk_graph_validate_copy3d(const CUDA_MEMCPY3D *copy, CUgraph owner)
+{
+    if (!copy || !owner || !copy->WidthInBytes || !copy->Height || !copy->Depth)
+        return CUDA_ERROR_INVALID_VALUE;
+    DriverCopy3DPlan plan = {0};
+    CUresult result = prepare_copy3d(copy, &plan);
+    if (result != CUDA_SUCCESS)
+        return result;
+    if (copy3d_overlaps(&plan))
+        return CUDA_ERROR_INVALID_VALUE;
+    return preflight_copy3d(&plan, NULL, true, owner);
+}
+
+static void copy_host_rows(const DriverCopy3DPlan *plan)
+{
+    for (size_t z = 0; z < plan->depth; ++z) {
+        for (size_t y = 0; y < plan->height; ++y) {
+            uintptr_t source = row_address(plan->source, plan->source_pitch,
+                                           plan->source_slice_pitch, y, z);
+            uintptr_t destination = row_address(plan->destination, plan->destination_pitch,
+                                                plan->destination_slice_pitch, y, z);
+            memmove((void *)destination, (const void *)source, plan->width);
+        }
+    }
+}
+
+static void replay_host_copy(void *data)
+{
+    copy_host_rows(data);
+    free(data);
+}
+
 static CUresult execute_copy3d(const DriverCopy3DPlan *plan,
                                CUstream stream,
                                bool asynchronous)
 {
-    CUresult result = preflight_copy3d(plan, stream, asynchronous);
+    CUresult result = preflight_copy3d(plan, stream, asynchronous, NULL);
     if (result != CUDA_SUCCESS)
         return result;
 
-    bool same_address_space = plan->kind == DRIVER_COPY3D_DEVICE_TO_DEVICE ||
-                              plan->kind == DRIVER_COPY3D_HOST_TO_HOST;
-    if (same_address_space && regions_overlap(plan))
+    if (copy3d_overlaps(plan))
         return CUDA_ERROR_INVALID_VALUE;
 
     if (plan->kind == DRIVER_COPY3D_HOST_TO_HOST) {
+        const CudaGraphReplayPhase phase = nvk_graph_replay_phase();
+        if (phase == GRAPH_REPLAY_VALIDATE)
+            return cuLaunchHostFunc(stream, replay_host_copy, NULL);
+        if (phase == GRAPH_REPLAY_ENQUEUE) {
+            DriverCopy3DPlan *snapshot = malloc(sizeof(*snapshot));
+            if (!snapshot)
+                return CUDA_ERROR_OUT_OF_MEMORY;
+            *snapshot = *plan;
+            result = cuLaunchHostFunc(stream, replay_host_copy, snapshot);
+            if (result != CUDA_SUCCESS)
+                free(snapshot);
+            return result;
+        }
         result = cuStreamSynchronize(stream);
         if (result != CUDA_SUCCESS)
             return result;
-        for (size_t z = 0; z < plan->depth; ++z) {
-            for (size_t y = 0; y < plan->height; ++y) {
-                uintptr_t source = row_address(
-                    plan->source, plan->source_pitch,
-                    plan->source_slice_pitch, y, z);
-                uintptr_t destination = row_address(
-                    plan->destination, plan->destination_pitch,
-                    plan->destination_slice_pitch, y, z);
-                memmove((void *)destination, (const void *)source, plan->width);
-            }
-        }
+        copy_host_rows(plan);
         return CUDA_SUCCESS;
     }
 

@@ -40,6 +40,11 @@ typedef struct {
     CudaGraphFillAllocationKind fill_allocation_kind;
 } CudaGraphMemory;
 
+CUresult nvk_graph_validate_copy3d(const CUDA_MEMCPY3D *params, CUgraph owner);
+CUresult nvk_graph_validate_copy_row(CUgraph owner, CUdeviceptr device_source,
+                                    const void *host_source, CUdeviceptr device_destination,
+                                    void *host_destination, size_t bytes);
+
 static inline bool nvk_graph_memset_width_bytes(size_t width,
                                                  size_t element_size,
                                                  size_t *bytes_out)
