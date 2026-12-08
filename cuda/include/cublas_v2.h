@@ -413,6 +413,59 @@ CUBLASAPI cublasStatus_t CUBLASWINAPI cublasGemmBatchedEx(
     const void *const b_array[], cudaDataType b_type, int ldb,
     const void *beta, void *const c_array[], cudaDataType c_type, int ldc,
     int batch_count, cublasComputeType_t compute_type, cublasGemmAlgo_t algorithm);
+/* Group metadata and scales are host arrays. Matrix pointer tables are on device. */
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasGemmGroupedBatchedEx(
+    cublasHandle_t handle, const cublasOperation_t transa_array[],
+    const cublasOperation_t transb_array[],
+    const int m_array[], const int n_array[], const int k_array[],
+    const void *alpha_array, const void *const a_array[],
+    cudaDataType_t a_type, const int lda_array[],
+    const void *const b_array[], cudaDataType_t b_type, const int ldb_array[],
+    const void *beta_array, void *const c_array[], cudaDataType_t c_type,
+    const int ldc_array[], int group_count, const int group_size[],
+    cublasComputeType_t compute_type);
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasGemmGroupedBatchedEx_64(
+    cublasHandle_t handle, const cublasOperation_t transa_array[],
+    const cublasOperation_t transb_array[],
+    const int64_t m_array[], const int64_t n_array[], const int64_t k_array[],
+    const void *alpha_array, const void *const a_array[],
+    cudaDataType_t a_type, const int64_t lda_array[],
+    const void *const b_array[], cudaDataType_t b_type, const int64_t ldb_array[],
+    const void *beta_array, void *const c_array[], cudaDataType_t c_type,
+    const int64_t ldc_array[], int64_t group_count, const int64_t group_size[],
+    cublasComputeType_t compute_type);
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasSgemmGroupedBatched(
+    cublasHandle_t handle, const cublasOperation_t transa_array[],
+    const cublasOperation_t transb_array[],
+    const int m_array[], const int n_array[], const int k_array[],
+    const float alpha_array[], const float *const a_array[],
+    const int lda_array[], const float *const b_array[],
+    const int ldb_array[], const float beta_array[], float *const c_array[],
+    const int ldc_array[], int group_count, const int group_size[]);
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasSgemmGroupedBatched_64(
+    cublasHandle_t handle, const cublasOperation_t transa_array[],
+    const cublasOperation_t transb_array[],
+    const int64_t m_array[], const int64_t n_array[], const int64_t k_array[],
+    const float alpha_array[], const float *const a_array[],
+    const int64_t lda_array[], const float *const b_array[],
+    const int64_t ldb_array[], const float beta_array[], float *const c_array[],
+    const int64_t ldc_array[], int64_t group_count, const int64_t group_size[]);
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasDgemmGroupedBatched(
+    cublasHandle_t handle, const cublasOperation_t transa_array[],
+    const cublasOperation_t transb_array[],
+    const int m_array[], const int n_array[], const int k_array[],
+    const double alpha_array[], const double *const a_array[],
+    const int lda_array[], const double *const b_array[],
+    const int ldb_array[], const double beta_array[], double *const c_array[],
+    const int ldc_array[], int group_count, const int group_size[]);
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasDgemmGroupedBatched_64(
+    cublasHandle_t handle, const cublasOperation_t transa_array[],
+    const cublasOperation_t transb_array[],
+    const int64_t m_array[], const int64_t n_array[], const int64_t k_array[],
+    const double alpha_array[], const double *const a_array[],
+    const int64_t lda_array[], const double *const b_array[],
+    const int64_t ldb_array[], const double beta_array[], double *const c_array[],
+    const int64_t ldc_array[], int64_t group_count, const int64_t group_size[]);
 /* Strided-batched offsets are measured in elements; zero strides are invalid. */
 CUBLASAPI cublasStatus_t CUBLASWINAPI cublasSgemmStridedBatched(
     cublasHandle_t handle,

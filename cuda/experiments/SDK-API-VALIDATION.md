@@ -142,6 +142,25 @@ strided batches, independent C and D, and event-ordered vector updates
 through CUDA Graph replay. Run `make -C cuda test-cublaslt-gemm-packed-i8`.
 [Regression source](../tests/cublaslt_gemm_packed_i8_gpu.c)
 
+### cuBLAS grouped batched matrix multiplication
+
+`cublasSgemmGroupedBatched`, `cublasDgemmGroupedBatched` and
+`cublasGemmGroupedBatchedEx` support the CUDA 12.9 signatures and their
+`_64` variants. Geometry and scales are host arrays. Flattened matrix
+pointer tables are read on the GPU in stream order. The Ex path supports
+homogeneous FP32, FP16, BF16 and FP64 matrices with the documented real
+compute types. FP16 and BF16 accumulate in FP32. The fast TF32 option
+uses FP32 arithmetic. Each nonempty output group submits one kernel to
+the handle stream after the host validates all groups.
+
+The RTX 3080 test uses the official cuBLAS headers and compares every
+matrix and its padding with a CPU reference. It covers mixed group
+geometry, skipped inputs, leading dimensions of 2³², rejection of a
+later invalid group before GPU submission, and CUDA Graph replay after
+another stream updates a matrix pointer table. Run
+`make -C cuda test-cublas-grouped`.
+[Regression source](../tests/cublas_gemm_grouped_gpu.c)
+
 ### cuFFT long non-power-of-two axes
 
 FP32 and FP64 complex and real plans use GPU Bluestein convolution for

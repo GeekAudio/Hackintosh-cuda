@@ -96,6 +96,7 @@ BLAS_GEQRF_BATCHED_KERNEL = kernels/cublas/geqrf_batched.sm_$(KERNEL_CUBIN_SM).c
 BLAS_GELS_BATCHED_KERNEL = kernels/cublas/gels_batched.sm_$(KERNEL_CUBIN_SM).cubin
 BLAS_GEMM_I8_KERNEL = kernels/cublas/gemm_i8.sm_$(KERNEL_CUBIN_SM).cubin
 BLAS_GEMM_DOUBLE_KERNEL = kernels/cublas/gemm_double.sm_$(KERNEL_CUBIN_SM).cubin
+BLAS_GEMM_GROUPED_KERNEL = kernels/cublas/gemm_grouped.sm_$(KERNEL_CUBIN_SM).cubin
 BLAS_GEMM_COMPLEX_KERNEL = kernels/cublas/gemm_complex.sm_$(KERNEL_CUBIN_SM).cubin
 BLAS_GEMV_COMPLEX_KERNEL = kernels/cublas/gemv_complex.sm_$(KERNEL_CUBIN_SM).cubin
 DNN_KERNEL = kernels/cudnn/conv2d_f32.sm_$(KERNEL_CUBIN_SM).cubin
@@ -254,6 +255,7 @@ all: $(OUT)/cudnn_folded_conv_backward_data_probe $(OUT)/cudnn_conv2d_backward_f
 all: $(OUT)/cusparse_legacy_gpu $(OUT)/cusparse_sddmm_gpu $(OUT)/cusparse_legacy_sort_gpu
 all: $(OUT)/cudnn_graph_cuda
 all: $(OUT)/cuda_graph_clone $(OUT)/cuda_graph_child $(OUT)/cuda_graph_mutation $(OUT)/cuda_graph_node_enabled $(OUT)/cudnn_rnn_lstm_f32_cuda $(OUT)/cublas_dgemm_double_gpu
+all: $(OUT)/cublas_gemm_grouped_gpu
 all: $(OUT)/cublas_complex_gemm_gpu
 all: $(OUT)/cudnn_rnn_lstm_training_f32_cuda
 all: $(OUT)/cusolver_cholesky_batched_gpu $(OUT)/cusolver_complex_cholesky_gpu $(OUT)/cudnn_gnn_mha_gat_cuda
@@ -1102,10 +1104,14 @@ $(OUT)/runtime_matmul $(OUT)/gemm_ex $(OUT)/cublas_gemm_i8_gpu $(OUT)/blas_handl
 	    $(LOCAL_LINK) -lcudart -lcublas $(LDFLAGS) -o "$@"
 
 $(BLAS): kernels/cublas/gemm_double_abi.h
+$(BLAS): kernels/cublas/gemm_grouped_abi.h
 $(BLAS): include/cuComplex.h kernels/cublas/gemm_complex_abi.h
 $(BLAS): kernels/cublas/reductions_complex_abi.h
 $(BLAS): kernels/cublas/gemv_complex_abi.h
 $(OUT)/cublas_dgemm_double_gpu: $(BLAS_GEMM_DOUBLE_KERNEL)
+$(OUT)/cublas_gemm_grouped_gpu: tests/cublas_gemm_grouped_gpu.c include/cublas_v2.h include/cuda_runtime_api.h $(OUT)/libcublas.dylib $(OUT)/libcudart.dylib $(BLAS_GEMM_GROUPED_KERNEL)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
+	    $(LOCAL_LINK) -lcudart -lcublas $(LDFLAGS) -o "$@"
 $(OUT)/cublas_complex_gemm_gpu: $(BLAS_GEMM_COMPLEX_KERNEL)
 $(OUT)/cublas_complex_dot_gpu: $(BLAS_REDUCTIONS_COMPLEX_KERNEL)
 $(OUT)/cublas_complex_gemv_gpu: $(BLAS_GEMV_COMPLEX_KERNEL)
@@ -1640,6 +1646,7 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" "$(OUT)/runtime_matmul"
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" "$(OUT)/gemm_ex"
 	NVK_CUBLAS_GEMM_DOUBLE_CUBIN="$(abspath $(BLAS_GEMM_DOUBLE_KERNEL))" "$(OUT)/cublas_dgemm_double_gpu"
+	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEMM_GROUPED_CUBIN="$(abspath $(BLAS_GEMM_GROUPED_KERNEL))" "$(OUT)/cublas_gemm_grouped_gpu"
 	NVK_CUBLAS_GEMM_COMPLEX_CUBIN="$(abspath $(BLAS_GEMM_COMPLEX_KERNEL))" "$(OUT)/cublas_complex_gemm_gpu"
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEMM_BATCHED_EX_CUBIN="$(abspath $(BLAS_BATCHED_KERNEL))" "$(OUT)/cublas_gemm_batched_ex"
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_STRSM_BATCHED_CUBIN="$(abspath $(BLAS_STRSM_BATCHED_KERNEL))" "$(OUT)/cublas_strsm_batched"
@@ -1814,6 +1821,10 @@ test-cublas-gemm-i8: $(OUT)/cublas_gemm_i8_gpu $(BLAS_KERNEL) $(BLAS_GEMM_I8_KER
 
 test-cublas-batched: $(OUT)/cublas_gemm_batched_ex $(BLAS_KERNEL) $(BLAS_BATCHED_KERNEL)
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEMM_BATCHED_EX_CUBIN="$(abspath $(BLAS_BATCHED_KERNEL))" "$(OUT)/cublas_gemm_batched_ex"
+
+.PHONY: test-cublas-grouped
+test-cublas-grouped: $(OUT)/cublas_gemm_grouped_gpu $(BLAS_KERNEL) $(BLAS_GEMM_GROUPED_KERNEL)
+	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEMM_GROUPED_CUBIN="$(abspath $(BLAS_GEMM_GROUPED_KERNEL))" "$(OUT)/cublas_gemm_grouped_gpu"
 
 .PHONY: test-cudnn-batchnorm-inference-mixed
 test-cudnn-batchnorm-inference-mixed: $(OUT)/cudnn_batchnorm_inference_mixed_gpu

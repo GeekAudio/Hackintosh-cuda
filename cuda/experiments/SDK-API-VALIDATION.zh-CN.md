@@ -135,6 +135,23 @@ RTX 3080 回归使用 `cublasLtMatrixTransform` 打包，执行核验过的算�
 `make -C cuda test-cublaslt-gemm-packed-i8`。
 [回归测试源码](../tests/cublaslt_gemm_packed_i8_gpu.c)
 
+### cuBLAS 分组批量矩阵乘法
+
+`cublasSgemmGroupedBatched`、`cublasDgemmGroupedBatched` 和
+`cublasGemmGroupedBatchedEx` 支持 CUDA 12.9 的接口签名和对应的
+`_64` 入口。每组的形状和缩放系数由主机数组传入，展平后的矩阵指针表
+由 GPU 按流顺序读取。Ex 接口支持同类型的 FP32、FP16、BF16 和 FP64
+矩阵及文档规定的实数计算类型。FP16 和 BF16 使用 FP32 累加，快速
+TF32 选项使用 FP32 运算。主机检查所有分组后，在句柄绑定的流上为
+每个有输出的分组提交一个内核。
+
+RTX 3080 测试使用官方 cuBLAS 头文件，将矩阵结果和填充区域逐项与
+CPU 参考比对。覆盖同一次调用中的不同分组形状、跳过无须读取的输入、
+2³² 的前导维度、发现后续分组参数非法时提前拒绝，以及其他流更新
+矩阵指针表后的 CUDA Graph 重放。运行
+`make -C cuda test-cublas-grouped`。
+[回归测试源码](../tests/cublas_gemm_grouped_gpu.c)
+
 ### cuFFT Xt和调用员分配的工作区
 
 FP32 和 FP64 实数及复数计划在 GPU 上执行长尺寸 Bluestein 卷积。

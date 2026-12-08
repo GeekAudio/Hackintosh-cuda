@@ -392,6 +392,7 @@ required_build_files=(
     runtime_matmul
     gemm_ex
     cublas_gemm_batched_ex
+    cublas_gemm_grouped_gpu
     cublas_gemm_i8_gpu
     cublas_strsm_batched
     cublas_geqrf_batched_gpu
@@ -684,6 +685,7 @@ copy_source cuda/runtime_vector_add.cpp examples/runtime_vector_add.cpp
 copy_source cuda/tests/runtime_matmul.c tests/runtime_matmul.c
 copy_source cuda/tests/gemm_ex.c tests/gemm_ex.c
 copy_source cuda/tests/cublas_gemm_batched_ex.c tests/cublas_gemm_batched_ex.c
+copy_source cuda/tests/cublas_gemm_grouped_gpu.c tests/cublas_gemm_grouped_gpu.c
 copy_source cuda/tests/cublas_gemm_i8_gpu.c tests/cublas_gemm_i8_gpu.c
 copy_source cuda/tests/cublas_strsm_batched.c tests/cublas_strsm_batched.c
 copy_source cuda/tests/cublas_geqrf_batched_gpu.c tests/cublas_geqrf_batched_gpu.c
@@ -1270,6 +1272,10 @@ for component in gemm_i8.cu gemm_i8_abi.h gemm_i8_device.h gemm_i8.ptx gemm_i8.s
     copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component"
 done
 copy_source cuda/kernels/cublas/build_gemm_i8.sh cuda/kernels/cublas/build_gemm_i8.sh 755
+for component in gemm_grouped.cu gemm_grouped_abi.h gemm_grouped.ptx gemm_grouped.sm_86.cubin; do
+    copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component"
+done
+copy_source cuda/kernels/cublas/build_gemm_grouped.sh cuda/kernels/cublas/build_gemm_grouped.sh 755
 for component in geqrf_batched_abi.h geqrf_batched.cu geqrf_batched.ptx geqrf_batched.sm_86.cubin; do
     copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component"
 done
@@ -2237,6 +2243,15 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublas_gemm_f64 --parameter-size 144 \
     --ptx "$double_gemm_fixture.ptx" --cubin "$double_gemm_fixture.sm_86.cubin" ||
     fail 'cuBLAS FP64 GEMM PTX/cubin ABI verification failed'
+
+grouped_gemm_fixture="$REPO_ROOT/cuda/kernels/cublas/gemm_grouped"
+verify_sha256 "$grouped_gemm_fixture.ptx" f6bc322b0f2a692c2a42364c943d29eac51acb82c4768601808a800276e9caf3
+verify_sha256 "$grouped_gemm_fixture.sm_86.cubin" 8a1b3d10167693d12f84457cce8ca55689ff4be4d1a04cad9ec96d6f69bc8f35
+verify_nvptx_fixture "$grouped_gemm_fixture.ptx" nvk_cublas_gemm_grouped 8
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cublas_gemm_grouped --parameter-size 112 \
+    --ptx "$grouped_gemm_fixture.ptx" --cubin "$grouped_gemm_fixture.sm_86.cubin" ||
+    fail 'cuBLAS grouped GEMM PTX/cubin ABI verification failed'
 
 complex_dot_fixture="$REPO_ROOT/cuda/kernels/cublas/reductions_complex"
 verify_sha256 "$complex_dot_fixture.ptx" fe60c01c0e3c9a8deb281077280beacad05b0d5fe6dea2b86081cd1ac844813b
@@ -3493,6 +3508,7 @@ for relative_file in \
     bin/cublaslt_transform_gpu \
     bin/cublaslt_gemm_packed_i8_gpu \
     bin/cublas_gemm_batched_ex \
+    bin/cublas_gemm_grouped_gpu \
     bin/cublas_gemm_i8_gpu \
     bin/cublas_strsm_batched \
     bin/cublas_geqrf_batched_gpu \
@@ -3508,6 +3524,7 @@ for relative_file in \
     tests/cublaslt_transform_gpu.c \
     tests/cublaslt_gemm_packed_i8_gpu.c \
     tests/cublas_gemm_batched_ex.c \
+    tests/cublas_gemm_grouped_gpu.c \
     tests/cublas_gemm_i8_gpu.c \
     tests/cublas_strsm_batched.c \
     tests/cublas_geqrf_batched_gpu.c \
@@ -3519,6 +3536,11 @@ for relative_file in \
     tests/cublas_dgemm_double_gpu.c \
     tests/cublas_complex_gemm_gpu.c \
     cuda/kernels/cublas/gemm_double.sm_86.cubin \
+    cuda/kernels/cublas/gemm_grouped_abi.h \
+    cuda/kernels/cublas/gemm_grouped.cu \
+    cuda/kernels/cublas/gemm_grouped.ptx \
+    cuda/kernels/cublas/gemm_grouped.sm_86.cubin \
+    cuda/kernels/cublas/build_gemm_grouped.sh \
     cuda/kernels/cublas/gemm_i8.sm_86.cubin \
     cuda/kernels/cublas/gemm_complex.sm_86.cubin \
     bin/cublas_vectors \
