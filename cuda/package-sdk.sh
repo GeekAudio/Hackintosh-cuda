@@ -2099,9 +2099,9 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
 verify_nvptx_fixture "$REPO_ROOT/cuda/kernels/cublaslt/gemm_batched_ptrarray.ptx" \
     nvk_cublas_gemm_batched_ptrarray 8
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_batched_ptrarray.ptx" \
-    8f38617163028130ebf63916dbb016e5c0395f8329cd3f6e50d6f71d22406d9e
+    1a28f6664b92dd0ee48129ae9be9e9b3352c3224de0f3f77335dc19d9e346ba9
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_batched_ptrarray.sm_86.cubin" \
-    7cbd7f01c71a574b105b45caab2eeb0c3b11a9e972c62310d7b30b85e6c52221
+    3cecf6f72811fde8841a0fed3975c38d10feca8f96411fa6503129ad5e37a960
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublas_gemm_batched_ptrarray --parameter-size 80 \
     --ptx "$REPO_ROOT/cuda/kernels/cublaslt/gemm_batched_ptrarray.ptx" \
