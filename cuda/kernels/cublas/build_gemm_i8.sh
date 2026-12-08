@@ -48,6 +48,9 @@ fi
 "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
     --entry nvk_cublas_gemm_i8 --parameter-size 88 \
     --ptx "$TEMP_DIR/gemm_i8.ptx" --cubin "$TEMP_DIR/gemm_i8.sm_86.cubin"
+"$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
+    --entry nvk_cublaslt_gemm_i8 --parameter-size 184 \
+    --ptx "$TEMP_DIR/gemm_i8.ptx" --cubin "$TEMP_DIR/gemm_i8.sm_86.cubin"
 mkdir -p "$OUTPUT_DIR"
 cp "$TEMP_DIR/gemm_i8.ptx" "$TEMP_DIR/gemm_i8.sm_86.cubin" "$OUTPUT_DIR/"
 shasum -a 256 "$OUTPUT_DIR/gemm_i8.ptx" "$OUTPUT_DIR/gemm_i8.sm_86.cubin"

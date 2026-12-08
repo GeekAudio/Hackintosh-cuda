@@ -408,6 +408,7 @@ required_build_files=(
     cublas_trsm_typed_gpu
     cublas_lu_batched_gpu
     cublaslt_matmul
+    cublaslt_gemm_i8_gpu
     blas_handle
     default_stream_handles
     pitched_copy
@@ -708,6 +709,7 @@ copy_source cuda/tests/cublas_lu_batched_gpu.c tests/cublas_lu_batched_gpu.c
 copy_source cuda/tests/cublas_lu_batched_official_abi.c tests/cublas_lu_batched_official_abi.c
 copy_source cuda/tests/cublas_complex_gemv_abi.c tests/cublas_complex_gemv_abi.c
 copy_source cuda/tests/cublaslt_matmul.c tests/cublaslt_matmul.c
+copy_source cuda/tests/cublaslt_gemm_i8_gpu.c tests/cublaslt_gemm_i8_gpu.c
 for component in blas_handle default_stream_handles pitched_copy pitched_copy3d pitched_memset pitched_alloc device_attributes device_pci device_flags; do
     copy_source "cuda/tests/$component.c" "tests/$component.c"
 done
@@ -2124,13 +2126,18 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
 gemm_i8_fixture="$REPO_ROOT/cuda/kernels/cublas/gemm_i8"
 verify_nvptx_fixture "$gemm_i8_fixture.ptx" nvk_cublas_gemm_i8
 verify_sha256 "$gemm_i8_fixture.ptx" \
-    b75393754e3966e0392372d87b60531ff315db3ec19af0cee57c61a429b8291a
+    8c0eb0defbfe1da44beab16fa244d8452561cc0888a368c3c9ea83bde173e0d8
 verify_sha256 "$gemm_i8_fixture.sm_86.cubin" \
-    772ae1857d5630b4fefd4773443923a6777f16e2eba25c5d7611eb7be6784a90
+    fee1b594906167a778c6b40db93aada7cd715f0cea569f2470d8f112c3d90442
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublas_gemm_i8 --parameter-size 88 \
     --ptx "$gemm_i8_fixture.ptx" --cubin "$gemm_i8_fixture.sm_86.cubin" ||
     fail 'cuBLAS integer GEMM PTX/cubin ABI verification failed'
+verify_nvptx_fixture "$gemm_i8_fixture.ptx" nvk_cublaslt_gemm_i8
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cublaslt_gemm_i8 --parameter-size 184 \
+    --ptx "$gemm_i8_fixture.ptx" --cubin "$gemm_i8_fixture.sm_86.cubin" ||
+    fail 'cuBLASLt integer GEMM PTX/cubin ABI verification failed'
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublas/strsm_batched.ptx" \
     ee9a8308001caec9e6e13499fe52e459e1b03e063a8a468ba4fe6f0228b1751b
 trsm_fixture="$REPO_ROOT/cuda/kernels/cublas/trsm_typed"
@@ -3453,6 +3460,7 @@ for relative_file in \
     bin/libcublasLt_nvk.dylib \
     bin/libcublasLt.dylib \
     bin/cublaslt_matmul \
+    bin/cublaslt_gemm_i8_gpu \
     bin/cublas_gemm_batched_ex \
     bin/cublas_gemm_i8_gpu \
     bin/cublas_strsm_batched \
@@ -3464,6 +3472,7 @@ for relative_file in \
     tests/llama-scale/scale.sm_86.cubin \
     tests/llama-scale/LICENSE.llama.cpp \
     tests/cublaslt_matmul.c \
+    tests/cublaslt_gemm_i8_gpu.c \
     tests/cublas_gemm_batched_ex.c \
     tests/cublas_gemm_i8_gpu.c \
     tests/cublas_strsm_batched.c \

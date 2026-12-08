@@ -7,21 +7,26 @@ matrix_address(uint64_t base, uint64_t batch, bool indirect)
 }
 
 static __device__ inline uint32_t
-pack_bytes(const int8_t *source, uint32_t stride)
+pack_bytes(const int8_t *source, uint64_t stride)
 {
+    if (stride == 1 && ((uintptr_t)source & 3u) == 0) {
+        uint32_t packed;
+        __builtin_memcpy(&packed, __builtin_assume_aligned(source, 4), sizeof(packed));
+        return packed;
+    }
     return (uint32_t)(uint8_t)source[0] |
            (uint32_t)(uint8_t)source[stride] << 8 |
-           (uint32_t)(uint8_t)source[2 * (uint64_t)stride] << 16 |
-           (uint32_t)(uint8_t)source[3 * (uint64_t)stride] << 24;
+           (uint32_t)(uint8_t)source[2 * stride] << 16 |
+           (uint32_t)(uint8_t)source[3 * stride] << 24;
 }
 
 static __device__ inline uint32_t
-dot_i8(const int8_t *a, const int8_t *b, uint32_t a_stride, uint32_t b_stride,
+dot_i8(const int8_t *a, const int8_t *b, uint64_t a_stride, uint64_t b_stride,
        uint32_t k)
 {
     uint32_t sum = 0;
     uint32_t inner = 0;
-    for (; inner + 4 <= k; inner += 4) {
+    for (; k - inner >= 4; inner += 4) {
         const uint32_t a4 = pack_bytes(a + (uint64_t)inner * a_stride, a_stride);
         const uint32_t b4 = pack_bytes(b + (uint64_t)inner * b_stride, b_stride);
         asm("dp4a.s32.s32 %0, %1, %2, %3;" : "=r"(sum) : "r"(a4), "r"(b4), "r"(sum));
@@ -75,4 +80,39 @@ nvk_cublas_gemm_i8(nvk_cublas_gemm_i8_params p)
         const uint32_t old_c = beta != 0 ? c[c_index] : 0;
         c[c_index] = alpha * sum + beta * old_c;
     }
+}
+
+extern "C" __global__ void
+nvk_cublaslt_gemm_i8(nvk_cublaslt_gemm_i8_params p)
+{
+    const uint64_t matrix_size = (uint64_t)p.m * p.n;
+    const uint64_t index = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= matrix_size * p.batch_count)
+        return;
+
+    const uint64_t batch = index / matrix_size;
+    const uint64_t element = index - batch * matrix_size;
+    const uint64_t row = element % p.m;
+    const uint64_t col = element / p.m;
+    const uint64_t alpha_address = p.alpha_vector
+        ? p.device_alpha + (row + batch * p.alpha_batch_stride) * sizeof(uint32_t)
+        : p.device_alpha;
+    const uint32_t alpha = read_scale(alpha_address, p.alpha);
+    const uint32_t beta = read_scale(p.device_beta, p.beta);
+
+    uint32_t sum = 0;
+    if (alpha != 0 && p.k != 0) {
+        const int8_t *a = (const int8_t *)(uintptr_t)p.a;
+        const int8_t *b = (const int8_t *)(uintptr_t)p.b;
+        sum = dot_i8(a + batch * p.a_batch + row * p.a_row,
+                     b + batch * p.b_batch + col * p.b_column,
+                     p.a_inner, p.b_inner, p.k);
+    }
+
+    const uint32_t *c = (const uint32_t *)(uintptr_t)p.c;
+    uint32_t *d = (uint32_t *)(uintptr_t)p.d;
+    const uint32_t old_c = beta != 0
+        ? c[batch * p.c_batch + row * p.c_row + col * p.c_column] : 0;
+    d[batch * p.d_batch + row * p.d_row + col * p.d_column] =
+        alpha * sum + beta * old_c;
 }

@@ -57,6 +57,23 @@ CPU reference and checks the output padding. Run
 `make -C cuda test-cublas-gemm-i8`.
 [Regression source](../tests/cublas_gemm_i8_gpu.c)
 
+### cuBLASLt INT8 matrix multiplication
+
+`cublasLtMatmul` supports regular row- and column-major INT8 A/B matrices
+and INT32 C/D matrices and scales. Both 32-bit integer compute modes
+support zero-workspace heuristics, implicit algorithm selection, strided
+batches, and in-place or separate C and D. An out-of-place C can broadcast
+along the axis selected by its memory order when its leading dimension is
+zero. The default epilogue supports host scalars, device scalars, and a
+device alpha vector with host beta and an optional alpha batch stride.
+
+On RTX 3080, the test builds column- and row-major outputs with mixed A/B
+orders and compares each element and padding slot against an integer CPU
+reference. It captures the first launch on a new handle and replays with
+scalars or alpha vectors updated from a separate stream. Run
+`make -C cuda test-cublaslt-gemm-i8`.
+[Regression source](../tests/cublaslt_gemm_i8_gpu.c)
+
 ### cuFFT long non-power-of-two axes
 
 FP32 and FP64 complex and real plans use GPU Bluestein convolution for

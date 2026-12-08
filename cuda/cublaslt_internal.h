@@ -10,14 +10,19 @@
 
 #define NVK_CUBLASLT_HANDLE_MAGIC UINT64_C(0x4e564b4355424c54)
 
+struct nvk_cublaslt_kernel {
+  CUmodule module;
+  CUfunction function;
+};
+
 /* Private state for the opaque public Lt handle. The GEMM module is lazy so
  * metadata-only users do not load a kernel, and Lt-only users do not load the
  * classic cuBLAS GEMM cubin. */
 struct cublasLtContext {
   uint64_t magic;
   CUcontext context;
-  CUmodule matmul_module;
-  CUfunction matmul_function;
+  struct nvk_cublaslt_kernel gemm;
+  struct nvk_cublaslt_kernel gemm_i8;
   pthread_mutex_t kernel_mutex;
   size_t active_calls;
   bool destroying;
@@ -40,6 +45,7 @@ typedef struct nvk_cublaslt_matmul_snapshot {
   cublasComputeType_t compute_type;
   cudaDataType scale_type;
   cublasLtPointerMode_t pointer_mode;
+  int64_t alpha_batch_stride;
   cublasOperation_t transa;
   cublasOperation_t transb;
   cublasLtEpilogue_t epilogue;

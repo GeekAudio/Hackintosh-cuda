@@ -28,6 +28,7 @@ struct LtMatmulDescState {
   cublasComputeType_t compute_type;
   cudaDataType scale_type;
   cublasLtPointerMode_t pointer_mode;
+  int64_t alpha_batch_stride;
   cublasOperation_t transa;
   cublasOperation_t transb;
   cublasOperation_t transc;
@@ -447,15 +448,19 @@ cublasLtDestroy(cublasLtHandle_t candidate) {
   nvk_cublaslt_registry_unlock();
   nvk_cublaslt_registry_scope_.locked = false;
 
-  if (handle->matmul_module) {
+  if (handle->gemm.module || handle->gemm_i8.module) {
     driver_result = cuCtxSynchronize();
     if (driver_result != CUDA_SUCCESS)
       goto restore_handle;
-    driver_result = cuModuleUnload(handle->matmul_module);
-    if (driver_result != CUDA_SUCCESS)
-      goto restore_handle;
-    handle->matmul_module = NULL;
-    handle->matmul_function = NULL;
+    struct nvk_cublaslt_kernel *kernels[] = {&handle->gemm, &handle->gemm_i8};
+    for (size_t i = 0; i < sizeof(kernels) / sizeof(kernels[0]); ++i) {
+      if (!kernels[i]->module)
+        continue;
+      driver_result = cuModuleUnload(kernels[i]->module);
+      if (driver_result != CUDA_SUCCESS)
+        goto restore_handle;
+      *kernels[i] = (struct nvk_cublaslt_kernel){0};
+    }
   }
 
   if (nvk_cublaslt_registry_lock() != 0)
@@ -814,8 +819,12 @@ cublasLtMatmulDescSetAttribute(cublasLtMatmulDesc_t candidate,
   case CUBLASLT_MATMUL_DESC_POINTER_MODE: {
     int32_t raw = 0;
     memcpy(&raw, buf, sizeof(raw));
-    if (raw == CUBLASLT_POINTER_MODE_HOST) {
-      desc->pointer_mode = CUBLASLT_POINTER_MODE_HOST;
+    const bool integer = desc->compute_type == CUBLAS_COMPUTE_32I ||
+                         desc->compute_type == CUBLAS_COMPUTE_32I_PEDANTIC;
+    if (raw == CUBLASLT_POINTER_MODE_HOST ||
+        (integer && (raw == CUBLASLT_POINTER_MODE_DEVICE ||
+                     raw == CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST))) {
+      desc->pointer_mode = (cublasLtPointerMode_t)raw;
       return CUBLAS_STATUS_SUCCESS;
     }
     if (raw >= CUBLASLT_POINTER_MODE_DEVICE &&
@@ -886,6 +895,14 @@ cublasLtMatmulDescSetAttribute(cublasLtMatmulDesc_t candidate,
       desc->a_scale_pointer = value;
     else
       desc->b_scale_pointer = value;
+    return CUBLAS_STATUS_SUCCESS;
+  }
+  case CUBLASLT_MATMUL_DESC_ALPHA_VECTOR_BATCH_STRIDE: {
+    int64_t value;
+    memcpy(&value, buf, sizeof(value));
+    if (value < 0)
+      return CUBLAS_STATUS_INVALID_VALUE;
+    desc->alpha_batch_stride = value;
     return CUBLAS_STATUS_SUCCESS;
   }
   case CUBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE: {
@@ -959,6 +976,9 @@ cublasLtMatmulDescGetAttribute(cublasLtMatmulDesc_t candidate,
   case CUBLASLT_MATMUL_DESC_BIAS_POINTER:
     return get_output(&desc->bias_pointer, sizeof(desc->bias_pointer), buf,
                       size_in_bytes, size_written);
+  case CUBLASLT_MATMUL_DESC_ALPHA_VECTOR_BATCH_STRIDE:
+    return get_output(&desc->alpha_batch_stride, sizeof(desc->alpha_batch_stride),
+                      buf, size_in_bytes, size_written);
   case CUBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE:
     return get_output(&desc->bias_batch_stride,
                       sizeof(desc->bias_batch_stride), buf, size_in_bytes,
@@ -1221,6 +1241,7 @@ cublasStatus_t nvk_cublaslt_snapshot_matmul(
   local.compute_type = desc->compute_type;
   local.scale_type = desc->scale_type;
   local.pointer_mode = desc->pointer_mode;
+  local.alpha_batch_stride = desc->alpha_batch_stride;
   local.transa = desc->transa;
   local.transb = desc->transb;
   local.epilogue = desc->epilogue;

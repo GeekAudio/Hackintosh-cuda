@@ -63,6 +63,21 @@ CPU 整数参考值，并检查输出填充区域。在仓库根目录运行
 `make -C cuda test-cublas-gemm-i8`。
 [回归测试源码](../tests/cublas_gemm_i8_gpu.c)
 
+### cuBLASLt INT8 矩阵乘法
+
+`cublasLtMatmul` 支持常规行主序与列主序的 INT8 A/B 矩阵，以及 INT32
+的 C/D 矩阵和缩放系数。两种 32 位整数计算模式均支持零工作区算法查询、
+隐式算法选择、步长分批，以及原地计算或使用独立的 C、D。独立的 C
+可将主维度设置为零，按存储顺序选择广播轴。默认后处理支持主机标量、
+设备标量，以及设备端逐行 alpha 向量配合主机端 beta。alpha 向量可设置
+批次步长。
+
+RTX 3080 测试覆盖混合 A/B 存储顺序和两种输出顺序，逐元素比对 CPU
+整数参考与填充区域。新句柄的首次调用也可捕获进 CUDA Graph，重放时
+读取另一条流更新的标量或 alpha 向量。在仓库根目录运行
+`make -C cuda test-cublaslt-gemm-i8`。
+[回归测试源码](../tests/cublaslt_gemm_i8_gpu.c)
+
 ### cuFFT Xt和调用员分配的工作区
 
 FP32 和 FP64 实数及复数计划在 GPU 上执行长尺寸 Bluestein 卷积。
