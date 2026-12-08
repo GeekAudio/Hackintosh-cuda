@@ -189,13 +189,11 @@ static int test_c2c(int length, int batch, cudaStream_t stream)
     }
     for (int batch_index = 0; batch_index < batch; ++batch_index) {
         size_t offset = kGuard + (size_t)batch_index * (size_t)length;
-        cufftComplex reference[512];
         for (int index = 0; index < length; ++index)
             input[offset + (size_t)index] =
                 sample_complex((size_t)index, batch_index);
-        reference_dft(input + offset, reference, length, CUFFT_FORWARD);
-        memcpy(expected + (size_t)batch_index * (size_t)length,
-               reference, (size_t)length * sizeof(*reference));
+        reference_dft(input + offset, expected + (size_t)batch_index * (size_t)length,
+                      length, CUFFT_FORWARD);
     }
 
     CUDA_TRY(cudaMalloc((void **)&device_input, total * sizeof(*input)));
@@ -303,13 +301,11 @@ static int test_c2c_in_place(int length, int batch, cudaStream_t stream)
     for (int batch_index = 0; batch_index < batch; ++batch_index) {
         const size_t offset = kGuard + (size_t)batch_index * (size_t)length;
         const size_t expected_offset = (size_t)batch_index * (size_t)length;
-        cufftComplex reference[512];
         for (int index = 0; index < length; ++index)
             storage[offset + (size_t)index] =
                 sample_complex((size_t)index, batch_index);
-        reference_dft(storage + offset, reference, length, CUFFT_FORWARD);
-        memcpy(expected_spectrum + expected_offset, reference,
-               (size_t)length * sizeof(*reference));
+        reference_dft(storage + offset, expected_spectrum + expected_offset,
+                      length, CUFFT_FORWARD);
         for (int index = 0; index < length; ++index) {
             expected_inverse[expected_offset + (size_t)index].x =
                 storage[offset + (size_t)index].x * (float)length;
@@ -352,9 +348,8 @@ cleanup:
     return passed;
 }
 
-static int test_c2c_large_impulse(cudaStream_t stream)
+static int test_c2c_large_impulse(int length, cudaStream_t stream)
 {
-    const int length = 65536;
     const size_t elements = (size_t)length;
     const size_t total = elements + 2u * kGuard;
     float max_forward_error = 0, max_inverse_error = 0;
@@ -714,9 +709,9 @@ static int test_errors(void)
         if (plan) (void)cufftDestroy(plan);
         return 0;
     }
-    result = cufftPlan1d(&plan, 513, CUFFT_C2C, 1);
+    result = cufftPlan1d(&plan, (1 << 30) + 1, CUFFT_C2C, 1);
     if (result != CUFFT_INVALID_SIZE) {
-        fprintf(stderr, "unsupported n=513 returned %d, expected INVALID_SIZE\n",
+        fprintf(stderr, "unrepresentable padded FFT returned %d, expected INVALID_SIZE\n",
                 (int)result);
         if (plan) (void)cufftDestroy(plan);
         return 0;
@@ -975,10 +970,14 @@ int main(void)
         goto cleanup;
     if (!test_c2c(1, 2, stream) || !test_c2c(16, 2, stream) ||
         !test_c2c(7, 3, stream) || !test_c2c(511, 1, stream) ||
+        !test_c2c(521, 2, stream) || !test_c2c_in_place(600, 2, stream) ||
         !test_c2c_in_place(16, 2, stream) ||
-        !test_c2c_large_impulse(stream) ||
+        !test_c2c_large_impulse(65536, stream) ||
+        !test_c2c_large_impulse(65537, stream) ||
         !test_r2c_c2r_out_of_place(16, 2, stream) ||
         !test_r2c_c2r_out_of_place(15, 2, stream) ||
+        !test_r2c_c2r_out_of_place(521, 2, stream) ||
+        !test_r2c_c2r_in_place(600, 2, stream) ||
         !test_r2c_c2r_in_place(16, 2, stream) ||
         !test_r2c_c2r_in_place(15, 2, stream))
         goto cleanup;

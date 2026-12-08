@@ -3081,9 +3081,15 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cufft_copy_embedded --parameter-size 72 \
     --ptx "$fft_fixture.ptx" --cubin "$fft_fixture.sm_86.cubin" ||
     fail 'cuFFT embedded transfer PTX/cubin ABI verification failed'
-verify_sha256 "$fft_fixture.cu" 873ea174beaa8cc1d24522b3ddcf48b4e610f334b541dfefe305e2d80e7814c6
-verify_sha256 "$fft_fixture.ptx" 3137fbc1923ab9078917e06f5821afc9cd85e33cf269fb3f18697599306b0669
-verify_sha256 "$fft_fixture.sm_86.cubin" a510bb0655568048877976585bfe25dc69747e3f79826e8527a3548cb93937cd
+for entry in nvk_cufft_bluestein nvk_cufft_bluestein_z; do
+    python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+        --entry "$entry" --scalar-widths 8,8,8,4,4,4,4,4 \
+        --ptx "$fft_fixture.ptx" --cubin "$fft_fixture.sm_86.cubin" ||
+        fail 'cuFFT Bluestein PTX/cubin ABI verification failed'
+done
+verify_sha256 "$fft_fixture.cu" caaa172b036bd9f757035d4192cb847f22526aa5258dd1d54441a06a1f3fc0cf
+verify_sha256 "$fft_fixture.ptx" cf35f595b005177a100a448234c86b846200155157e6859241cf840cb909bdb0
+verify_sha256 "$fft_fixture.sm_86.cubin" 1f5ebc7b35984625e5c3452b78e2cfc6c5975eeb43ca56ab06284741d2af10eb
 op_tensor_fixture="$REPO_ROOT/cuda/kernels/cudnn/op_tensor_f32"
 verify_nvptx_fixture "$op_tensor_fixture.ptx" nvk_cudnn_op_tensor_f32
 verify_sha256 "$op_tensor_fixture.ptx" 9a8128187ed6c1dd7d170ba598f2db2c7875749cf8f5876aecbac3e37e76e567

@@ -38,13 +38,26 @@ static bool is_supported_type(cufftType type)
     return is_complex_type(type) || is_real_type(type);
 }
 
+uint32_t nvk_cufft_bluestein_length(int length)
+{
+    const uint32_t n = (uint32_t)length;
+    if (length <= CUFFT_MAX_FALLBACK_LENGTH || (n & (n - 1u)) == 0)
+        return 0;
+    const uint64_t required = 2ull * n - 1u;
+    uint64_t padded = 1;
+    while (padded < required)
+        padded <<= 1;
+    return padded <= INT_MAX ? (uint32_t)padded : 0;
+}
+
 bool nvk_cufft_valid_length(int length)
 {
     if (length <= 0)
         return false;
-    const unsigned int value = (unsigned int)length;
+    const uint32_t value = (uint32_t)length;
     return (value & (value - 1u)) == 0 ||
-           value <= CUFFT_MAX_FALLBACK_LENGTH;
+           value <= CUFFT_MAX_FALLBACK_LENGTH ||
+           nvk_cufft_bluestein_length(length) != 0;
 }
 
 cufftResult nvk_cufft_checked_transform_geometry(
@@ -123,11 +136,14 @@ cufftResult nvk_cufft_rank2_geometry(
 
 cufftResult nvk_cufft_work_area_size(
     int rank, const int dimensions[3], cufftType type,
-    size_t complex_bytes, size_t real_bytes, size_t *work_area_bytes)
+    size_t complex_bytes, size_t real_bytes, size_t *work_area_bytes,
+    size_t *fft_buffer_bytes)
 {
     if (!work_area_bytes)
         return CUFFT_INVALID_VALUE;
     *work_area_bytes = 0;
+    if (fft_buffer_bytes)
+        *fft_buffer_bytes = 0;
     if (!dimensions || rank < 1 || rank > 3)
         return CUFFT_INVALID_VALUE;
     const bool unit_complex = is_complex_type(type) &&
@@ -138,16 +154,39 @@ cufftResult nvk_cufft_work_area_size(
     if (unit_complex)
         return CUFFT_SUCCESS;
 
-    const size_t complex_buffers = rank == 1 ? 2u : 3u;
-    if (complex_bytes > SIZE_MAX / complex_buffers)
+    const size_t element_bytes = is_double_precision(type)
+        ? sizeof(cufftDoubleComplex) : sizeof(cufftComplex);
+    const size_t elements = complex_bytes / element_bytes;
+    size_t fft_elements = elements;
+    for (int axis = 0; axis < rank; ++axis) {
+        const int length = dimensions[axis];
+        if (!nvk_cufft_valid_length(length))
+            return CUFFT_INVALID_SIZE;
+        const uint32_t padded = nvk_cufft_bluestein_length(length);
+        if (padded == 0)
+            continue;
+        const size_t batches = elements / (size_t)length;
+        if (batches > UINT32_MAX / padded)
+            return CUFFT_INVALID_SIZE;
+        const size_t expanded = batches * padded;
+        if (expanded > fft_elements)
+            fft_elements = expanded;
+    }
+    if (fft_elements > SIZE_MAX / element_bytes)
         return CUFFT_INVALID_SIZE;
-    size_t bytes = complex_bytes * complex_buffers;
+    const size_t fft_bytes = fft_elements * element_bytes;
+    const size_t permutation_bytes = rank > 1 ? complex_bytes : 0;
+    if (fft_bytes > (SIZE_MAX - permutation_bytes) / 2u)
+        return CUFFT_INVALID_SIZE;
+    size_t bytes = 2u * fft_bytes + permutation_bytes;
     if (is_real_type(type)) {
         if (real_bytes > SIZE_MAX - bytes)
             return CUFFT_INVALID_SIZE;
         bytes += real_bytes;
     }
     *work_area_bytes = bytes;
+    if (fft_buffer_bytes)
+        *fft_buffer_bytes = fft_bytes;
     return CUFFT_SUCCESS;
 }
 
@@ -390,10 +429,10 @@ cufftResult nvk_cufft_estimate_many(
         }
         return nvk_cufft_work_area_size(
             rank, geometry.dimensions, type, geometry.complex_bytes,
-            geometry.real_bytes, work_area_bytes);
+            geometry.real_bytes, work_area_bytes, NULL);
     }
 
     return nvk_cufft_work_area_size(
         rank, geometry.dimensions, type, geometry.complex_bytes,
-        geometry.real_bytes, work_area_bytes);
+        geometry.real_bytes, work_area_bytes, NULL);
 }

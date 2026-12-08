@@ -19,7 +19,6 @@
 
 #define CUFFT_KERNEL_ENV "NVK_CUFFT_CUBIN"
 #define CUFFT_BLOCK_SIZE 128u
-#define CUFFT_MAX_FALLBACK_LENGTH 512u
 
 /* Public wrappers serialize all plan/context registry access. Rename the
  * implementation entrypoints before their definitions so internal API
@@ -94,6 +93,13 @@ cufftResult CUFFTAPI nvk_cufft_xt_make_plan_many_impl(
 cufftResult CUFFTAPI nvk_cufft_xt_exec_impl(
     cufftHandle, void *, void *, int);
 
+struct nvk_cufft_axis {
+    CUdeviceptr roots;
+    CUdeviceptr chirp_tables;
+    uint32_t length;
+    uint32_t fft_length;
+};
+
 struct nvk_cufft_plan {
     cufftHandle id;
     bool configured;
@@ -139,15 +145,16 @@ struct nvk_cufft_plan {
     CUfunction transpose_z;
     CUfunction permute3d;
     CUfunction copy_embedded;
-    CUdeviceptr roots_third;
-    CUdeviceptr roots;
-    CUdeviceptr roots_aux;
+    CUfunction bluestein;
+    struct nvk_cufft_axis axes[3];
+    unsigned active_axis;
     CUdeviceptr scratch[3];
     CUdeviceptr real_scratch;
     CUdeviceptr retired_scratch[3];
     CUdeviceptr retired_real_scratch;
     CUdeviceptr work_area;
     size_t complex_bytes;
+    size_t fft_buffer_bytes;
     size_t real_bytes;
     size_t complex_element_bytes;
     size_t real_element_bytes;
@@ -458,9 +465,13 @@ static cufftResult calculate_work_area_size(struct nvk_cufft_plan *plan)
     }
     if (plan->rank == 3)
         dimensions[2] = plan->dimensions[2];
-    return nvk_cufft_work_area_size(
+    cufftResult status = nvk_cufft_work_area_size(
         plan->rank, dimensions, plan->type, plan->complex_bytes,
-        plan->real_bytes, &plan->work_area_size);
+        plan->real_bytes, &plan->work_area_size, &plan->fft_buffer_bytes);
+    if (status == CUFFT_SUCCESS &&
+        plan->fft_buffer_bytes / plan->complex_element_bytes > g_max_kernel_elements)
+        return CUFFT_INVALID_SIZE;
+    return status;
 }
 
 static void free_owned_scratch(struct nvk_cufft_plan *plan)
@@ -526,34 +537,28 @@ static cufftResult bind_external_work_area(struct nvk_cufft_plan *plan,
         return CUFFT_INVALID_VALUE;
 
     const CUdeviceptr base = (CUdeviceptr)(uintptr_t)work_area;
-    if (plan->roots &&
-        ranges_overlap(work_area, required,
-                       (const void *)(uintptr_t)plan->roots,
-                       (size_t)plan->length * plan->complex_element_bytes))
-        return CUFFT_INVALID_VALUE;
-    if (plan->roots_aux && plan->rank >= 2 &&
-        ranges_overlap(work_area, required,
-                       (const void *)(uintptr_t)plan->roots_aux,
-                       (size_t)plan->dimensions[1] *
-                           plan->complex_element_bytes))
-        return CUFFT_INVALID_VALUE;
-    if (plan->roots_third && plan->rank == 3 &&
-        ranges_overlap(work_area, required,
-                       (const void *)(uintptr_t)plan->roots_third,
-                       (size_t)plan->dimensions[2] *
-                           plan->complex_element_bytes))
-        return CUFFT_INVALID_VALUE;
+    for (int index = 0; index < plan->rank; ++index) {
+        const struct nvk_cufft_axis *axis = &plan->axes[index];
+        const size_t root_bytes = (size_t)axis->fft_length * plan->complex_element_bytes;
+        const size_t table_bytes =
+            ((size_t)axis->length + axis->fft_length) * plan->complex_element_bytes;
+        if ((axis->roots && ranges_overlap(work_area, required,
+                (const void *)(uintptr_t)axis->roots, root_bytes)) ||
+            (axis->chirp_tables && ranges_overlap(work_area, required,
+                (const void *)(uintptr_t)axis->chirp_tables, table_bytes)))
+            return CUFFT_INVALID_VALUE;
+    }
 
     /* Executions and captured graphs keep the old pointer value. Retain the
      * auto-allocated area until plan destruction instead of synchronizing a
      * stream here (which would also make SetWorkArea fail during capture). */
     retire_owned_scratch(plan);
     plan->scratch[0] = base;
-    plan->scratch[1] = base + plan->complex_bytes;
-    plan->scratch[2] = plan->rank >= 2
-        ? base + 2u * plan->complex_bytes : 0;
+    plan->scratch[1] = base + plan->fft_buffer_bytes;
+    const CUdeviceptr after_fft_buffers = base + 2u * plan->fft_buffer_bytes;
+    plan->scratch[2] = plan->rank >= 2 ? after_fft_buffers : 0;
     plan->real_scratch = real_transform_type(plan->type)
-        ? base + (plan->rank >= 2 ? 3u : 2u) * plan->complex_bytes
+        ? after_fft_buffers + (plan->rank >= 2 ? plan->complex_bytes : 0)
         : 0;
     plan->work_area = base;
     plan->external_work_area = true;
@@ -671,14 +676,32 @@ static CUresult allocate_device(CUdeviceptr *pointer, size_t bytes)
     return cuMemAlloc_v2(pointer, bytes);
 }
 
+static cufftResult allocate_plan_scratch(struct nvk_cufft_plan *plan)
+{
+    if (!plan->auto_allocate || !plan->work_area_size)
+        return CUFFT_SUCCESS;
+    plan->owns_scratch = true;
+    const size_t bytes[] = {plan->fft_buffer_bytes, plan->fft_buffer_bytes,
+                            plan->complex_bytes};
+    const int buffers = plan->rank >= 2 ? 3 : 2;
+    for (int index = 0; index < buffers; ++index) {
+        CUresult status = allocate_device(&plan->scratch[index], bytes[index]);
+        if (status != CUDA_SUCCESS)
+            return map_driver_error(status);
+    }
+    if (real_transform_type(plan->type))
+        return map_driver_error(allocate_device(&plan->real_scratch, plan->real_bytes));
+    return CUFFT_SUCCESS;
+}
+
 static void release_plan_resources(struct nvk_cufft_plan *plan)
 {
-    if (plan->roots)
-        (void)cuMemFree_v2(plan->roots);
-    if (plan->roots_aux)
-        (void)cuMemFree_v2(plan->roots_aux);
-    if (plan->roots_third)
-        (void)cuMemFree_v2(plan->roots_third);
+    for (size_t index = 0; index < 3; ++index) {
+        if (plan->axes[index].roots)
+            (void)cuMemFree_v2(plan->axes[index].roots);
+        if (plan->axes[index].chirp_tables)
+            (void)cuMemFree_v2(plan->axes[index].chirp_tables);
+    }
     free_owned_scratch(plan);
     free_retired_scratch(plan);
     if (plan->module)
@@ -725,7 +748,7 @@ static cufftResult launch_radix_stage(struct nvk_cufft_plan *plan,
 {
     CUdeviceptr input_arg = input;
     CUdeviceptr output_arg = output;
-    CUdeviceptr roots_arg = plan->roots;
+    CUdeviceptr roots_arg = plan->axes[plan->active_axis].roots;
     uint32_t length = (uint32_t)plan->length;
     uint32_t batch = (uint32_t)plan->batch;
     CUfunction function = plan->double_precision
@@ -743,7 +766,7 @@ static cufftResult launch_dft(struct nvk_cufft_plan *plan,
 {
     CUdeviceptr input_arg = input;
     CUdeviceptr output_arg = output;
-    CUdeviceptr roots_arg = plan->roots;
+    CUdeviceptr roots_arg = plan->axes[plan->active_axis].roots;
     uint32_t length = (uint32_t)plan->length;
     uint32_t batch = (uint32_t)plan->batch;
     CUfunction function = plan->double_precision
@@ -827,34 +850,25 @@ static cufftResult launch_extract_real(struct nvk_cufft_plan *plan,
                          (uint32_t)((uint64_t)length * batch), parameters);
 }
 
-/* Read full-complex values from scratch[0], perform the planned transform,
- * and leave the final contiguous batch in one of the two private buffers. */
-static cufftResult transform_full_spectrum(struct nvk_cufft_plan *plan,
-                                           uint32_t inverse,
-                                           CUdeviceptr *output)
+static CUdeviceptr other_fft_buffer(const struct nvk_cufft_plan *plan,
+                                      CUdeviceptr source)
 {
-    cufftResult status;
-    CUdeviceptr source = plan->scratch[0];
-    const bool power_of_two = (((uint32_t)plan->length &
-                                ((uint32_t)plan->length - 1u)) == 0);
-    if (!power_of_two) {
-        status = launch_dft(plan, source, plan->scratch[1], inverse);
-        if (status == CUFFT_SUCCESS)
-            *output = plan->scratch[1];
-        return status;
-    }
+    return source == plan->scratch[0] ? plan->scratch[1] : plan->scratch[0];
+}
 
-    status = launch_bit_reverse(plan, source, plan->scratch[1]);
+static cufftResult transform_radix2(struct nvk_cufft_plan *plan,
+                                    CUdeviceptr input, uint32_t inverse,
+                                    CUdeviceptr *output)
+{
+    CUdeviceptr source = other_fft_buffer(plan, input);
+    cufftResult status = launch_bit_reverse(plan, input, source);
     if (status != CUFFT_SUCCESS)
         return status;
-    source = plan->scratch[1];
     uint32_t stages = 0;
     for (uint32_t value = (uint32_t)plan->length; value > 1u; value >>= 1u)
         ++stages;
     for (uint32_t stage = 1; stage <= stages; ++stage) {
-        CUdeviceptr destination = source == plan->scratch[0]
-                                      ? plan->scratch[1]
-                                      : plan->scratch[0];
+        CUdeviceptr destination = other_fft_buffer(plan, source);
         status = launch_radix_stage(plan, source, destination, stage, inverse);
         if (status != CUFFT_SUCCESS)
             return status;
@@ -862,6 +876,65 @@ static cufftResult transform_full_spectrum(struct nvk_cufft_plan *plan,
     }
     *output = source;
     return CUFFT_SUCCESS;
+}
+
+enum nvk_cufft_bluestein_phase {
+    CUFFT_CHIRP_PAD,
+    CUFFT_CHIRP_MULTIPLY,
+    CUFFT_CHIRP_EXTRACT
+};
+
+static cufftResult launch_bluestein(struct nvk_cufft_plan *plan,
+                                     CUdeviceptr input, CUdeviceptr output,
+                                     uint32_t inverse, uint32_t phase)
+{
+    const struct nvk_cufft_axis *axis = &plan->axes[plan->active_axis];
+    CUdeviceptr tables = axis->chirp_tables;
+    uint32_t length = axis->length;
+    uint32_t padded = axis->fft_length;
+    uint32_t batch = (uint32_t)plan->batch;
+    void *arguments[] = {&input, &output, &tables, &length, &padded,
+                        &batch, &inverse, &phase};
+    const uint32_t width = phase == CUFFT_CHIRP_EXTRACT ? length : padded;
+    return launch_kernel(plan, plan->bluestein, width * batch, arguments);
+}
+
+static cufftResult transform_bluestein(struct nvk_cufft_plan *plan,
+                                        uint32_t inverse, CUdeviceptr *output)
+{
+    const int logical_length = plan->length;
+    CUdeviceptr spectrum = 0;
+    cufftResult status = launch_bluestein(plan, plan->scratch[0], plan->scratch[1],
+                                         inverse, CUFFT_CHIRP_PAD);
+    if (status != CUFFT_SUCCESS)
+        return status;
+
+    plan->length = (int)plan->axes[plan->active_axis].fft_length;
+    status = transform_radix2(plan, plan->scratch[1], 0, &spectrum);
+    if (status == CUFFT_SUCCESS)
+        status = launch_bluestein(plan, spectrum, spectrum, inverse, CUFFT_CHIRP_MULTIPLY);
+    if (status == CUFFT_SUCCESS)
+        status = transform_radix2(plan, spectrum, 1, &spectrum);
+    plan->length = logical_length;
+    if (status != CUFFT_SUCCESS)
+        return status;
+
+    *output = other_fft_buffer(plan, spectrum);
+    return launch_bluestein(plan, spectrum, *output, inverse, CUFFT_CHIRP_EXTRACT);
+}
+
+/* Each separable pass reads dense input from the first FFT buffer. */
+static cufftResult transform_full_spectrum(struct nvk_cufft_plan *plan,
+                                           uint32_t inverse,
+                                           CUdeviceptr *output)
+{
+    if (plan->axes[plan->active_axis].chirp_tables)
+        return transform_bluestein(plan, inverse, output);
+    const uint32_t length = (uint32_t)plan->length;
+    if ((length & (length - 1u)) == 0)
+        return transform_radix2(plan, plan->scratch[0], inverse, output);
+    *output = plan->scratch[1];
+    return launch_dft(plan, plan->scratch[0], *output, inverse);
 }
 
 static cufftResult queue_copy(CUdeviceptr destination,
@@ -939,7 +1012,7 @@ static cufftResult transform_2d_dense(struct nvk_cufft_plan *plan,
     const int matrix_batch = plan->batch;
     const int saved_length = plan->length;
     const int saved_batch = plan->batch;
-    const CUdeviceptr saved_roots = plan->roots;
+    const unsigned saved_axis = plan->active_axis;
     CUdeviceptr first_pass = 0;
     CUdeviceptr second_pass = 0;
     cufftResult status;
@@ -948,7 +1021,7 @@ static cufftResult transform_2d_dense(struct nvk_cufft_plan *plan,
      * original column is a contiguous row for the second 1-D pass. */
     plan->length = columns;
     plan->batch = rows * matrix_batch;
-    plan->roots = plan->roots_aux;
+    plan->active_axis = 1;
     status = transform_full_spectrum(plan, inverse, &first_pass);
     if (status != CUFFT_SUCCESS)
         goto cleanup;
@@ -963,7 +1036,7 @@ static cufftResult transform_2d_dense(struct nvk_cufft_plan *plan,
 
     plan->length = rows;
     plan->batch = columns * matrix_batch;
-    plan->roots = saved_roots;
+    plan->active_axis = 0;
     status = transform_full_spectrum(plan, inverse, &second_pass);
     if (status != CUFFT_SUCCESS)
         goto cleanup;
@@ -975,7 +1048,7 @@ static cufftResult transform_2d_dense(struct nvk_cufft_plan *plan,
 cleanup:
     plan->length = saved_length;
     plan->batch = saved_batch;
-    plan->roots = saved_roots;
+    plan->active_axis = saved_axis;
     return status;
 }
 
@@ -989,7 +1062,7 @@ static cufftResult transform_3d_dense(struct nvk_cufft_plan *plan,
     const int matrix_batch = plan->batch;
     const int saved_length = plan->length;
     const int saved_batch = plan->batch;
-    const CUdeviceptr saved_roots = plan->roots;
+    const unsigned saved_axis = plan->active_axis;
     CUdeviceptr pass_result = 0;
     cufftResult status;
 
@@ -999,7 +1072,7 @@ static cufftResult transform_3d_dense(struct nvk_cufft_plan *plan,
     plan->batch = (int)((uint64_t)(unsigned int)x *
                         (uint64_t)(unsigned int)y *
                         (uint64_t)(unsigned int)matrix_batch);
-    plan->roots = plan->roots_third;
+    plan->active_axis = 2;
     status = transform_full_spectrum(plan, inverse, &pass_result);
     if (status != CUFFT_SUCCESS)
         goto cleanup;
@@ -1018,7 +1091,7 @@ static cufftResult transform_3d_dense(struct nvk_cufft_plan *plan,
     plan->batch = (int)((uint64_t)(unsigned int)y *
                         (uint64_t)(unsigned int)z *
                         (uint64_t)(unsigned int)matrix_batch);
-    plan->roots = saved_roots;
+    plan->active_axis = 0;
     status = transform_full_spectrum(plan, inverse, &pass_result);
     if (status != CUFFT_SUCCESS)
         goto cleanup;
@@ -1036,7 +1109,7 @@ static cufftResult transform_3d_dense(struct nvk_cufft_plan *plan,
     plan->batch = (int)((uint64_t)(unsigned int)z *
                         (uint64_t)(unsigned int)x *
                         (uint64_t)(unsigned int)matrix_batch);
-    plan->roots = plan->roots_aux;
+    plan->active_axis = 1;
     status = transform_full_spectrum(plan, inverse, &pass_result);
     if (status != CUFFT_SUCCESS)
         goto cleanup;
@@ -1048,7 +1121,7 @@ static cufftResult transform_3d_dense(struct nvk_cufft_plan *plan,
 cleanup:
     plan->length = saved_length;
     plan->batch = saved_batch;
-    plan->roots = saved_roots;
+    plan->active_axis = saved_axis;
     return status;
 }
 
@@ -1208,6 +1281,9 @@ static cufftResult copy_padded_real_rows(const struct nvk_cufft_plan *plan,
     return CUFFT_SUCCESS;
 }
 
+static cufftResult prepare_axis(struct nvk_cufft_plan *plan, unsigned index,
+                                 int length);
+
 static cufftResult plan_1d_internal(cufftHandle *plan_out, int nx,
                                     cufftType type, int batch,
                                     bool auto_allocate)
@@ -1275,62 +1351,11 @@ static cufftResult plan_1d_internal(cufftHandle *plan_out, int nx,
     if (status != CUFFT_SUCCESS)
         goto fail;
 
-    CUresult result = allocate_device(&plan->roots,
-                                      (size_t)nx *
-                                          plan->complex_element_bytes);
-    if (result != CUDA_SUCCESS) {
-        status = map_driver_error(result);
+    status = prepare_axis(plan, 0, nx);
+    if (status == CUFFT_SUCCESS)
+        status = allocate_plan_scratch(plan);
+    if (status != CUFFT_SUCCESS)
         goto fail;
-    }
-    if (auto_allocate && plan->work_area_size != 0) {
-        plan->owns_scratch = true;
-        result = allocate_device(&plan->scratch[0], complex_bytes);
-        if (result != CUDA_SUCCESS) {
-            status = map_driver_error(result);
-            goto fail;
-        }
-        result = allocate_device(&plan->scratch[1], complex_bytes);
-        if (result != CUDA_SUCCESS) {
-            status = map_driver_error(result);
-            goto fail;
-        }
-        if (real_transform_type(type)) {
-            result = allocate_device(&plan->real_scratch, real_bytes);
-            if (result != CUDA_SUCCESS) {
-                status = map_driver_error(result);
-                goto fail;
-            }
-        }
-    }
-
-    void *host_roots = malloc((size_t)nx * plan->complex_element_bytes);
-    if (!host_roots) {
-        status = CUFFT_ALLOC_FAILED;
-        goto fail;
-    }
-    const double tau = 6.283185307179586476925286766559;
-    if (double_precision) {
-        cufftDoubleComplex *roots = host_roots;
-        for (int index = 0; index < nx; ++index) {
-            double angle = -tau * (double)index / (double)nx;
-            roots[index].x = cos(angle);
-            roots[index].y = sin(angle);
-        }
-    } else {
-        cufftComplex *roots = host_roots;
-        for (int index = 0; index < nx; ++index) {
-            double angle = -tau * (double)index / (double)nx;
-            roots[index].x = (float)cos(angle);
-            roots[index].y = (float)sin(angle);
-        }
-    }
-    result = cuMemcpyHtoD_v2(plan->roots, host_roots,
-                             (size_t)nx * plan->complex_element_bytes);
-    free(host_roots);
-    if (result != CUDA_SUCCESS) {
-        status = map_driver_error(result);
-        goto fail;
-    }
 
     if (g_next_handle <= 0 || g_next_handle == INT_MAX) {
         status = CUFFT_ALLOC_FAILED;
@@ -1400,7 +1425,7 @@ static cufftResult plan_2d_internal(cufftHandle *plan_out, int nx, int ny,
     const int column_batch = geometry.axis_batches[0];
 
     status = plan_1d_internal(plan_out, nx, type, column_batch,
-                              auto_allocate);
+                              false);
     if (status != CUFFT_SUCCESS)
         return status;
     struct nvk_cufft_plan *plan = find_plan(*plan_out);
@@ -1425,56 +1450,6 @@ static cufftResult plan_2d_internal(cufftHandle *plan_out, int nx, int ny,
         (void)cufftDestroy(*plan_out);
         *plan_out = 0;
         return CUFFT_INTERNAL_ERROR;
-    }
-
-    CUresult result = CUDA_SUCCESS;
-    if (auto_allocate && plan->work_area_size != 0) {
-        result = allocate_device(&plan->scratch[2], complex_bytes);
-        if (result != CUDA_SUCCESS) {
-            status = map_driver_error(result);
-            (void)cufftDestroy(*plan_out);
-            *plan_out = 0;
-            return status;
-        }
-    }
-    result = allocate_device(&plan->roots_aux,
-                             (size_t)ny * plan->complex_element_bytes);
-    if (result != CUDA_SUCCESS) {
-        status = map_driver_error(result);
-        (void)cufftDestroy(*plan_out);
-        *plan_out = 0;
-        return status;
-    }
-    void *host_roots = malloc((size_t)ny * plan->complex_element_bytes);
-    if (!host_roots) {
-        (void)cufftDestroy(*plan_out);
-        *plan_out = 0;
-        return CUFFT_ALLOC_FAILED;
-    }
-    const double tau = 6.283185307179586476925286766559;
-    if (double_precision) {
-        cufftDoubleComplex *roots = host_roots;
-        for (int index = 0; index < ny; ++index) {
-            const double angle = -tau * (double)index / (double)ny;
-            roots[index].x = cos(angle);
-            roots[index].y = sin(angle);
-        }
-    } else {
-        cufftComplex *roots = host_roots;
-        for (int index = 0; index < ny; ++index) {
-            const double angle = -tau * (double)index / (double)ny;
-            roots[index].x = (float)cos(angle);
-            roots[index].y = (float)sin(angle);
-        }
-    }
-    result = cuMemcpyHtoD_v2(plan->roots_aux, host_roots,
-                             (size_t)ny * plan->complex_element_bytes);
-    free(host_roots);
-    if (result != CUDA_SUCCESS) {
-        status = map_driver_error(result);
-        (void)cufftDestroy(*plan_out);
-        *plan_out = 0;
-        return status;
     }
 
     plan->rank = 2;
@@ -1506,7 +1481,16 @@ static cufftResult plan_2d_internal(cufftHandle *plan_out, int nx, int ny,
         plan->input_span_bytes = complex_bytes;
         plan->output_span_bytes = complex_bytes;
     }
-    return calculate_work_area_size(plan);
+    status = calculate_work_area_size(plan);
+    if (status == CUFFT_SUCCESS)
+        status = prepare_axis(plan, 1, ny);
+    if (status == CUFFT_SUCCESS)
+        status = allocate_plan_scratch(plan);
+    if (status != CUFFT_SUCCESS) {
+        (void)cufftDestroy(*plan_out);
+        *plan_out = 0;
+    }
+    return status;
 }
 
 cufftResult CUFFTAPI cufftPlan2d(cufftHandle *plan_out, int nx, int ny,
@@ -1552,6 +1536,105 @@ static cufftResult upload_complex_roots(struct nvk_cufft_plan *plan,
     return map_driver_error(result);
 }
 
+/* Transform the plan's fixed convolution kernel once on the host.
+ * User signals and all per-execution transforms stay on the GPU. */
+static void prepare_chirp_spectrum(cufftDoubleComplex *values, uint32_t length)
+{
+    for (uint32_t index = 1, reversed = 0; index < length; ++index) {
+        uint32_t bit = length >> 1;
+        while (reversed & bit) {
+            reversed ^= bit;
+            bit >>= 1;
+        }
+        reversed ^= bit;
+        if (index < reversed) {
+            const cufftDoubleComplex temporary = values[index];
+            values[index] = values[reversed];
+            values[reversed] = temporary;
+        }
+    }
+
+    const double pi = 3.1415926535897932384626433832795;
+    for (uint32_t half = 1; half < length; half <<= 1) {
+        const uint32_t width = half * 2u;
+        for (uint32_t column = 0; column < half; ++column) {
+            const double angle = -pi * (double)column / (double)half;
+            const double real = cos(angle);
+            const double imaginary = sin(angle);
+            for (uint32_t index = column; index < length; index += width) {
+                const cufftDoubleComplex left = values[index];
+                const cufftDoubleComplex right = values[index + half];
+                const double x = right.x * real - right.y * imaginary;
+                const double y = right.x * imaginary + right.y * real;
+                values[index] = (cufftDoubleComplex){left.x + x, left.y + y};
+                values[index + half] = (cufftDoubleComplex){left.x - x, left.y - y};
+            }
+        }
+    }
+}
+
+static cufftResult upload_chirp_tables(struct nvk_cufft_plan *plan,
+                                        struct nvk_cufft_axis *axis)
+{
+    const uint32_t length = axis->length;
+    const uint32_t padded = axis->fft_length;
+    const size_t count = (size_t)length + padded;
+    cufftDoubleComplex *tables = calloc(count, sizeof(*tables));
+    if (!tables)
+        return CUFFT_ALLOC_FAILED;
+    cufftDoubleComplex *spectrum = tables + length;
+    const double pi = 3.1415926535897932384626433832795;
+    for (uint32_t index = 0; index < length; ++index) {
+        const uint64_t position = (uint64_t)index * index % (2ull * length);
+        const double angle = pi * (double)position / (double)length;
+        const double real = cos(angle), imaginary = sin(angle);
+        tables[index] = (cufftDoubleComplex){real, -imaginary};
+        spectrum[index] = (cufftDoubleComplex){real, imaginary};
+        if (index != 0)
+            spectrum[padded - index] = spectrum[index];
+    }
+    prepare_chirp_spectrum(spectrum, padded);
+
+    cufftComplex *narrow = NULL;
+    if (!plan->double_precision) {
+        narrow = malloc(count * sizeof(*narrow));
+        if (!narrow) {
+            free(tables);
+            return CUFFT_ALLOC_FAILED;
+        }
+        for (size_t index = 0; index < count; ++index)
+            narrow[index] = (cufftComplex){(float)tables[index].x, (float)tables[index].y};
+    }
+    const void *image = narrow ? (const void *)narrow : (const void *)tables;
+    const size_t bytes = count * plan->complex_element_bytes;
+    CUresult result = allocate_device(&axis->chirp_tables, bytes);
+    if (result == CUDA_SUCCESS)
+        result = cuMemcpyHtoD_v2(axis->chirp_tables, image, bytes);
+    free(narrow);
+    free(tables);
+    return map_driver_error(result);
+}
+
+static cufftResult prepare_axis(struct nvk_cufft_plan *plan, unsigned index,
+                                 int length)
+{
+    struct nvk_cufft_axis *axis = &plan->axes[index];
+    const uint32_t padded = nvk_cufft_bluestein_length(length);
+    axis->length = (uint32_t)length;
+    axis->fft_length = padded ? padded : axis->length;
+    if (padded && !plan->bluestein) {
+        const char *name = plan->double_precision
+            ? "nvk_cufft_bluestein_z" : "nvk_cufft_bluestein";
+        const CUresult result = cuModuleGetFunction(&plan->bluestein, plan->module, name);
+        if (result != CUDA_SUCCESS)
+            return result == CUDA_ERROR_NOT_FOUND ? CUFFT_NOT_SUPPORTED : map_driver_error(result);
+    }
+    cufftResult status = upload_complex_roots(plan, &axis->roots, (int)axis->fft_length);
+    if (status == CUFFT_SUCCESS && padded)
+        status = upload_chirp_tables(plan, axis);
+    return status;
+}
+
 static cufftResult check_rank3_geometry(
     const int dimensions[3], cufftType type, int batch,
     struct nvk_cufft_rank3_geometry *geometry)
@@ -1584,7 +1667,7 @@ static cufftResult plan_3d_internal(cufftHandle *plan_out,
         return status;
 
     status = plan_1d_internal(plan_out, nx, type, geometry.axis_batches[0],
-                              auto_allocate);
+                              false);
     if (status != CUFFT_SUCCESS)
         return status;
     struct nvk_cufft_plan *plan = find_plan(*plan_out);
@@ -1619,15 +1702,6 @@ static cufftResult plan_3d_internal(cufftHandle *plan_out,
         return CUFFT_INTERNAL_ERROR;
     }
 
-    status = upload_complex_roots(plan, &plan->roots_aux, ny);
-    if (status == CUFFT_SUCCESS)
-        status = upload_complex_roots(plan, &plan->roots_third, nz);
-    if (status != CUFFT_SUCCESS) {
-        (void)cufftDestroy(*plan_out);
-        *plan_out = 0;
-        return status;
-    }
-
     plan->rank = 3;
     plan->auto_allocate = auto_allocate;
     memcpy(plan->dimensions, dimensions, sizeof(dimensions));
@@ -1660,34 +1734,17 @@ static cufftResult plan_3d_internal(cufftHandle *plan_out,
         plan->output_span_bytes = geometry.complex_bytes;
     }
     status = calculate_work_area_size(plan);
-    size_t expected_work_area = 0;
     if (status == CUFFT_SUCCESS)
-        status = nvk_cufft_work_area_size(
-            3, dimensions, type, geometry.complex_bytes, plan->real_bytes,
-            &expected_work_area);
-    if (status != CUFFT_SUCCESS ||
-        plan->work_area_size != expected_work_area) {
+        status = prepare_axis(plan, 1, ny);
+    if (status == CUFFT_SUCCESS)
+        status = prepare_axis(plan, 2, nz);
+    if (status == CUFFT_SUCCESS)
+        status = allocate_plan_scratch(plan);
+    if (status != CUFFT_SUCCESS) {
         (void)cufftDestroy(*plan_out);
         *plan_out = 0;
-        return status != CUFFT_SUCCESS ? status : CUFFT_INTERNAL_ERROR;
     }
-
-    if (auto_allocate && plan->work_area_size != 0) {
-        plan->owns_scratch = true;
-        for (size_t index = 0; index < 3; ++index) {
-            if (plan->scratch[index])
-                continue;
-            result = allocate_device(&plan->scratch[index],
-                                     geometry.complex_bytes);
-            if (result != CUDA_SUCCESS) {
-                status = map_driver_error(result);
-                (void)cufftDestroy(*plan_out);
-                *plan_out = 0;
-                return status;
-            }
-        }
-    }
-    return CUFFT_SUCCESS;
+    return status;
 }
 
 cufftResult CUFFTAPI cufftPlan3d(cufftHandle *plan_out,
@@ -2384,6 +2441,17 @@ static cufftResult execute_complex(cufftHandle id,
                                     plan->output_stride,
                                     plan->output_distance,
                                     plan->complex_element_bytes);
+    }
+
+    if (plan->axes[0].chirp_tables) {
+        status = queue_copy(plan->scratch[0], input_address,
+                            plan->complex_bytes, plan->stream);
+        CUdeviceptr result = 0;
+        if (status == CUFFT_SUCCESS)
+            status = transform_bluestein(plan, inverse, &result);
+        if (status != CUFFT_SUCCESS)
+            return status;
+        return queue_copy(output_address, result, plan->complex_bytes, plan->stream);
     }
 
     if (!power_of_two) {

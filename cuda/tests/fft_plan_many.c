@@ -594,16 +594,20 @@ run_rank2_c2c(int nx, int ny, int batches, int creator, cudaStream_t stream)
                                cudaMemcpyDeviceToHost),
                     "read rank-2 C2C inverse"))
         goto cleanup;
+    // The inverse is unnormalized, including the residual near exact zeros.
+    const float inverse_floor = fmaxf(8.0e-4f, 3.0e-6f * (float)matrix_size);
     for (size_t index = 0; index < count; ++index) {
         const cufftComplex actual = host_input[guard + index];
         const float expected_real = original[index].x * (float)matrix_size;
         const float expected_imaginary = original[index].y * (float)matrix_size;
-        if (fabsf(actual.x - expected_real) >
-                8.0e-4f + 8.0e-4f * fabsf(expected_real) ||
+        if (!isfinite(actual.x) || !isfinite(actual.y) ||
+            fabsf(actual.x - expected_real) >
+                inverse_floor + 8.0e-4f * fabsf(expected_real) ||
             fabsf(actual.y - expected_imaginary) >
-                8.0e-4f + 8.0e-4f * fabsf(expected_imaginary)) {
-            fprintf(stderr, "rank-2 C2C inverse [%zu] was not unnormalized\n",
-                    index);
+                inverse_floor + 8.0e-4f * fabsf(expected_imaginary)) {
+            fprintf(stderr,
+                    "rank-2 C2C inverse [%zu] expected (%g,%g), got (%g,%g)\n",
+                    index, expected_real, expected_imaginary, actual.x, actual.y);
             goto cleanup;
         }
     }
@@ -1477,6 +1481,46 @@ cleanup:
     return passed;
 }
 
+static int run_rank2_large_impulse(cudaStream_t stream)
+{
+    const int nx = 521, ny = 1025;
+    const size_t count = (size_t)nx * ny;
+    const size_t bytes = count * sizeof(cufftComplex);
+    const cufftComplex impulse = {1.0f, 0.0f};
+    cufftComplex *host = malloc(bytes), *device = NULL;
+    cufftHandle plan = 0;
+    int passed = 0;
+    if (!host ||
+        !check_cuda(cudaMalloc((void **)&device, bytes), "allocate two-axis impulse") ||
+        !check_cuda(cudaMemsetAsync(device, 0, bytes, stream), "clear impulse input") ||
+        !check_cuda(cudaMemcpyAsync(device, &impulse, sizeof(impulse),
+                                    cudaMemcpyHostToDevice, stream), "upload impulse") ||
+        !check_cufft(cufftPlan2d(&plan, nx, ny, CUFFT_C2C), "plan two padded axes") ||
+        !check_cufft(cufftSetStream(plan, stream), "set impulse stream") ||
+        !check_cufft(cufftExecC2C(plan, device, device, CUFFT_FORWARD), "two-axis forward") ||
+        !check_cuda(cudaStreamSynchronize(stream), "wait for forward impulse") ||
+        !check_cuda(cudaMemcpy(host, device, bytes, cudaMemcpyDeviceToHost),
+                    "read impulse spectrum"))
+        goto cleanup;
+
+    for (size_t i = 0; i < count; ++i) {
+        if (!(fabsf(host[i].x - 1.0f) <= 1.0e-5f) ||
+            !(fabsf(host[i].y) <= 1.0e-5f)) {
+            fprintf(stderr, "two-axis impulse spectrum mismatch at %zu\n", i);
+            goto cleanup;
+        }
+    }
+    printf("PASS rank-2 C2C %dx%d impulse with two differently padded axes\n", nx, ny);
+    passed = 1;
+cleanup:
+    if (plan)
+        (void)cufftDestroy(plan);
+    if (device)
+        (void)cudaFree(device);
+    free(host);
+    return passed;
+}
+
 int
 main(void)
 {
@@ -1496,6 +1540,10 @@ main(void)
         passed = run_rank2_c2c(4, 3, 1, 2, stream);
     if (passed)
         passed = run_rank2_c2c(3, 5, 2, 3, stream);
+    if (passed)
+        passed = run_rank2_c2c(521, 2, 2, 0, stream);
+    if (passed)
+        passed = run_rank2_large_impulse(stream);
     if (passed)
         passed = run_rank2_z2z(3, 4, 2, stream);
     if (passed)

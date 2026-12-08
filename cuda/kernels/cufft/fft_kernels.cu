@@ -696,3 +696,63 @@ extern "C" __global__ void nvk_cufft_copy_embedded(
         dense_element += step;
     }
 }
+
+// Bluestein's chirp tables are immutable across executions of a plan.
+// Conjugate the forward chirp and the reversed spectrum for inverse DFTs.
+template <typename Complex, typename Real>
+static __device__ void bluestein_stage(
+    const Complex *input, Complex *output, const Complex *tables,
+    uint32_t length, uint32_t padded, uint32_t batch,
+    uint32_t inverse, uint32_t phase)
+{
+    const uint32_t index = (uint32_t)blockIdx.x * (uint32_t)blockDim.x +
+                           (uint32_t)threadIdx.x;
+    const uint32_t width = phase == 2u ? length : padded;
+    if (index >= width * batch)
+        return;
+    const uint32_t row = index / width;
+    const uint32_t column = index % width;
+    Complex sample, factor;
+    if (phase == 0u) {
+        if (column >= length) {
+            output[index] = {};
+            return;
+        }
+        sample = input[row * length + column];
+        factor = tables[column];
+    } else if (phase == 1u) {
+        const uint32_t bin = inverse ? (padded - column) % padded : column;
+        sample = input[index];
+        factor = tables[length + bin];
+    } else {
+        sample = input[row * padded + column];
+        factor = tables[column];
+        const Real scale = (Real)1 / (Real)padded;
+        sample.x *= scale;
+        sample.y *= scale;
+    }
+    if (inverse)
+        factor.y = -factor.y;
+    output[index] = {
+        sample.x * factor.x - sample.y * factor.y,
+        sample.x * factor.y + sample.y * factor.x,
+    };
+}
+
+extern "C" __global__ void nvk_cufft_bluestein(
+    const nvk_cufft_complex *input, nvk_cufft_complex *output,
+    const nvk_cufft_complex *tables, uint32_t length, uint32_t padded,
+    uint32_t batch, uint32_t inverse, uint32_t phase)
+{
+    bluestein_stage<nvk_cufft_complex, float>(
+        input, output, tables, length, padded, batch, inverse, phase);
+}
+
+extern "C" __global__ void nvk_cufft_bluestein_z(
+    const nvk_cufft_double_complex *input, nvk_cufft_double_complex *output,
+    const nvk_cufft_double_complex *tables, uint32_t length, uint32_t padded,
+    uint32_t batch, uint32_t inverse, uint32_t phase)
+{
+    bluestein_stage<nvk_cufft_double_complex, double>(
+        input, output, tables, length, padded, batch, inverse, phase);
+}

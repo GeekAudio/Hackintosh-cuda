@@ -28,7 +28,7 @@ contiguous-batch kernels.
 The unsuffixed transform entries operate on adjacent FP32 real/imaginary values. The
 `_z` entries use the FP64 layout in `fft64_abi.h`. The host builds matching
 precision root tables per plan. Radix-2 plans use the bit-reversal and staged
-butterfly kernels; other supported lengths use the O(N²) direct DFT fallback.
+butterfly kernels; non-power-of-two lengths through 512 use a direct DFT and longer lengths use Bluestein convolution.
 Forward and inverse transforms are unnormalized, matching cuFFT. Real transforms
 store `N/2 + 1` complex values for odd and even lengths. Rank-3 C2R/Z2D
 reconstruct negative z frequencies by mirroring both x and y, including for odd depths.
@@ -54,6 +54,23 @@ embedded inverse transforms use the multidimensional Hermitian expansion
 with a unit outer axis. The existing workspace holds all intermediate
 data. [Real transform regression](../tests/cufft_plan3d_padded_gpu.c)
 
+### Bluestein transforms
+
+`nvk_cufft_bluestein` and `nvk_cufft_bluestein_z` apply the chirp, multiply
+the convolution spectrum, and write the final result. Each long
+non-power-of-two axis uses two radix-2 FFTs at the smallest power of two
+at least twice the axis length minus one. Planning precomputes immutable
+chirp tables and the convolution kernel's spectrum. Plan estimates
+include two FFT buffers shared across axes and sized for the largest
+padded axis batch. The convolution's internal scale preserves cuFFT's
+unnormalized forward and inverse transforms.
+
+RTX 3080 tests cover 521-point CPU DFT comparisons, 600-point transforms, a
+65,537-point shifted impulse, two long axes in one 521×1,025 plan, and
+FP32 and FP64 real transforms with guards and CUDA Graph replay. Sizes are
+bounded by padded 32-bit indexing, device allocations and dispatch limits.
+[1D tests](../tests/fft.c) · [Multidimensional real tests](../tests/cufft_plan3d_padded_gpu.c)
+
 ## Rebuild
 
 The CUDA C source can be compiled to PTX with the repository's LLVM NVPTX
@@ -71,9 +88,9 @@ The FFT build selects PTX 7.1 for sm_86. Cubin generation does not use the GPU.
 
 SHA-256:
 
-- CUDA source: `873ea174beaa8cc1d24522b3ddcf48b4e610f334b541dfefe305e2d80e7814c6`
+- CUDA source: `caaa172b036bd9f757035d4192cb847f22526aa5258dd1d54441a06a1f3fc0cf`
 - double-complex ABI header: `4d5951092977a02dd3e81c82be8eb5217492f21ce083cb8e6415a6fe8594c1a2`
-- PTX: `3137fbc1923ab9078917e06f5821afc9cd85e33cf269fb3f18697599306b0669`
-- sm_86 cubin: `a510bb0655568048877976585bfe25dc69747e3f79826e8527a3548cb93937cd`
+- PTX: `cf35f595b005177a100a448234c86b846200155157e6859241cf840cb909bdb0`
+- sm_86 cubin: `1f5ebc7b35984625e5c3452b78e2cfc6c5975eeb43ca56ab06284741d2af10eb`
 
 - Embedded layout ABI header `3859b103d13b14191286a2387840bf637614fbcc7d49d1367dfa1710bf14b78d`

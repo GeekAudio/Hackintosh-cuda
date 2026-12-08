@@ -413,7 +413,8 @@ int main(void)
 {
     if (!run_z2z(7, 2, 0) || !run_z2z(16, 2, 1) ||
         !run_d2z_z2d(7, 2, 0) || !run_d2z_z2d(7, 2, 1) ||
-        !run_d2z_z2d(8, 2, 0) || !run_d2z_z2d(8, 2, 1))
+        !run_d2z_z2d(8, 2, 0) || !run_d2z_z2d(8, 2, 1) ||
+        !run_z2z(521, 2, 1) || !run_d2z_z2d(600, 2, 0))
         return EXIT_FAILURE;
     puts("PASS double-precision cuFFT Z2Z, D2Z and Z2D regressions");
     return EXIT_SUCCESS;

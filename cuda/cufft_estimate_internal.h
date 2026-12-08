@@ -27,6 +27,7 @@ struct nvk_cufft_embedded_layout {
 };
 
 bool nvk_cufft_valid_length(int length);
+uint32_t nvk_cufft_bluestein_length(int length);
 cufftResult nvk_cufft_checked_transform_geometry(
     int length, int batch, bool double_precision,
     uint32_t *elements_out, size_t *complex_bytes_out,
@@ -36,7 +37,8 @@ cufftResult nvk_cufft_rank2_geometry(
     struct nvk_cufft_estimate_geometry *geometry);
 cufftResult nvk_cufft_work_area_size(
     int rank, const int dimensions[3], cufftType type,
-    size_t complex_bytes, size_t real_bytes, size_t *work_area_bytes);
+    size_t complex_bytes, size_t real_bytes, size_t *work_area_bytes,
+    size_t *fft_buffer_bytes);
 cufftResult nvk_cufft_plan_embedded_layouts(
     int rank, const int *dimensions, const int *input_embed,
     int input_stride, int input_distance, const int *output_embed,

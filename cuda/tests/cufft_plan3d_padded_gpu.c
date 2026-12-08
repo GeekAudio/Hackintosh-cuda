@@ -56,8 +56,9 @@ static bool check_spectrum(const void *initial, const void *spectrum,
                 for (int x = 0; x < nx; ++x)
                     for (int y = 0; y < ny; ++y)
                         for (int z = 0; z < depth; ++z) {
-                            const double angle = -tau * ((double)kx * x / nx +
-                                (double)ky * y / ny + (double)kz * z / depth);
+                            const double angle = -tau * ((double)((kx * x) % nx) / nx +
+                                (double)((ky * y) % ny) / ny +
+                                (double)((kz * z) % depth) / depth);
                             const size_t index = GUARD + offset(time, batch, x, y, z);
                             const double value = load_real(initial, index, fp64);
                             real += value * cos(angle);
@@ -66,8 +67,10 @@ static bool check_spectrum(const void *initial, const void *spectrum,
                 const size_t bin = GUARD + 2u * offset(frequency, batch, kx, ky, kz);
                 if (!(fabs(load_real(spectrum, bin, fp64) - real) <= tolerance) ||
                     !(fabs(load_real(spectrum, bin + 1, fp64) - imaginary) <= tolerance)) {
-                    fprintf(stderr, "packed DFT mismatch at batch %d, bin (%d,%d,%d)\n",
-                            batch, kx, ky, kz);
+                    fprintf(stderr,
+                        "packed DFT batch %d, bin (%d,%d,%d) expected (%.12g,%.12g), got (%.12g,%.12g)\n",
+                        batch, kx, ky, kz, real, imaginary, load_real(spectrum, bin, fp64),
+                        load_real(spectrum, bin + 1, fp64));
                     return false;
                 }
             }
@@ -99,7 +102,10 @@ static bool run_case(int rank, int depth, int batch_count, bool fp64,
         2u * (offset(frequency, batch_count - 1, nx - 1, ny - 1, packed_depth - 1) + 1);
     const size_t count = 2u * GUARD + (time_end > frequency_end ? time_end : frequency_end);
     const size_t bytes = count * scalar_bytes;
-    const size_t workspace_bytes = (size_t)rows * depth * 7u * scalar_bytes;
+    // Both long test depths fit the same 2048-point convolution.
+    const size_t fft_length = depth > 512 ? 2048u : (size_t)depth;
+    const size_t workspace_bytes = (size_t)rows *
+        (4u * fft_length + 3u * (size_t)depth) * scalar_bytes;
     const size_t workspace_span = workspace_bytes + WORK_GUARD;
     const cufftType forward_type = fp64 ? CUFFT_D2Z : CUFFT_R2C;
     const cufftType inverse_type = fp64 ? CUFFT_Z2D : CUFFT_C2R;
@@ -213,9 +219,9 @@ static bool run_case(int rank, int depth, int batch_count, bool fp64,
             for (int x = 0; x < nx; ++x)
                 for (int y = 0; y < ny; ++y)
                     for (int z = 0; z < depth; ++z) {
-                        const double row = batch * nx * ny + x * ny + y;
+                        const int row = batch * nx * ny + x * ny + y;
                         store_real(initial, GUARD + offset(time, batch, x, y, z), fp64,
-                            sin(0.4 * row + 0.7 * z + replay) + (3.0 * row + z) / 8.0);
+                            sin(0.4 * row + 0.7 * z + replay) + ((3 * row + z) % 13) / 8.0);
                     }
         CHECK(cudaMemcpy(device_real, initial, bytes, cudaMemcpyHostToDevice), cudaSuccess);
         CHECK(cudaGraphLaunch(forward_exec, stream), cudaSuccess);
@@ -236,14 +242,17 @@ static bool run_case(int rank, int depth, int batch_count, bool fp64,
         CHECK(cudaGraphLaunch(inverse_exec, stream), cudaSuccess);
         CHECK(cudaStreamSynchronize(stream), cudaSuccess);
         CHECK(cudaMemcpy(output, device_real, bytes, cudaMemcpyDeviceToHost), cudaSuccess);
-        const double tolerance = fp64 ? 2.0e-11 : 1.0e-3;
+        const double transform_size = (double)nx * ny * depth;
+        const double tolerance = fp64 ? fmax(2.0e-11, 1.0e-13 * transform_size)
+                                     : fmax(1.0e-3, 3.0e-6 * transform_size);
         for (size_t i = 0; i < count; ++i) {
             const double actual = load_real(output, i, fp64);
             const double expected = real_written[i]
                 ? load_real(initial, i, fp64) * nx * ny * depth
                 : load_real(in_place ? spectrum : initial, i, fp64);
             if (!(fabs(actual - expected) <= (real_written[i] ? tolerance : 0.0))) {
-                fprintf(stderr, "inverse transform or hole mismatch at %zu\n", i);
+                fprintf(stderr, "inverse transform or hole at %zu expected %.12g, got %.12g\n",
+                        i, expected, actual);
                 goto cleanup;
             }
         }
@@ -289,7 +298,9 @@ int main(void)
             !run_case(2, 5, 2, fp64, false, true) ||
             !run_case(2, 4, 2, fp64, true, true) ||
             !run_case(3, 4, 2, fp64, false, true) ||
-            !run_case(3, 5, 2, fp64, true, true))
+            !run_case(3, 5, 2, fp64, true, true) ||
+            !run_case(2, 521, 2, fp64, false, true) ||
+            !run_case(3, 600, 2, fp64, true, true))
             return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;

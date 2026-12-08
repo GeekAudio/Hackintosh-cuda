@@ -64,6 +64,13 @@ int main(void)
     CHECK(cufftEstimate1d(8, CUFFT_Z2Z, 1, &work_size), CUFFT_SUCCESS, 256, "Estimate1d Z2Z");
     CHECK(cufftEstimate1d(1, CUFFT_R2C, 3, &work_size), CUFFT_SUCCESS, 60, "Estimate1d unit real");
 
+    CHECK(cufftEstimate1d(521, CUFFT_R2C, 2, &work_size),
+          CUFFT_SUCCESS, 69704, "Estimate1d Bluestein real batch");
+    CHECK(cufftEstimate2d(521, 600, CUFFT_C2C, &work_size),
+          CUFFT_SUCCESS, 22161600, "Estimate2d largest padded axis batch");
+    CHECK(cufftEstimate1d(521, CUFFT_Z2Z, 3000000, &work_size),
+          CUFFT_INVALID_SIZE, 0, "Reject padded batch beyond 32-bit indexing");
+
     CHECK(cufftEstimate2d(2, 3, CUFFT_C2C, &work_size), CUFFT_SUCCESS, 144, "Estimate2d C2C");
     CHECK(cufftEstimate2d(2, 4, CUFFT_R2C, &work_size), CUFFT_SUCCESS, 224, "Estimate2d R2C");
     CHECK(cufftEstimate2d(1, 1, CUFFT_Z2Z, &work_size), CUFFT_SUCCESS, 0, "Estimate2d unit Z2Z");
