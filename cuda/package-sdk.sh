@@ -1327,6 +1327,10 @@ copy_source cuda/kernels/cusparse/bsrsm2.sm_86.cubin cuda/kernels/cusparse/bsrsm
 copy_source cuda/kernels/cusparse/rebuild-bsrsm2.sh cuda/kernels/cusparse/rebuild-bsrsm2.sh 755
 copy_source cuda/kernels/compile-cu-sm86-ptx.sh cuda/kernels/compile-cu-sm86-ptx.sh 755
 copy_source cuda/kernels/build-cu-app.sh cuda/kernels/build-cu-app.sh 755
+copy_source cuda/kernels/prepare-cu-rdc.py cuda/kernels/prepare-cu-rdc.py
+for component in main.cu provider.cu device.cu; do
+    copy_source "cuda/tests/cuda-rdc/$component" "tests/cuda-rdc/$component"
+done
 copy_source cuda/kernels/vector_add.sm_86.cubin cuda/kernels/vector_add.sm_86.cubin
 copy_source cuda/kernels/vector_add.sm_89.cubin cuda/kernels/vector_add.sm_89.cubin
 copy_source cuda/kernels/generic_address_spaces.ptx cuda/kernels/generic_address_spaces.ptx
@@ -4457,6 +4461,10 @@ for relative_file in \
     cuda/kernels/vector_add.clang.ptx \
     cuda/kernels/vector_add.sm_86.nvfatbin \
     cuda/kernels/build-cu-app.sh \
+    cuda/kernels/prepare-cu-rdc.py \
+    tests/cuda-rdc/main.cu \
+    tests/cuda-rdc/provider.cu \
+    tests/cuda-rdc/device.cu \
     cuda/kernels/rebuild-fixture-nvjitlink.sh \
     cuda/kernels/ptxjit.c \
     cuda/cubin_elf.h \

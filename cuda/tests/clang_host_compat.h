@@ -14,6 +14,10 @@
 #define __global__ __attribute__((global))
 #endif
 
+#ifndef __constant__
+#define __constant__ __attribute__((constant))
+#endif
+
 #include <cuda_runtime.h>
 #include <__clang_cuda_builtin_vars.h>
 

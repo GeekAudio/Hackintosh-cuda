@@ -243,7 +243,19 @@ clang -I"$SDK/include" app.c \
 
 - [`kernels/compile-cu-sm86-ptx.sh`](../kernels/compile-cu-sm86-ptx.sh) 脚本使用 Clang/LLVM 构建，并使用 NVPTX 支持来将选定的 `.cu` 设备源编集为 PTX。 它使用 Clang 的 CUDA 内建物；它不提供 CUDA 头文件、 `libdevice`、 主机汇编、 `ptxas` 或一般 CUDA 工具包行为。 一个单独的 `nvJitLink` 12.9 步骤可以将 PTX 转换为 `sm_86` cubin。 Kernel 特定的重新生成指令在 [`kernels/cudnn/README.md`](CUDNN-KERNELS.md) 中。
 - `kernels/README.md` 显示如何根据嵌入的 NVIDIA cubin fatbin箱来编集 Clang CUDA 主机专用 `<<< >>>` 根块。 这将编辑主机启动包；它不会编译设备内核。
-- [`kernels/build-cu-app.sh`](../kernels/build-cu-app.sh) 将一个 `.cu` 源构建为可执行文件，将其设备代码与 Clang/LLVM 编译，将 Cubain 和 nvJitLink 连接起来，将其包装为 NVIDIA nvFatbin , 并编辑主机启动根。 它要求明确提供 `libnvJitLink.so.12` 和 `libnvfatbin.so.12` ; 这些库和 LLVM 工具链都没有被捆绑。
+- [`kernels/build-cu-app.sh`](../kernels/build-cu-app.sh) 可将单个 `.cu` 构建成 macOS 可执行文件。
+  使用 `--rdc` 时，各 `.cu` 独立编译，设备代码经 nvJitLink 链接成一个共享的
+  `sm_86` 镜像。运行时用同一个模块注册所有翻译单元中的主机入口和设备变量。
+  需要 LLVM NVPTX、支持旧版 CUDA 注册 ABI 的 Clang、Python 3，以及通过
+  `NVK_CUDA_NVJITLINK` 和 `NVK_CUDA_NVFATBIN` 指定的 NVIDIA 库。
+
+从解压后的 SDK 根目录可以构建并运行跨文件调用示例。
+
+```sh
+./cuda/kernels/build-cu-app.sh --rdc ./cuda-rdc-demo \
+  tests/cuda-rdc/main.cu tests/cuda-rdc/provider.cu tests/cuda-rdc/device.cu
+./cuda-rdc-demo
+```
 
 Driver 从文件或内存装入fatbin桶。 编译器的 v1 主机包装器也使用 Driver 内存装入和 Runtime 注册。 fatbin桶可以包含普通、 raw-LZ4 或 Z标准压缩条目。 装载器更喜欢 `sm_86` cubin, 并可以返回兼容 PTX。 Runtime 注册器拥有所选镜像，并在当前上下文中先加载。
 

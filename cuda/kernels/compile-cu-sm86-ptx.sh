@@ -10,6 +10,14 @@ source=$1
 output=$2
 shift 2
 
+relocatable=false
+for flag in "$@"; do
+  case "$flag" in
+    -fgpu-rdc) relocatable=true ;;
+    -fno-gpu-rdc) relocatable=false ;;
+  esac
+done
+
 if [ ! -f "$source" ]; then
   echo "CUDA source not found: $source" >&2
   exit 66
@@ -57,7 +65,7 @@ echo "Lowering LLVM IR to NVPTX sm_86: $output"
 "$LLC" \
   -march=nvptx64 \
   -mcpu=sm_86 \
-  -mattr="+ptx${NVPTX_ISA:-70}" \
+  -mattr="+ptx${NVPTX_ISA:-71}" \
   -O=2 \
   -o "$output" \
   "$work_dir/device.ll"
@@ -66,7 +74,7 @@ if ! grep -Fqx '.target sm_86' "$output"; then
   echo "Generated PTX does not target sm_86: $output" >&2
   exit 1
 fi
-if ! grep -Eq '^[[:space:]]*\.visible[[:space:]]+\.entry[[:space:]]+' "$output"; then
+if ! "$relocatable" && ! grep -Eq '^[[:space:]]*\.visible[[:space:]]+\.entry[[:space:]]+' "$output"; then
   echo "Generated PTX has no visible kernel entry: $output" >&2
   exit 1
 fi

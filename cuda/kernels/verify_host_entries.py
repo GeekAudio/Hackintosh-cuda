@@ -26,7 +26,7 @@ _GLOBAL_REFERENCE = re.compile(_LLVM_GLOBAL)
 _LLVM_C_STRING = re.compile(r'\bc"((?:[^"\\]|\\[0-9A-Fa-f]{2})*)"')
 _REGISTER_CALL = re.compile(r'@(?:__cudaRegisterFunction|"__cudaRegisterFunction")\s*\(')
 _PTX_ENTRY = re.compile(
-    r'^\s*(?:\.visible\s+)?\.entry\s+(?:"([^"]+)"|([^\s(]+))\s*\(',
+    r'^\s*(?:(?:\.visible|\.weak)\s+)?\.entry\s+(?:"([^"]+)"|([^\s(]+))\s*\(',
     re.MULTILINE,
 )
 

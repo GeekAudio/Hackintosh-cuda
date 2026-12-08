@@ -276,7 +276,20 @@ Optional Clang routes are documented for development:
 
 - The [`kernels/compile-cu-sm86-ptx.sh`](../kernels/compile-cu-sm86-ptx.sh) script uses a Clang/LLVM build with NVPTX support to compile selected `.cu` device sources to PTX. It uses Clang's CUDA builtins; it does not supply CUDA headers, `libdevice`, host compilation, `ptxas`, or general CUDA Toolkit behavior. A separate `nvJitLink` 12.9 step can turn that PTX into an `sm_86` cubin. Kernel-specific regeneration instructions are in [`kernels/cudnn/README.md`](CUDNN-KERNELS.md).
 - `kernels/README.md` shows how to compile a Clang CUDA host-only `<<< >>>` stub against an embedded prebuilt NVIDIA cubin fatbin. This compiles the host launch wrapper; it does not compile the device kernel.
-- [`kernels/build-cu-app.sh`](../kernels/build-cu-app.sh) builds one `.cu` source into an executable by compiling its device code with Clang/LLVM, linking the cubin with nvJitLink, packaging it with NVIDIA nvFatbin, and compiling the host launch stub. It requires explicitly supplied `libnvJitLink.so.12` and `libnvfatbin.so.12`; neither those libraries nor the LLVM toolchain are bundled.
+- [`kernels/build-cu-app.sh`](../kernels/build-cu-app.sh) builds a `.cu` source into a macOS executable.
+  With `--rdc`, it compiles each translation unit separately and links the device code into
+  one `sm_86` image with nvJitLink. The host entries and variables in every translation unit
+  register against that same image. This mode uses LLVM NVPTX, Clang's legacy CUDA
+  registration ABI, Python 3, and the NVIDIA libraries selected by
+  `NVK_CUDA_NVJITLINK` and `NVK_CUDA_NVFATBIN`.
+
+Build and run the cross-file example from the extracted SDK root.
+
+```sh
+./cuda/kernels/build-cu-app.sh --rdc ./cuda-rdc-demo \
+  tests/cuda-rdc/main.cu tests/cuda-rdc/provider.cu tests/cuda-rdc/device.cu
+./cuda-rdc-demo
+```
 
 The Driver loads fatbins from files or memory. The compiler's v1 host wrapper
 also works with Driver memory loading and Runtime registration. A fatbin can

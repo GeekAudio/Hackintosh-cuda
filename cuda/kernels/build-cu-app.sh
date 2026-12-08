@@ -4,10 +4,13 @@ set -euo pipefail
 usage() {
     cat <<'EOF'
 Usage: build-cu-app.sh <source.cu> <output> [fatbin-metadata-name]
+       build-cu-app.sh --rdc <output> <source.cu> <source.cu> [...]
 
 Build one CUDA C source into an x86_64 macOS executable using the NVK CUDA
 prototype. Device and host compilation both use <source.cu>. The optional
-metadata name defaults to vector_add to preserve the checked-in fixture.
+metadata name defaults to the source basename. With --rdc, compile each
+translation unit separately and link their device code into one shared sm_86
+image. This mode uses Clang's legacy CUDA registration ABI and Python 3.
 
 Required environment:
   NVK_CUDA_NVJITLINK   compatible x86_64 Linux libnvJitLink.so.12
@@ -33,18 +36,35 @@ if (($# == 1)) && [[ $1 == -h || $1 == --help ]]; then
     usage
     exit 0
 fi
-if (($# < 2 || $# > 3)); then
-    usage >&2
-    exit 64
+rdc=false
+if [[ ${1:-} == --rdc ]]; then
+    if (($# < 4)); then
+        usage >&2
+        exit 64
+    fi
+    rdc=true
+    output_arg=$2
+    shift 2
+    source_args=("$@")
+    metadata_name=${NVK_CUDA_FATBIN_NAME:-linked_cuda_app}
+else
+    if (($# < 2 || $# > 3)); then
+        usage >&2
+        exit 64
+    fi
+    source_args=("$1")
+    output_arg=$2
+    metadata_name=${3:-${NVK_CUDA_FATBIN_NAME:-}}
 fi
 
-source_arg=$1
-output_arg=$2
-metadata_name=${3:-${NVK_CUDA_FATBIN_NAME:-}}
-[[ -f $source_arg ]] || fail "CUDA source not found: $source_arg"
-
-source_dir=$(cd -- "$(dirname -- "$source_arg")" && pwd -P)
-source_path="$source_dir/$(basename -- "$source_arg")"
+source_paths=()
+for source_arg in "${source_args[@]}"; do
+    [[ -f $source_arg ]] || fail "CUDA source not found: $source_arg"
+    source_dir=$(cd -- "$(dirname -- "$source_arg")" && pwd -P)
+    source_paths+=("$source_dir/$(basename -- "$source_arg")")
+done
+source_path=${source_paths[0]}
+source_dir=$(dirname -- "$source_path")
 if [[ -z $metadata_name ]]; then
     metadata_name=${source_path##*/}
     metadata_name=${metadata_name%.*}
@@ -58,7 +78,11 @@ fi
 mkdir -p -- "$output_parent"
 output_parent=$(cd -- "$output_parent" && pwd -P)
 output_path="$output_parent/$(basename -- "$output_arg")"
-[[ $source_path != "$output_path" ]] || fail 'output must not overwrite the CUDA source'
+for input in "${source_paths[@]}"; do
+    [[ $input != "$output_path" && ! "$input" -ef "$output_path" ]] ||
+        fail 'output must not overwrite a CUDA source'
+done
+[[ ! -d $output_path ]] || fail "output path is a directory: $output_path"
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 PTX_COMPILER="$SCRIPT_DIR/compile-cu-sm86-ptx.sh"
@@ -153,26 +177,73 @@ fatbin_path="$work_dir/device.sm_86.nvfatbin"
 object_path="$work_dir/host.o"
 app_path="$work_dir/application"
 
-printf 'Compiling device code from %s\n' "$source_path"
-CLANG="$DEVICE_CLANG" LLC="$LLC" "$PTX_COMPILER" \
-    "$source_path" "$ptx_path" -I "$INCLUDE_DIR" -I "$TEST_DIR" \
-    -include "$COMPAT_HEADER" -I "$source_dir"
+host_flags=(-arch "$HOST_ARCH" -x cuda --cuda-host-only --cuda-gpu-arch=sm_86
+            -nocudainc -nocudalib -I "$INCLUDE_DIR" -I "$TEST_DIR"
+            -include "$COMPAT_HEADER")
+device_flags=(-I "$INCLUDE_DIR" -I "$TEST_DIR" -include "$COMPAT_HEADER")
 
-printf 'Linking sm_86 cubin with nvJitLink\n'
-"$PTXJIT" "$NVJITLINK" "$ptx_path" "$cubin_path"
+if "$rdc"; then
+    command -v python3 >/dev/null 2>&1 || fail 'python3 is required for --rdc'
+    rdc_helper="$SCRIPT_DIR/prepare-cu-rdc.py"
+    [[ -r $rdc_helper ]] || fail "missing relocatable CUDA helper: $rdc_helper"
+    prepare_rdc=(env PYTHONDONTWRITEBYTECODE=1
+                 "PYTHONPATH=$BIN_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 "$rdc_helper")
+    objects=()
+    ptx_inputs=()
+    host_inputs=()
+    for index in "${!source_paths[@]}"; do
+        input=${source_paths[$index]}
+        unit="$work_dir/unit-$index"
+        CLANG="$DEVICE_CLANG" LLC="$LLC" "$PTX_COMPILER" "$input" "$unit.ptx" \
+            -fgpu-rdc "-cuid=nvk_rdc_$index" "${device_flags[@]}" -I "$(dirname -- "$input")"
+        ptx_inputs+=("$unit.ptx")
+    done
+    "${prepare_rdc[@]}" manifest "$work_dir" "${ptx_inputs[@]}"
+    printf 'Linking CUDA device translation units with nvJitLink\n'
+    "$PTXJIT" --link --quiet "$NVJITLINK" "$work_dir" "$cubin_path" "$work_dir/inputs.manifest"
+    "$MAKE_NVFATBIN" "$NVFATBIN" "$cubin_path" "$fatbin_path" "$metadata_name"
+    : > "$work_dir/empty.fatbin"
 
-printf 'Packaging cubin with NVIDIA nvFatbin\n'
-"$MAKE_NVFATBIN" "$NVFATBIN" "$cubin_path" "$fatbin_path" "$metadata_name"
+    for index in "${!source_paths[@]}"; do
+        input=${source_paths[$index]}
+        unit="$work_dir/unit-$index"
+        image="$work_dir/empty.fatbin"
+        if ((index == 0)); then image=$fatbin_path; fi
+        "$HOST_CLANG" "${host_flags[@]}" -I "$(dirname -- "$input")" \
+            -fgpu-rdc "-cuid=nvk_rdc_$index" --no-offload-new-driver \
+            -Xclang -fcuda-include-gpubinary -Xclang "$image" \
+            -S -emit-llvm "$input" -o "$unit.host.ll"
+        host_inputs+=("$unit.host.ll")
+        objects+=("$unit.o")
+    done
+    "${prepare_rdc[@]}" registration "$work_dir/registration.c" "$cubin_path" \
+        --ptx "${ptx_inputs[@]}" --host-ir "${host_inputs[@]}"
+    for index in "${!host_inputs[@]}"; do
+        "$HOST_CLANG" -arch "$HOST_ARCH" -x ir -c "${host_inputs[$index]}" -o "${objects[$index]}"
+    done
+    "$HOST_CLANG" -arch "$HOST_ARCH" -x c -std=c11 -I "$INCLUDE_DIR" \
+        -c "$work_dir/registration.c" -o "$work_dir/registration.o"
+    objects+=("$work_dir/registration.o")
+else
+    printf 'Compiling device code from %s\n' "$source_path"
+    CLANG="$DEVICE_CLANG" LLC="$LLC" "$PTX_COMPILER" "$source_path" "$ptx_path" \
+        "${device_flags[@]}" -I "$source_dir"
 
-printf 'Compiling host launch stubs from %s\n' "$source_path"
-"$HOST_CLANG" -arch "$HOST_ARCH" -x cuda --cuda-host-only --cuda-gpu-arch=sm_86 \
-    -nocudainc -nocudalib -I "$INCLUDE_DIR" -I "$TEST_DIR" -I "$source_dir" \
-    -include "$COMPAT_HEADER" \
-    -Xclang -fcuda-include-gpubinary -Xclang "$fatbin_path" \
-    -c "$source_path" -o "$object_path"
+    printf 'Linking sm_86 cubin with nvJitLink\n'
+    "$PTXJIT" "$NVJITLINK" "$ptx_path" "$cubin_path"
+
+    printf 'Packaging cubin with NVIDIA nvFatbin\n'
+    "$MAKE_NVFATBIN" "$NVFATBIN" "$cubin_path" "$fatbin_path" "$metadata_name"
+
+    printf 'Compiling host launch stubs from %s\n' "$source_path"
+    "$HOST_CLANG" "${host_flags[@]}" -I "$source_dir" \
+        -Xclang -fcuda-include-gpubinary -Xclang "$fatbin_path" \
+        -c "$source_path" -o "$object_path"
+    objects=("$object_path")
+fi
 
 printf 'Linking host application with %s\n' "$RUNTIME"
-"$HOST_CLANG" -arch "$HOST_ARCH" "$object_path" \
+"$HOST_CLANG" -arch "$HOST_ARCH" "${objects[@]}" \
     -L"$BIN_DIR" -lcudart_nvk \
     -Wl,-rpath,"$BIN_DIR" -Wl,-rpath,@loader_path \
     -o "$app_path"
