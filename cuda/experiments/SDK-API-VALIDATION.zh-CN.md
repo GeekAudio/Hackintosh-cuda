@@ -89,6 +89,21 @@ Graph 重放。每次重放通过 CUDA 事件接收新输入。可使用准备�
 构建运行 [pytorch_python_smoke.py](../tests/pytorch-toolchain/pytorch_python_smoke.py)，
 选择 `--case int8-matmul`。
 
+### cuBLASLt 算法查询与校验
+
+应用可用 `cublasLtMatmulAlgoGetIds` 枚举算法、用
+`cublasLtMatmulAlgoInit` 初始化算法，并查询能力和读写配置。
+`cublasLtMatmulAlgoCheck` 校验算法与运算描述符的匹配关系，并返回所需
+工作区及执行波次数估算。算法描述符记录计算、缩放和矩阵数据类型，启动前
+会校验配置。现有内核使用单个 K 分区，工作区大小为零。早期 SDK 的算法
+描述符可继续使用。
+
+RTX 3080 测试覆盖 FP32、FP16 和 BF16 输入配合 FP32 累加，以及 INT8
+输入的两种 INT32 计算模式。测试核对手工初始化和启发式查询的结果，恢复
+序列化后的描述符，并验证当前不支持的 split-K 配置会被拒绝且保持输出原值。
+在仓库根目录运行 `make -C cuda test-cublaslt-algo`。
+[回归测试源码](../tests/cublaslt_algo_gpu.c)
+
 ### cuFFT Xt和调用员分配的工作区
 
 FP32 和 FP64 实数及复数计划在 GPU 上执行长尺寸 Bluestein 卷积。

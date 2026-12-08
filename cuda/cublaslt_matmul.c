@@ -20,9 +20,6 @@
 #define CUBLASLT_GEMM_I8_KERNEL_NAME "nvk_cublaslt_gemm_i8"
 #define CUBLASLT_GEMM_KERNEL_NAME "nvk_cublaslt_gemm"
 #define CUBLASLT_GEMM_BLOCK_SIZE 128u
-#define CUBLASLT_ALGORITHM_MAGIC UINT64_C(0x4e564b4c544d4d31)
-#define CUBLASLT_ALGORITHM_ID UINT64_C(1)
-#define CUBLASLT_ALGORITHM_I8_ID UINT64_C(2)
 
 struct LtGemmPlan {
   nvk_cublaslt_matmul_snapshot snapshot;
@@ -292,15 +289,14 @@ static cublasStatus_t
 configure_matrix_types(const nvk_cublaslt_matmul_snapshot *snapshot,
                        struct LtGemmPlan *plan)
 {
-  plan->integer = snapshot->compute_type == CUBLAS_COMPUTE_32I ||
-                  snapshot->compute_type == CUBLAS_COMPUTE_32I_PEDANTIC;
-  if (snapshot->a.type != snapshot->b.type || snapshot->c.type != snapshot->d.type)
+  const enum nvk_cublaslt_algo_id id =
+      nvk_cublaslt_select_algorithm(nvk_cublaslt_snapshot_types(snapshot));
+  if (id == NVK_CUBLASLT_ALGO_NONE)
     return CUBLAS_STATUS_NOT_SUPPORTED;
+  plan->integer = id == NVK_CUBLASLT_ALGO_INT8;
 
   if (plan->integer) {
-    if (snapshot->scale_type != CUDA_R_32I || snapshot->a.type != CUDA_R_8I ||
-        snapshot->d.type != CUDA_R_32I ||
-        snapshot->epilogue != CUBLASLT_EPILOGUE_DEFAULT ||
+    if (snapshot->epilogue != CUBLASLT_EPILOGUE_DEFAULT ||
         (snapshot->pointer_mode != CUBLASLT_POINTER_MODE_HOST &&
          snapshot->pointer_mode != CUBLASLT_POINTER_MODE_DEVICE &&
          snapshot->pointer_mode != CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST))
@@ -310,10 +306,7 @@ configure_matrix_types(const nvk_cublaslt_matmul_snapshot *snapshot,
     return CUBLAS_STATUS_SUCCESS;
   }
 
-  if (snapshot->compute_type != CUBLAS_COMPUTE_32F ||
-      snapshot->scale_type != CUDA_R_32F ||
-      snapshot->pointer_mode != CUBLASLT_POINTER_MODE_HOST ||
-      (snapshot->d.type != snapshot->a.type && snapshot->d.type != CUDA_R_32F) ||
+  if (snapshot->pointer_mode != CUBLASLT_POINTER_MODE_HOST ||
       !type_info(snapshot->a.type, &plan->a_type, &plan->a_element_size) ||
       !type_info(snapshot->b.type, &plan->b_type, &plan->b_element_size) ||
       !type_info(snapshot->c.type, &plan->c_type, &plan->c_element_size) ||
@@ -760,26 +753,6 @@ ensure_kernel(struct cublasLtContext *state, bool integer, CUfunction *function_
   return CUBLAS_STATUS_SUCCESS;
 }
 
-static bool
-algorithm_is_supported(const cublasLtMatmulAlgo_t *algorithm, bool integer)
-{
-  if (!algorithm || algorithm->data[0] != CUBLASLT_ALGORITHM_MAGIC ||
-      algorithm->data[1] != (integer ? CUBLASLT_ALGORITHM_I8_ID : CUBLASLT_ALGORITHM_ID))
-    return false;
-  for (size_t index = 2; index < 8; ++index)
-    if (algorithm->data[index] != 0)
-      return false;
-  return true;
-}
-
-static void
-initialize_algorithm(cublasLtMatmulAlgo_t *algorithm, bool integer)
-{
-  memset(algorithm, 0, sizeof(*algorithm));
-  algorithm->data[0] = CUBLASLT_ALGORITHM_MAGIC;
-  algorithm->data[1] = integer ? CUBLASLT_ALGORITHM_I8_ID : CUBLASLT_ALGORITHM_ID;
-}
-
 static cublasStatus_t
 validate_alignment_preference(const nvk_cublaslt_matmul_snapshot *snapshot,
                               const struct LtGemmPlan *plan)
@@ -821,6 +794,63 @@ prepare_snapshot(cublasLtHandle_t handle,
   return status;
 }
 
+static cublasStatus_t
+query_waves_count(const struct LtGemmPlan *plan, float *waves_count)
+{
+  CUdevice device = 0;
+  int multiprocessor_count = 0;
+  CUresult result = cuCtxGetDevice(&device);
+  if (result != CUDA_SUCCESS)
+    return map_driver_error(result);
+  result = cuDeviceGetAttribute(&multiprocessor_count,
+                                CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, device);
+  if (result != CUDA_SUCCESS)
+    return map_driver_error(result);
+  if (multiprocessor_count <= 0)
+    return CUBLAS_STATUS_NOT_SUPPORTED;
+  *waves_count = (float)plan->grid_x / (float)multiprocessor_count;
+  return CUBLAS_STATUS_SUCCESS;
+}
+
+cublasStatus_t CUBLASWINAPI
+cublasLtMatmulAlgoCheck(cublasLtHandle_t lightHandle,
+                       cublasLtMatmulDesc_t operationDesc,
+                       cublasLtMatrixLayout_t Adesc,
+                       cublasLtMatrixLayout_t Bdesc,
+                       cublasLtMatrixLayout_t Cdesc,
+                       cublasLtMatrixLayout_t Ddesc,
+                       const cublasLtMatmulAlgo_t *algo,
+                       cublasLtMatmulHeuristicResult_t *result)
+{
+  nvk_cublaslt_matmul_snapshot snapshot;
+  struct LtGemmPlan plan;
+  struct cublasLtContext *state_lease
+      __attribute__((cleanup(release_handle_lease_cleanup))) = NULL;
+
+  if (!algo || !result)
+    return CUBLAS_STATUS_INVALID_VALUE;
+
+  cublasStatus_t status = prepare_snapshot(
+      lightHandle, operationDesc, Adesc, Bdesc, Cdesc, Ddesc,
+      NULL, &snapshot, &plan, &state_lease);
+  if (status != CUBLAS_STATUS_SUCCESS)
+    return status;
+  status = nvk_cublaslt_check_algorithm(algo, nvk_cublaslt_snapshot_types(&snapshot));
+  if (status != CUBLAS_STATUS_SUCCESS)
+    return status;
+
+  float waves_count;
+  status = query_waves_count(&plan, &waves_count);
+  if (status != CUBLAS_STATUS_SUCCESS)
+    return status;
+  /* The caller may pass &result->algo. That field is never an output. */
+  result->workspaceSize = 0;
+  result->state = CUBLAS_STATUS_SUCCESS;
+  result->wavesCount = waves_count;
+  memset(result->reserved, 0, sizeof(result->reserved));
+  return CUBLAS_STATUS_SUCCESS;
+}
+
 cublasStatus_t CUBLASWINAPI
 cublasLtMatmulAlgoGetHeuristic(cublasLtHandle_t lightHandle,
                                cublasLtMatmulDesc_t operationDesc,
@@ -838,8 +868,6 @@ cublasLtMatmulAlgoGetHeuristic(cublasLtHandle_t lightHandle,
   struct cublasLtContext *state_lease
       __attribute__((cleanup(release_handle_lease_cleanup))) = NULL;
   cublasStatus_t status;
-  CUdevice device = 0;
-  int multiprocessor_count = 0;
 
   if (returnAlgoCount)
     *returnAlgoCount = 0;
@@ -855,25 +883,19 @@ cublasLtMatmulAlgoGetHeuristic(cublasLtHandle_t lightHandle,
   if (status != CUBLAS_STATUS_SUCCESS)
     return status;
 
-  CUresult driver_result = cuCtxGetDevice(&device);
-  if (driver_result != CUDA_SUCCESS)
-    return map_driver_error(driver_result);
-  driver_result = cuDeviceGetAttribute(&multiprocessor_count,
-                                      CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT,
-                                      device);
-  if (driver_result != CUDA_SUCCESS)
-    return map_driver_error(driver_result);
-  if (multiprocessor_count <= 0)
-    return CUBLAS_STATUS_NOT_SUPPORTED;
-
-  float waves_count = (float)plan.grid_x / (float)multiprocessor_count;
+  float waves_count;
+  status = query_waves_count(&plan, &waves_count);
+  if (status != CUBLAS_STATUS_SUCCESS)
+    return status;
   if (snapshot.max_waves_count > 0.0f &&
       waves_count > snapshot.max_waves_count)
     return CUBLAS_STATUS_NOT_SUPPORTED;
 
   memset(&heuristicResultsArray[0], 0,
          sizeof(heuristicResultsArray[0]));
-  initialize_algorithm(&heuristicResultsArray[0].algo, plan.integer);
+  nvk_cublaslt_initialize_algorithm(
+      &heuristicResultsArray[0].algo, nvk_cublaslt_snapshot_types(&snapshot),
+      plan.integer ? NVK_CUBLASLT_ALGO_INT8 : NVK_CUBLASLT_ALGO_FLOAT);
   heuristicResultsArray[0].workspaceSize = 0;
   heuristicResultsArray[0].state = CUBLAS_STATUS_SUCCESS;
   heuristicResultsArray[0].wavesCount = waves_count;
@@ -926,8 +948,11 @@ cublasLtMatmul(cublasLtHandle_t lightHandle,
   if (status != CUBLAS_STATUS_SUCCESS)
     return status;
 
-  if (algo && !algorithm_is_supported(algo, plan.integer))
-    return CUBLAS_STATUS_INVALID_VALUE;
+  if (algo) {
+    status = nvk_cublaslt_check_algorithm(algo, nvk_cublaslt_snapshot_types(&snapshot));
+    if (status != CUBLAS_STATUS_SUCCESS)
+      return status;
+  }
 
   if (stream) {
     driver_result = cuStreamGetFlags((CUstream)stream, &stream_flags);

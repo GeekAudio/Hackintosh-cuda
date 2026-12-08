@@ -409,6 +409,7 @@ required_build_files=(
     cublas_lu_batched_gpu
     cublaslt_matmul
     cublaslt_gemm_i8_gpu
+    cublaslt_algo_gpu
     blas_handle
     default_stream_handles
     pitched_copy
@@ -710,6 +711,7 @@ copy_source cuda/tests/cublas_lu_batched_official_abi.c tests/cublas_lu_batched_
 copy_source cuda/tests/cublas_complex_gemv_abi.c tests/cublas_complex_gemv_abi.c
 copy_source cuda/tests/cublaslt_matmul.c tests/cublaslt_matmul.c
 copy_source cuda/tests/cublaslt_gemm_i8_gpu.c tests/cublaslt_gemm_i8_gpu.c
+copy_source cuda/tests/cublaslt_algo_gpu.c tests/cublaslt_algo_gpu.c
 for component in blas_handle default_stream_handles pitched_copy pitched_copy3d pitched_memset pitched_alloc device_attributes device_pci device_flags; do
     copy_source "cuda/tests/$component.c" "tests/$component.c"
 done
@@ -3461,6 +3463,7 @@ for relative_file in \
     bin/libcublasLt.dylib \
     bin/cublaslt_matmul \
     bin/cublaslt_gemm_i8_gpu \
+    bin/cublaslt_algo_gpu \
     bin/cublas_gemm_batched_ex \
     bin/cublas_gemm_i8_gpu \
     bin/cublas_strsm_batched \
@@ -3473,6 +3476,7 @@ for relative_file in \
     tests/llama-scale/LICENSE.llama.cpp \
     tests/cublaslt_matmul.c \
     tests/cublaslt_gemm_i8_gpu.c \
+    tests/cublaslt_algo_gpu.c \
     tests/cublas_gemm_batched_ex.c \
     tests/cublas_gemm_i8_gpu.c \
     tests/cublas_strsm_batched.c \

@@ -88,6 +88,24 @@ new inputs through a CUDA event. Run the bundled
 [pytorch_python_smoke.py](../tests/pytorch-toolchain/pytorch_python_smoke.py)
 with `--case int8-matmul` and the staged PyTorch build.
 
+### cuBLASLt algorithm discovery and validation
+
+Applications can enumerate and initialize algorithms with
+`cublasLtMatmulAlgoGetIds` and `cublasLtMatmulAlgoInit`, read capabilities
+and configuration attributes, and use `cublasLtMatmulAlgoCheck` to validate
+a problem and report workspace and estimated waves. The descriptor records
+the compute, scale, and matrix data types. A configured algorithm is
+validated before launch. The current kernels execute without workspace
+and use a single K partition. Earlier SDK algorithm descriptors remain
+usable.
+
+The RTX 3080 test covers FP32, FP16 and BF16 with FP32 accumulation, and
+both INT32 compute modes with INT8 inputs. It verifies that initialized
+and heuristic descriptors agree, restores serialized descriptors, and
+checks that an unsupported split-K configuration leaves the output
+intact. Run `make -C cuda test-cublaslt-algo`.
+[Regression source](../tests/cublaslt_algo_gpu.c)
+
 ### cuFFT long non-power-of-two axes
 
 FP32 and FP64 complex and real plans use GPU Bluestein convolution for

@@ -66,6 +66,27 @@ typedef struct nvk_cublaslt_matmul_snapshot {
   uint32_t min_alignment_d_bytes;
 } nvk_cublaslt_matmul_snapshot;
 
+struct nvk_cublaslt_gemm_types {
+  cublasComputeType_t compute;
+  cudaDataType scale, a, b, c, d;
+};
+
+enum nvk_cublaslt_algo_id {
+  NVK_CUBLASLT_ALGO_NONE = 0,
+  NVK_CUBLASLT_ALGO_FLOAT = 1,
+  NVK_CUBLASLT_ALGO_INT8 = 2,
+};
+
+enum nvk_cublaslt_algo_id
+nvk_cublaslt_select_algorithm(struct nvk_cublaslt_gemm_types types);
+struct nvk_cublaslt_gemm_types
+nvk_cublaslt_snapshot_types(const nvk_cublaslt_matmul_snapshot *snapshot);
+void nvk_cublaslt_initialize_algorithm(cublasLtMatmulAlgo_t *algo,
+                                       struct nvk_cublaslt_gemm_types types,
+                                       enum nvk_cublaslt_algo_id id);
+cublasStatus_t nvk_cublaslt_check_algorithm(const cublasLtMatmulAlgo_t *algo,
+                                            struct nvk_cublaslt_gemm_types types);
+
 typedef struct nvk_cublaslt_registry_scope {
   bool locked;
 } nvk_cublaslt_registry_scope;
@@ -88,6 +109,8 @@ static inline void nvk_cublaslt_registry_scope_cleanup(
 
 int nvk_cublaslt_registry_wait_idle(struct cublasLtContext *state);
 cublasStatus_t nvk_cublaslt_require_initialized(void);
+cublasStatus_t nvk_cublaslt_get_output(const void *value, size_t value_size,
+                                       void *buf, size_t size, size_t *size_written);
 void nvk_cublaslt_release_handle(struct cublasLtContext *state);
 
 /* Validate a public Lt handle without dereferencing an untrusted pointer.

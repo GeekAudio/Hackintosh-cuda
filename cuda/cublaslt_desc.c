@@ -261,7 +261,7 @@ static bool valid_layout_metadata(uint64_t rows, uint64_t cols, int64_t ld) {
   return rows != 0 && cols != 0 && ld >= 0;
 }
 
-static cublasStatus_t get_output(const void *value, size_t value_size,
+cublasStatus_t nvk_cublaslt_get_output(const void *value, size_t value_size,
                                  void *buf, size_t size, size_t *size_written) {
   if (size == 0) {
     if (!size_written)
@@ -704,34 +704,34 @@ cublasLtMatrixLayoutGetAttribute(cublasLtMatrixLayout_t candidate,
   switch (attr) {
   case CUBLASLT_MATRIX_LAYOUT_TYPE: {
     uint32_t value = (uint32_t)layout->type;
-    return get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
+    return nvk_cublaslt_get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
   }
   case CUBLASLT_MATRIX_LAYOUT_ORDER: {
     int32_t value = (int32_t)layout->order;
-    return get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
+    return nvk_cublaslt_get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
   }
   case CUBLASLT_MATRIX_LAYOUT_ROWS:
-    return get_output(&layout->rows, sizeof(layout->rows), buf, size_in_bytes,
+    return nvk_cublaslt_get_output(&layout->rows, sizeof(layout->rows), buf, size_in_bytes,
                       size_written);
   case CUBLASLT_MATRIX_LAYOUT_COLS:
-    return get_output(&layout->cols, sizeof(layout->cols), buf, size_in_bytes,
+    return nvk_cublaslt_get_output(&layout->cols, sizeof(layout->cols), buf, size_in_bytes,
                       size_written);
   case CUBLASLT_MATRIX_LAYOUT_LD:
-    return get_output(&layout->ld, sizeof(layout->ld), buf, size_in_bytes,
+    return nvk_cublaslt_get_output(&layout->ld, sizeof(layout->ld), buf, size_in_bytes,
                       size_written);
   case CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT:
-    return get_output(&layout->batch_count, sizeof(layout->batch_count), buf,
+    return nvk_cublaslt_get_output(&layout->batch_count, sizeof(layout->batch_count), buf,
                       size_in_bytes, size_written);
   case CUBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET:
-    return get_output(&layout->batch_stride, sizeof(layout->batch_stride), buf,
+    return nvk_cublaslt_get_output(&layout->batch_stride, sizeof(layout->batch_stride), buf,
                       size_in_bytes, size_written);
   case CUBLASLT_MATRIX_LAYOUT_PLANE_OFFSET: {
     int64_t value = 0;
-    return get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
+    return nvk_cublaslt_get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
   }
   case CUBLASLT_MATRIX_LAYOUT_BATCH_MODE: {
     uint32_t value = CUBLASLT_BATCH_MODE_STRIDED;
-    return get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
+    return nvk_cublaslt_get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
   }
   default:
     return CUBLAS_STATUS_INVALID_VALUE;
@@ -989,48 +989,48 @@ cublasLtMatmulDescGetAttribute(cublasLtMatmulDesc_t candidate,
   switch (attr) {
   case CUBLASLT_MATMUL_DESC_COMPUTE_TYPE: {
     int32_t value = (int32_t)desc->compute_type;
-    return get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
+    return nvk_cublaslt_get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
   }
   case CUBLASLT_MATMUL_DESC_SCALE_TYPE: {
     int32_t value = (int32_t)desc->scale_type;
-    return get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
+    return nvk_cublaslt_get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
   }
   case CUBLASLT_MATMUL_DESC_POINTER_MODE: {
     int32_t value = (int32_t)desc->pointer_mode;
-    return get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
+    return nvk_cublaslt_get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
   }
   case CUBLASLT_MATMUL_DESC_TRANSA: {
     int32_t value = (int32_t)desc->transa;
-    return get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
+    return nvk_cublaslt_get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
   }
   case CUBLASLT_MATMUL_DESC_TRANSB: {
     int32_t value = (int32_t)desc->transb;
-    return get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
+    return nvk_cublaslt_get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
   }
   case CUBLASLT_MATMUL_DESC_TRANSC: {
     int32_t value = (int32_t)desc->transc;
-    return get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
+    return nvk_cublaslt_get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
   }
   case CUBLASLT_MATMUL_DESC_FILL_MODE: {
     int32_t value = (int32_t)desc->fill_mode;
-    return get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
+    return nvk_cublaslt_get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
   }
   case CUBLASLT_MATMUL_DESC_EPILOGUE: {
     uint32_t value = (uint32_t)desc->epilogue;
-    return get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
+    return nvk_cublaslt_get_output(&value, sizeof(value), buf, size_in_bytes, size_written);
   }
   case CUBLASLT_MATMUL_DESC_BIAS_POINTER:
-    return get_output(&desc->bias_pointer, sizeof(desc->bias_pointer), buf,
+    return nvk_cublaslt_get_output(&desc->bias_pointer, sizeof(desc->bias_pointer), buf,
                       size_in_bytes, size_written);
   case CUBLASLT_MATMUL_DESC_ALPHA_VECTOR_BATCH_STRIDE:
-    return get_output(&desc->alpha_batch_stride, sizeof(desc->alpha_batch_stride),
+    return nvk_cublaslt_get_output(&desc->alpha_batch_stride, sizeof(desc->alpha_batch_stride),
                       buf, size_in_bytes, size_written);
   case CUBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE:
-    return get_output(&desc->bias_batch_stride,
+    return nvk_cublaslt_get_output(&desc->bias_batch_stride,
                       sizeof(desc->bias_batch_stride), buf, size_in_bytes,
                       size_written);
   case CUBLASLT_MATMUL_DESC_BIAS_DATA_TYPE:
-    return get_output(&desc->bias_data_type, sizeof(desc->bias_data_type), buf,
+    return nvk_cublaslt_get_output(&desc->bias_data_type, sizeof(desc->bias_data_type), buf,
                       size_in_bytes, size_written);
   default:
     (void)expected_size;
@@ -1192,37 +1192,37 @@ cublasLtMatmulPreferenceGetAttribute(
     return CUBLAS_STATUS_INVALID_VALUE;
   switch (attr) {
   case CUBLASLT_MATMUL_PREF_SEARCH_MODE:
-    return get_output(&pref->search_mode, sizeof(pref->search_mode), buf,
+    return nvk_cublaslt_get_output(&pref->search_mode, sizeof(pref->search_mode), buf,
                       size_in_bytes, size_written);
   case CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES:
-    return get_output(&pref->max_workspace_bytes,
+    return nvk_cublaslt_get_output(&pref->max_workspace_bytes,
                       sizeof(pref->max_workspace_bytes), buf, size_in_bytes,
                       size_written);
   case CUBLASLT_MATMUL_PREF_REDUCTION_SCHEME_MASK:
-    return get_output(&pref->reduction_scheme_mask,
+    return nvk_cublaslt_get_output(&pref->reduction_scheme_mask,
                       sizeof(pref->reduction_scheme_mask), buf, size_in_bytes,
                       size_written);
   case CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_A_BYTES:
-    return get_output(&pref->min_alignment_a_bytes,
+    return nvk_cublaslt_get_output(&pref->min_alignment_a_bytes,
                       sizeof(pref->min_alignment_a_bytes), buf, size_in_bytes,
                       size_written);
   case CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_B_BYTES:
-    return get_output(&pref->min_alignment_b_bytes,
+    return nvk_cublaslt_get_output(&pref->min_alignment_b_bytes,
                       sizeof(pref->min_alignment_b_bytes), buf, size_in_bytes,
                       size_written);
   case CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_C_BYTES:
-    return get_output(&pref->min_alignment_c_bytes,
+    return nvk_cublaslt_get_output(&pref->min_alignment_c_bytes,
                       sizeof(pref->min_alignment_c_bytes), buf, size_in_bytes,
                       size_written);
   case CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_D_BYTES:
-    return get_output(&pref->min_alignment_d_bytes,
+    return nvk_cublaslt_get_output(&pref->min_alignment_d_bytes,
                       sizeof(pref->min_alignment_d_bytes), buf, size_in_bytes,
                       size_written);
   case CUBLASLT_MATMUL_PREF_MAX_WAVES_COUNT:
-    return get_output(&pref->max_waves_count, sizeof(pref->max_waves_count),
+    return nvk_cublaslt_get_output(&pref->max_waves_count, sizeof(pref->max_waves_count),
                       buf, size_in_bytes, size_written);
   case CUBLASLT_MATMUL_PREF_IMPL_MASK:
-    return get_output(&pref->impl_mask, sizeof(pref->impl_mask), buf,
+    return nvk_cublaslt_get_output(&pref->impl_mask, sizeof(pref->impl_mask), buf,
                       size_in_bytes, size_written);
   default:
     (void)expected_size;
