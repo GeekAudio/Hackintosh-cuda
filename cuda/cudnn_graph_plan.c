@@ -1496,6 +1496,8 @@ static cudnnStatus_t read_operation(cudnnBackendDescriptor_t descriptor,
                 node->view.pointwise_mode != CUDNN_POINTWISE_SIGMOID_FWD &&
                 node->view.pointwise_mode != CUDNN_POINTWISE_ELU_FWD &&
                 node->view.pointwise_mode != CUDNN_POINTWISE_SWISH_FWD &&
+                node->view.pointwise_mode != CUDNN_POINTWISE_GELU_FWD &&
+                node->view.pointwise_mode != CUDNN_POINTWISE_GELU_APPROX_TANH_FWD &&
                 !pointwise_mode_is_comparison(node->view.pointwise_mode) &&
                 node->view.pointwise_mode != CUDNN_POINTWISE_GEN_INDEX &&
                 node->view.pointwise_mode != CUDNN_POINTWISE_BINARY_SELECT)

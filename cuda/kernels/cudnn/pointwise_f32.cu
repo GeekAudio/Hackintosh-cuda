@@ -302,6 +302,60 @@ extern "C" __global__ void nvk_cudnn_pointwise_strided_value_v1(
     pointwise_strided_element(p, index, 1);
 }
 
+NVK_DEVICE_INLINE float pointwise_gelu(float x, uint32_t kind)
+{
+    if (x > 20.0f)
+        return x;
+    if (x < -20.0f)
+        return -0.0f;
+    if (kind == NVK_CUDNN_POINTWISE_GELU_FWD) {
+        if (!(x <= -3.0f))
+            return nvk_gemm_gelu(x);
+        // Gaussian tail via the continued fraction for the Mills ratio.
+        // For z >= 3 this avoids cancellation in 1 + erf(-z / sqrt(2)).
+        const float z = -x;
+        float fraction = 0.0f;
+        #pragma unroll
+        for (int order = 10; order > 0; --order) {
+            float reciprocal;
+            asm volatile("rcp.approx.f32 %0, %1;"
+                         : "=f"(reciprocal) : "f"(z + fraction));
+            fraction = (float)order * reciprocal;
+        }
+        const float density = 0.3989422804014327f * nvk_gemm_exp(-0.5f * z * z);
+        return (x / (z + fraction)) * density;
+    }
+    // (1 + tanh(t)) / 2 equals sigmoid(2t). Keep the small negative tail.
+    const float scaled = 1.5957691216057308f * x *
+                         nvk_gemm_fma(0.044715f, x * x, 1.0f);
+    if (scaled >= 0.0f)
+        return x * pointwise_sigmoid(scaled);
+    const float exponential = nvk_gemm_exp(scaled);
+    return x * (exponential / (1.0f + exponential));
+}
+
+// A versioned symbol prevents older overrides from treating GELU as identity.
+extern "C" __global__ void nvk_cudnn_pointwise_gelu_v1(
+    const nvk_cudnn_pointwise_params p)
+{
+    const uint32_t index = (uint32_t)blockIdx.x * (uint32_t)blockDim.x +
+                           (uint32_t)threadIdx.x;
+    if (index >= p.count)
+        return;
+
+    uint32_t remainder = index;
+    uint64_t x_offset = 0, z_offset = 0;
+    #pragma unroll
+    for (int axis = 4; axis >= 0; --axis) {
+        const uint32_t coordinate = remainder % p.dimensions[axis];
+        remainder /= p.dimensions[axis];
+        x_offset += (uint64_t)coordinate * p.x_strides[axis];
+        z_offset += (uint64_t)coordinate * p.z_strides[axis];
+    }
+    const float x = p.alpha1 * nvk_gemm_load(p.x, x_offset, p.x_type);
+    nvk_gemm_store(p.z, z_offset, p.z_type, pointwise_gelu(x, p.kind));
+}
+
 NVK_DEVICE_INLINE bool pointwise_softmax_offsets(
     const nvk_cudnn_pointwise_softmax_params p, uint32_t logical_index,
     uint64_t *x_offset, uint64_t *b_offset, uint64_t *z_offset)

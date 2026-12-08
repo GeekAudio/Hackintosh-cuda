@@ -1314,6 +1314,12 @@ static cudnnStatus_t make_pointwise_arguments(
   case CUDNN_POINTWISE_SWISH_FWD:
     p->kind = NVK_CUDNN_POINTWISE_SWISH_FWD;
     break;
+  case CUDNN_POINTWISE_GELU_FWD:
+    p->kind = NVK_CUDNN_POINTWISE_GELU_FWD;
+    break;
+  case CUDNN_POINTWISE_GELU_APPROX_TANH_FWD:
+    p->kind = NVK_CUDNN_POINTWISE_GELU_APPROX_TANH_FWD;
+    break;
   case CUDNN_POINTWISE_GEN_INDEX:
     return make_pointwise_predicate_arguments(node, arguments, NVK_CUDNN_POINTWISE_GEN_INDEX);
   case CUDNN_POINTWISE_CMP_EQ:
@@ -1362,7 +1368,8 @@ static cudnnStatus_t make_pointwise_arguments(
     return CUDNN_STATUS_BAD_PARAM;
 
   uint64_t count = 1;
-  bool dense = !node->pointwise_safe_softmax && !x_host_value && !b_host_value && rank < 5 &&
+  bool dense = !nvk_cudnn_pointwise_is_gelu(p->kind) &&
+               !node->pointwise_safe_softmax && !x_host_value && !b_host_value && rank < 5 &&
                p->x_type == NVK_GEMM_TYPE_F32 &&
                p->b_type == NVK_GEMM_TYPE_F32 && p->z_type == NVK_GEMM_TYPE_F32 &&
                node->x.storage_bytes / sizeof(float) <= (uint64_t)UINT32_MAX + 1 &&
@@ -1777,6 +1784,8 @@ static nvk_cudnn_pointwise_kernel_kind pointwise_kernel_kind(
     return NVK_CUDNN_POINTWISE_PREDICATE_KERNEL;
   if (node->pointwise_safe_softmax)
     return NVK_CUDNN_POINTWISE_SOFTMAX_KERNEL;
+  if (nvk_cudnn_pointwise_is_gelu(arguments->params.kind))
+    return NVK_CUDNN_POINTWISE_GELU_KERNEL;
   if (arguments->host_value)
     return NVK_CUDNN_POINTWISE_HOST_VALUE_KERNEL;
   return arguments->strided ? NVK_CUDNN_POINTWISE_STRIDED_KERNEL

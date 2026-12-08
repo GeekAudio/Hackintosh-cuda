@@ -612,7 +612,8 @@ void expect_cached_config(const CacheTestGraph &graph, const fe::KernelCache &ca
 void run_cached_pointwise(cudnnHandle_t handle, cudaStream_t stream,
                           const std::shared_ptr<fe::KernelCache> &cache,
                           int64_t rows, int64_t columns, int64_t pitch,
-                          bool already_cached) {
+                          bool already_cached,
+                          fe::PointwiseMode_t activation = fe::PointwiseMode_t::RELU_FWD) {
     const std::vector<int64_t> dims{1, 1, rows, columns};
     const std::vector<int64_t> strides{rows * pitch, rows * pitch, pitch, 1};
     const size_t span = static_cast<size_t>((rows - 1) * pitch + columns);
@@ -624,7 +625,10 @@ void run_cached_pointwise(cudnnHandle_t handle, cudaStream_t stream,
         for (int64_t col = 0; col < columns; ++col) {
             const size_t index = offset_2d(row, col, pitch);
             input.logical()[index] = static_cast<float>((row + col) % 7 - 3);
-            expected.logical()[index] = std::max(0.0f, -input.logical()[index]);
+            const float x = -input.logical()[index];
+            expected.logical()[index] = activation == fe::PointwiseMode_t::GELU_FWD
+                ? static_cast<float>(0.5 * x * std::erfc(-x / std::sqrt(2.0)))
+                : std::max(0.0f, x);
             logical[index] = true;
         }
     }
@@ -641,7 +645,7 @@ void run_cached_pointwise(cudnnHandle_t handle, cudaStream_t stream,
                                     .set_mode(fe::PointwiseMode_t::NEG));
     negative->set_uid(kUidProduct).set_dim(dims).set_stride(strides);
     auto y = graph.pointwise(negative, fg::Pointwise_attributes()
-                             .set_mode(fe::PointwiseMode_t::RELU_FWD));
+                             .set_mode(activation));
     y->set_uid(kUidOutput).set_output(true).set_dim(dims).set_stride(strides);
 
     check(graph.validate(), "validate cache graph");
@@ -769,6 +773,9 @@ void restore_kernel_cache(const char *path) {
     expect_cache(*cache, 1, 0);
     run_cached_pointwise(handle.value, stream.value, cache, 4, 6, 9, false);
     expect_cache(*cache, 2, 1);
+    const auto gelu = fe::PointwiseMode_t::GELU_FWD;
+    run_cached_pointwise(handle.value, stream.value, cache, 4, 6, 9, false, gelu);
+    expect_cache(*cache, 3, 2);
     std::puts("PASS restored kernels hit in a fresh process and new entries advance local revision");
 
     std::string extended;
@@ -778,9 +785,10 @@ void restore_kernel_cache(const char *path) {
     auto reread = std::make_shared<fe::KernelCache>();
     check(reread->from_json(extended), "read extended cache");
     check(reread->build(nullptr), "finalize extended cache");
-    expect_cache(*reread, 2, 0);
+    expect_cache(*reread, 3, 0);
     run_cached_pointwise(handle.value, stream.value, reread, 8, 11, 14, true);
-    std::puts("PASS extended cache reserializes both live entries");
+    run_cached_pointwise(handle.value, stream.value, reread, 3, 5, 8, true, gelu);
+    std::puts("PASS extended cache reserializes dense, strided and GELU entries");
 
     expect_restore_rejection(record.substr(0, record.size() - 1), CUDNN_STATUS_INVALID_VALUE);
     std::string other_version = record;

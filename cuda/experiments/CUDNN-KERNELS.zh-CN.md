@@ -109,7 +109,21 @@ CLANG=/usr/bin/clang LLC=/path/to/llvm-22/bin/llc ./cuda/kernels/cudnn/build_sof
 
 `nvk_cudnn_pointwise_softmax_v1` 项使用 160-byte 级的 ABI 来减法和分节点，以减法解析的注意为软式。它将一个完全遮蔽的行的分数保持在负无穷度，并在数字和分母为零时写出零概率。
 
-重建用同样的Clang,LLVM和nvJitLink用于革命。
+`nvk_cudnn_pointwise_gelu_v1` 通过 160 字节的跨步参数块执行
+`CUDNN_POINTWISE_GELU_FWD` 和 `CUDNN_POINTWISE_GELU_APPROX_TANH_FWD`。
+激活前应用 `alpha1`，支持 FP32、FP16 和 BF16 存储，统一以 FP32 计算。
+基于 erf 的模式以连分式计算高斯分布的负值尾部，避免相减损失精度。
+动态内核缓存可以解析并复用这个入口。通过环境变量指定的逐点运算镜像
+也需要提供该入口才能执行 GELU。
+
+在 RTX 3080 上，NVIDIA cuDNN Frontend 的测试将两种模式的 FP32、FP16
+和 BF16 输出分别与 CPU 参考值比对，覆盖带行填充的输入和输出、保持
+输出填充值、带符号的零、无穷和 NaN。动态形状测试恢复含有 GELU
+入口的缓存，并在第二种形状复用该入口。设置 `CUDNN_FRONTEND_CPPFLAGS`
+以使用官方头文件后，运行 `make -C cuda test-cudnn-frontend test-cudnn-dynamic-shape` 复测。
+
+逐点运算镜像使用 Apple Clang 21.0.0、支持 NVPTX 的 LLVM
+`llc` 22.1.8 和 nvJitLink 12.9.86 构建。
 
 ```sh
 CLANG=clang LLC=llc ./cuda/kernels/cudnn/build_pointwise_ptx.sh
@@ -120,10 +134,10 @@ CLANG=clang LLC=llc ./cuda/kernels/cudnn/build_pointwise_ptx.sh
 | 文件 | SHA - 256 |
 | --- | --- |
 | `cuda/kernels/philox4x32.h` | `6fcf360b96937075c35ba4cfb7f5267b0d0807822e18d34009e33d5d52c1bab6` |
-| `pointwise_f32.cu` | `731fbac1d948178726b663eefa036a413bb27f08b5d31f7de0f8a4107166158a` |
-| `pointwise_abi.h` | `be45b8cdd16245665fb51942c6538c615db53499b1b1eed9445393b927d610a8` |
-| `pointwise_f32.ptx` | `7f7215322819a0de05f9ab452075a557f9dcee2a40c653a732d1e273a7f63b7a` |
-| `pointwise_f32.sm_86.cubin` | `969c076de076800623e75c2176f67f781b5fde1f07cdae61e734d6e5611f8ac2` |
+| `pointwise_f32.cu` | `2aa77eac9d4f1946e1b3fc3b3dd7a2f332fc6b3f4bdf41f61be155e909a655fa` |
+| `pointwise_abi.h` | `ddef5b1a34d7bdbddcefb70e83c356965e41c9b8acdca2c43a70f37e97e9e901` |
+| `pointwise_f32.ptx` | `2389ef440f0c5696677c8ab5ff70e2f43667b3ea524b84d034fe23ee4b23cb6c` |
+| `pointwise_f32.sm_86.cubin` | `5df955eb00c9a40e14cd4f5129df45faae1b0a9a1fd53a47390405c1a4ae4a6c` |
 
 <a id="legacy-activation-forward-and-backward"></a>
 ## 遗产前向后向激活

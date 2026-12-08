@@ -299,6 +299,107 @@ void run_pointwise_arithmetic(Handle &handle) {
                 element_count);
 }
 
+template <typename Storage, cudnnDataType_t Type>
+void run_pointwise_gelu(Handle &handle, const char *name) {
+    namespace fe = cudnn_frontend;
+    constexpr size_t columns = 8, input_stride = 10, output_stride = 12;
+    const float inf = std::numeric_limits<float>::infinity();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const std::array<float, columns * 2> values{
+        -inf, -6.0f, -5.0f, -3.0f, -1.0f, -0.25f, -0.0f, 0.0f,
+        0.125f, 0.5f, 1.0f, 3.0f, 6.0f, 21.0f, inf, nan};
+    constexpr bool wide = std::is_same_v<Storage, float>;
+    const auto storage = wide ? fe::DataType_t::FLOAT : Type == CUDNN_DATA_HALF
+        ? fe::DataType_t::HALF : fe::DataType_t::BFLOAT16;
+    auto encode = [](float value) -> Storage {
+        if constexpr (wide)
+            return value;
+        else
+            return cudnn_test_encode16(Type, value);
+    };
+    auto decode = [](Storage value) -> float {
+        if constexpr (wide)
+            return value;
+        else
+            return cudnn_test_decode16(Type, value);
+    };
+    fe::graph::Graph graph;
+    graph.set_io_data_type(storage).set_compute_data_type(fe::DataType_t::FLOAT);
+    const std::vector<int64_t> dimensions{1, 1, 2, columns};
+    auto x = graph.tensor(fe::graph::Tensor_attributes().set_dim(dimensions)
+        .set_stride({input_stride * 2, input_stride * 2, input_stride, 1}));
+    const std::array modes{fe::PointwiseMode_t::GELU_FWD,
+                           fe::PointwiseMode_t::GELU_APPROX_TANH_FWD};
+    std::array<std::shared_ptr<fe::graph::Tensor_attributes>, modes.size()> outputs;
+    for (size_t op = 0; op < modes.size(); ++op) {
+        outputs[op] = graph.pointwise(x, fe::graph::Pointwise_attributes().set_mode(modes[op]));
+        outputs[op]->set_output(true).set_data_type(storage).set_dim(dimensions)
+            .set_stride({output_stride * 2, output_stride * 2, output_stride, 1});
+    }
+    check(graph.validate());
+    check(graph.build_operation_graph(handle.value));
+    check(graph.create_execution_plans({fe::HeurMode_t::A}));
+    check(graph.build_plans(fe::BuildPlanPolicy_t::HEURISTICS_CHOICE));
+    int64_t workspace_bytes = 0;
+    check(graph.get_workspace_size(workspace_bytes));
+    Buffer workspace(static_cast<size_t>(workspace_bytes));
+    std::array<Storage, input_stride * 2> input;
+    input.fill(encode(nan));
+    for (size_t i = 0; i < values.size(); ++i)
+        input[i / columns * input_stride + i % columns] = encode(values[i]);
+    Buffer x_device(sizeof(input));
+    check(cudaMemcpy(x_device.ptr, input.data(), sizeof(input), cudaMemcpyHostToDevice));
+    std::array<Storage, output_stride * 2> actual;
+    const Storage sentinel = encode(99.0f);
+    actual.fill(sentinel);
+    Buffer exact_device(sizeof(actual)), tanh_device(sizeof(actual));
+    const std::array devices{exact_device.ptr, tanh_device.ptr};
+    for (void *ptr : devices)
+        check(cudaMemcpy(ptr, actual.data(), sizeof(actual), cudaMemcpyHostToDevice));
+    std::unordered_map<std::shared_ptr<fe::graph::Tensor_attributes>, void *> bindings{
+        {x, x_device.ptr}, {outputs[0], devices[0]}, {outputs[1], devices[1]}};
+    check(graph.execute(handle.value, bindings, workspace.ptr));
+    for (size_t op = 0; op < modes.size(); ++op) {
+        check(cudaMemcpy(actual.data(), devices[op], sizeof(actual), cudaMemcpyDeviceToHost));
+        for (size_t i = 0; i < actual.size(); ++i) {
+            const size_t column = i % output_stride, row = i / output_stride;
+            if (column >= columns) {
+                if (actual[i] != sentinel)
+                    throw std::runtime_error("GELU modified output padding");
+                continue;
+            }
+            const double value = decode(input[row * input_stride + column]);
+            double reference = value;
+            if (value == -inf) {
+                reference = -0.0;
+            } else if (std::isfinite(value)) {
+                if (op == 0)
+                    reference = 0.5 * value * std::erfc(-value / std::sqrt(2.0));
+                else
+                    reference = value / (1.0 + std::exp(-2.0 * std::sqrt(2.0 / std::acos(-1.0))
+                                                       * (value + 0.044715 * value * value * value)));
+            }
+            const float expected = decode(encode(static_cast<float>(reference)));
+            const float result = decode(actual[i]);
+            const float tolerance = 0.005f * std::fabs(expected) + 1e-12f;
+            bool matches = result == expected;
+            if (std::isnan(expected))
+                matches = std::isnan(result);
+            else if (expected == 0.0f)
+                matches = matches && std::signbit(result) == std::signbit(expected);
+            else if (std::isfinite(expected) && std::isfinite(result))
+                matches = std::fabs(result - expected) <= tolerance;
+            if (!matches) {
+                std::fprintf(stderr, "GELU %s mode %zu input %.9g: %.9g, expected %.9g\n",
+                             name, op, value, result, expected);
+                throw std::runtime_error("cuDNN Frontend GELU numerical mismatch");
+            }
+        }
+    }
+    std::printf("PASS NVIDIA cuDNN Frontend GELU_FWD/GELU_APPROX_TANH_FWD, "
+                "%s strided input/output, %zu values per mode\n", name, values.size());
+}
+
 template <typename Destination = uint16_t>
 void run_convolution_gradients(Handle &handle, cudnnDataType_t type, bool volume = false) {
     namespace fe = cudnn_frontend;
@@ -1422,6 +1523,9 @@ void run() {
     verify_reduction_descriptor_validation();
     run_convolution(handle);
     run_pointwise_arithmetic(handle);
+    run_pointwise_gelu<float, CUDNN_DATA_FLOAT>(handle, "FP32");
+    run_pointwise_gelu<uint16_t, CUDNN_DATA_HALF>(handle, "FP16");
+    run_pointwise_gelu<uint16_t, CUDNN_DATA_BFLOAT16>(handle, "BF16");
     run_convolution_gradients(handle, CUDNN_DATA_HALF);
     run_convolution_gradients(handle, CUDNN_DATA_BFLOAT16);
     run_convolution_gradients(handle, CUDNN_DATA_HALF, true);

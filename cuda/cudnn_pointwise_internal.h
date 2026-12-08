@@ -14,8 +14,15 @@ typedef enum nvk_cudnn_pointwise_kernel_kind {
   NVK_CUDNN_POINTWISE_SOFTMAX_KERNEL,
   NVK_CUDNN_POINTWISE_PREDICATE_KERNEL,
   NVK_CUDNN_POINTWISE_BERNOULLI_KERNEL,
+  NVK_CUDNN_POINTWISE_GELU_KERNEL,
   NVK_CUDNN_POINTWISE_KERNEL_COUNT
 } nvk_cudnn_pointwise_kernel_kind;
+
+static inline bool nvk_cudnn_pointwise_is_gelu(uint32_t kind)
+{
+  return kind == NVK_CUDNN_POINTWISE_GELU_FWD ||
+         kind == NVK_CUDNN_POINTWISE_GELU_APPROX_TANH_FWD;
+}
 
 typedef struct nvk_cudnn_pointwise_kernel {
   CUfunction function;
