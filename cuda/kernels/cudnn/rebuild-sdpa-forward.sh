@@ -44,7 +44,7 @@ build_once() {
     "$CLANG" --cuda-device-only --cuda-gpu-arch=sm_86 -nocudainc -nocudalib \
         '-D__global__=__attribute__((global))' \
         -include __clang_cuda_builtin_vars.h -I "$SCRIPT_DIR" \
-        -O2 -ffp-contract=off -S -emit-llvm \
+        -std=c++17 -O2 -ffp-contract=off -S -emit-llvm \
         "$SCRIPT_DIR/sdpa_forward.cu" -o "$dir/device.ll"
     "$LLC" -march=nvptx64 -mcpu=sm_86 -mattr=+ptx71 -O=2 \
         "$dir/device.ll" -o "$dir/sdpa_forward.ptx"
@@ -72,6 +72,15 @@ build_once() {
         --ptx "$dir/sdpa_forward.ptx" --cubin "$dir/sdpa_forward.sm_86.cubin"
     "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
         --entry "$PAGED_ENTRY" --parameter-size "$PAGED_PARAMETER_BYTES" \
+        --ptx "$dir/sdpa_forward.ptx" --cubin "$dir/sdpa_forward.sm_86.cubin"
+    "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
+        --entry nvk_cudnn_paged_cache_load --parameter-size 152 \
+        --ptx "$dir/sdpa_forward.ptx" --cubin "$dir/sdpa_forward.sm_86.cubin"
+    "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
+        --entry nvk_cudnn_sdpa_diagonal_band_mask --parameter-size 192 \
+        --ptx "$dir/sdpa_forward.ptx" --cubin "$dir/sdpa_forward.sm_86.cubin"
+    "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
+        --entry nvk_cudnn_matmul_override_v1 --parameter-size 280 \
         --ptx "$dir/sdpa_forward.ptx" --cubin "$dir/sdpa_forward.sm_86.cubin"
 }
 

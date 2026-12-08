@@ -573,8 +573,14 @@ NVK_DEVICE_INLINE bool pointwise_predicate_offsets(
     return true;
 }
 
-NVK_DEVICE_INLINE bool pointwise_int32_compare(int32_t x, int32_t b,
-                                               uint32_t kind)
+NVK_DEVICE_INLINE int64_t pointwise_load_integer(uint64_t address, uint64_t offset, uint32_t width)
+{
+    if (width == sizeof(int64_t))
+        return ((const int64_t *)(uintptr_t)address)[offset];
+    return ((const int32_t *)(uintptr_t)address)[offset];
+}
+
+NVK_DEVICE_INLINE bool pointwise_integer_compare(int64_t x, int64_t b, uint32_t kind)
 {
     switch (kind) {
     case NVK_CUDNN_POINTWISE_CMP_EQ: return x == b;
@@ -629,8 +635,8 @@ extern "C" __global__ void nvk_cudnn_pointwise_predicate_v1(
 {
     const uint32_t index = (uint32_t)blockIdx.x * (uint32_t)blockDim.x +
                            (uint32_t)threadIdx.x;
-    if (p.kind >= NVK_CUDNN_POINTWISE_CMP_EQ &&
-        p.kind <= NVK_CUDNN_POINTWISE_CMP_LE) {
+    const bool logical_and = p.kind == NVK_CUDNN_POINTWISE_LOGICAL_AND;
+    if (logical_and || (p.kind >= NVK_CUDNN_POINTWISE_CMP_EQ && p.kind <= NVK_CUDNN_POINTWISE_CMP_LE)) {
         const uint32_t byte_count = (uint32_t)(((uint64_t)p.count + 7u) / 8u);
         if (index >= byte_count)
             return;
@@ -647,9 +653,11 @@ extern "C" __global__ void nvk_cudnn_pointwise_predicate_v1(
                                              &x_offset, &b_offset, &t_offset,
                                              &z_offset, &axis_coordinate))
                 return;
-            const int32_t x = ((const int32_t *)(uintptr_t)p.x)[x_offset];
-            const int32_t b = ((const int32_t *)(uintptr_t)p.b)[b_offset];
-            if (pointwise_int32_compare(x, b, p.kind))
+            const bool bit = logical_and
+                ? pointwise_load_packed_bool(p.x, x_offset) && pointwise_load_packed_bool(p.b, b_offset)
+                : pointwise_integer_compare(pointwise_load_integer(p.x, x_offset, p.x_type),
+                                            pointwise_load_integer(p.b, b_offset, p.b_type), p.kind);
+            if (bit)
                 packed |= (uint8_t)(1u << lane);
         }
         ((uint8_t *)(uintptr_t)p.z)[index] = packed;

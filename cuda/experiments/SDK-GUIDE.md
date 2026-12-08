@@ -193,12 +193,19 @@ softmax statistics. The Backend backward descriptor consumes the saved O and
 natural-log LSE to produce dQ, dK and dV. Inputs and gradients use the
 handle stream and support CUDA Graph capture.
 
-On `sm_86`, unified forward inference also accepts paged K and V caches.
-In NVIDIA Frontend, select `UNIFIED`, enable the padding mask, bind Q/KV
+On `sm_86`, forward inference accepts independently paged K and V caches.
+In NVIDIA Frontend, select `UNIFIED` or `COMPOSITE`, enable the padding mask, bind Q/KV
 lengths and attach each device INT32 page table with
 `set_paged_attention_k_table` or `set_paged_attention_v_table`. Pass the
 logical maximum KV length to `set_paged_attention_max_seq_len_kv`. An
 operand without a page table uses its usual dense layout.
+
+For `COMPOSITE`, build the graph, call `get_workspace_size`, allocate that
+many device bytes and pass the workspace to `execute`. The page tables and
+per-batch lengths may change between CUDA Graph launches. Order updates on
+another stream with an event before launching the captured graph. The SDK
+includes `bin/cudnn_matmul_overrides` and `bin/cudnn_diagonal_band` to exercise
+the matrix-product and mask operations independently.
 
 Use `make -C cuda test-cudnn-sdpa` or the SDK's `bin/cudnn_sdpa` for the
 Backend test. Use `make -C cuda test-cudnn-sdpa-frontend` with the official

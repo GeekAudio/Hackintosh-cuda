@@ -327,7 +327,8 @@ tests/ggml-graph/README.md 中的运算符图指南包含一个调用 ggml_backe
 
 官方的前端后向正常化例子包括`tests/cudnn_norm_backward_frontend.cpp`;用同一名官员建造，包括使用`make -C cuda test-cudnn-norm-backward-frontend`的旗帜。
 
-运行 `bin/cudnn_sdpa` 后端 SDPA 前向和后向回归。 同一源代码会用 `-DNVK_TEST_FRONTEND` 和官方头文件，或者通过 `make -C cuda test-cudnn-sdpa-frontend` 进行 NVIDIA 前端练习。
+运行 `bin/cudnn_sdpa` 验证 Backend SDPA 的前向和反向运算。用官方头文件和 `-DNVK_TEST_FRONTEND` 编译同一源文件，或运行 `make -C cuda test-cudnn-sdpa-frontend` 验证 NVIDIA Frontend。
+运行 `bin/cudnn_matmul_overrides` 和 `bin/cudnn_diagonal_band`，可分别验证设备端矩阵维度和滑动窗口掩码。两者都会核对 CUDA Graph 捕获和重放后的数值。
 
 版本查询可识别 SDK 的引用文件 ABIs。 捆绑头文件会声明支持的入口。
 

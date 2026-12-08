@@ -313,7 +313,12 @@ cudnnStatus_t nvk_cudnn_pointwise_predicate_execute(
                  (!p->b && p->b_type != NVK_CUDNN_POINTWISE_HOST_VALUE_F32) ||
                  (select && !p->t)))
     return CUDNN_STATUS_BAD_PARAM_NULL_POINTER;
-  // Comparisons pack eight consecutive logical elements in each output byte.
+  const bool comparison = p->kind >= NVK_CUDNN_POINTWISE_CMP_EQ &&
+                          p->kind <= NVK_CUDNN_POINTWISE_CMP_LE;
+  const bool logical_and = p->kind == NVK_CUDNN_POINTWISE_LOGICAL_AND;
+  if (!index && !select && !comparison && !logical_and)
+    return CUDNN_STATUS_NOT_SUPPORTED;
+  // Comparisons and LOGICAL_AND pack eight consecutive logical elements per byte.
   const uint64_t items = index || select ? p->count : ((uint64_t)p->count + 7u) / 8u;
   void *parameters[] = {p};
   return launch_pointwise(kernel, items, parameters, stream);

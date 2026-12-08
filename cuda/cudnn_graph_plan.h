@@ -31,7 +31,9 @@ typedef enum nvk_cudnn_graph_op_kind {
     NVK_CUDNN_GRAPH_SDPA_BACKWARD = 14,
     NVK_CUDNN_GRAPH_REDUCTION = 15,
     NVK_CUDNN_GRAPH_RNG = 16,
-    NVK_CUDNN_GRAPH_SOFTMAX_FORWARD = 17
+    NVK_CUDNN_GRAPH_SOFTMAX_FORWARD = 17,
+    NVK_CUDNN_GRAPH_PAGED_CACHE_LOAD = 18,
+    NVK_CUDNN_GRAPH_DIAGONAL_BAND_MASK = 19
 } nvk_cudnn_graph_op_kind;
 
 typedef struct nvk_cudnn_tensor_view {
@@ -67,6 +69,10 @@ typedef struct nvk_cudnn_matmul_view {
     int batch_rank;
     int64_t batch_count;
     int64_t batch_dimensions[2];
+    nvk_cudnn_tensor_view m_override;
+    nvk_cudnn_tensor_view n_override;
+    nvk_cudnn_tensor_view k_override;
+    bool has_device_overrides;
 } nvk_cudnn_matmul_view;
 
 typedef struct nvk_cudnn_resample_view {
@@ -144,7 +150,9 @@ typedef struct nvk_cudnn_graph_node_view {
     int64_t sdpa_score_length;
     uint32_t sdpa_kv_length;
     nvk_cudnn_sdpa_band_view sdpa_bands[NVK_SDPA_BAND_SIDES];
+    bool diagonal_band_left;
     bool sdpa_stats_log2;
+    bool paged_cache_transposed;
     nvk_cudnn_tensor_view sdpa_dq, sdpa_dk, sdpa_dv, sdpa_dout, sdpa_dbias;
     nvk_cudnn_tensor_view sdpa_sink, sdpa_dsink;
     nvk_cudnn_tensor_view sdpa_composite_delta, sdpa_composite_dq_accum, sdpa_composite_one;
@@ -185,6 +193,7 @@ typedef struct nvk_cudnn_graph_node_view {
 enum {
     NVK_CUDNN_GRAPH_X = 0,
     NVK_CUDNN_GRAPH_B = 1,
+    NVK_CUDNN_GRAPH_W = 2,
     NVK_CUDNN_GRAPH_Y = 3
 };
 
@@ -226,6 +235,9 @@ enum {
     NVK_CUDNN_GRAPH_SDPA_DSINK,
     NVK_CUDNN_GRAPH_SDPA_PAGE_K,
     NVK_CUDNN_GRAPH_SDPA_PAGE_V,
+    NVK_CUDNN_GRAPH_MATMUL_M_OVERRIDE,
+    NVK_CUDNN_GRAPH_MATMUL_N_OVERRIDE,
+    NVK_CUDNN_GRAPH_MATMUL_K_OVERRIDE,
     NVK_CUDNN_GRAPH_TENSOR_ROLES
 };
 
@@ -249,7 +261,9 @@ static inline nvk_cudnn_tensor_view *nvk_cudnn_graph_tensor_at(
         &node->sdpa_dropout_offset, &node->sdpa_dropout_dump,
         &node->sdpa_composite_dropout_scale, &node->pointwise_t,
         &node->sdpa_bias, &node->sdpa_dbias, &node->sdpa_sink, &node->sdpa_dsink,
-        &node->sdpa_page_k, &node->sdpa_page_v};
+        &node->sdpa_page_k, &node->sdpa_page_v,
+        &node->matmul.m_override, &node->matmul.n_override,
+        &node->matmul.k_override};
     return roles[role];
 }
 

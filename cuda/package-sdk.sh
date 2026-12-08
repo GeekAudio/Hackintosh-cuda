@@ -494,6 +494,8 @@ required_build_files=(
     cudnn_norm
     cudnn_norm_backward
     cudnn_sdpa
+    cudnn_matmul_overrides
+    cudnn_diagonal_band
     clang_host_vector_add
     runtime_launch_config
     legacy_argument_sizes
@@ -752,6 +754,8 @@ copy_source cuda/tests/cudnn_graph.c tests/cudnn_graph.c
 copy_source cuda/tests/cudnn_norm.c tests/cudnn_norm.c
 copy_source cuda/tests/cudnn_norm_backward.c tests/cudnn_norm_backward.c
 copy_source cuda/tests/cudnn_sdpa.cpp tests/cudnn_sdpa.cpp
+copy_source cuda/tests/cudnn_matmul_overrides.cpp tests/cudnn_matmul_overrides.cpp
+copy_source cuda/tests/cudnn_diagonal_band.cpp tests/cudnn_diagonal_band.cpp
 copy_source cuda/tests/cudnn_softmax.c tests/cudnn_softmax.c
 copy_source cuda/tests/cudnn_activation.c tests/cudnn_activation.c
 copy_source cuda/tests/cudnn_metadata.c tests/cudnn_metadata.c
@@ -1532,7 +1536,8 @@ done
 for script in build_op_tensor_ptx.sh build_op_tensor_cubin.sh; do
     copy_source "cuda/kernels/cudnn/$script" "cuda/kernels/cudnn/$script" 755
 done
-for sdpa_file in sdpa_forward.cu sdpa_forward.ptx sdpa_forward.sm_86.cubin sdpa_forward_abi.h; do
+for sdpa_file in sdpa_forward.cu sdpa_forward.ptx sdpa_forward.sm_86.cubin sdpa_forward_abi.h \
+    diagonal_band_mask.cuh diagonal_band_mask_abi.h matmul_override.cuh matmul_override_abi.h; do
     copy_source "cuda/kernels/cudnn/$sdpa_file" "cuda/kernels/cudnn/$sdpa_file"
 done
 copy_source cuda/kernels/cudnn/rebuild-sdpa-forward.sh \
@@ -2483,18 +2488,25 @@ verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_sdpa_forward
 verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_sdpa_forward_bias_v1
 verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_sdpa_forward_sink_v1
 verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_sdpa_forward_paged_v1
+verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_paged_cache_load
+verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_sdpa_diagonal_band_mask
+verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_matmul_override_v1
 grep -Fqx '.version 7.1' "$sdpa_fixture.ptx" ||
     fail 'cuDNN SDPA PTX fixture version changed'
 verify_sha256 "${sdpa_fixture}.cu" \
-    796f918b072cfa7a60138a5560465d959b5647f09e3a0a4b7de609d669e98ca5
+    686f892bed2ab8cc9ed3be8a0fae561fc6065977243cf962c27144c910718625
 verify_sha256 "${sdpa_fixture}.ptx" \
-    8078ac9d45433488f7b994f6081cd450dd8ae67f9d1cbe6fd04ef1dcd67ec1b5
+    0de513d1fa519c2bc7cbb0f7f266e5cd033a8187cca67ec6756a7dd2e992adac
 verify_sha256 "${sdpa_fixture}.sm_86.cubin" \
-    b274c0157d8b3307825defa7f281a265fe2d3e6e5daaf329da3f2ab1234c65f2
+    7ab7f8df01808b157525d63434fccdac37830077a81edaa12e23e665c3dde84e
 verify_sha256 "${sdpa_fixture}_abi.h" \
-    6b862ad40c0e42292515650a16d1dabea62ace8c9f8182a954c1927bffb3e49f
+    1cec3d0515cfa3530928437b690730d5038673066f53fc111274d2c7859c3dbf
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/rebuild-sdpa-forward.sh" \
-    6f5edf6ea4423aae0653f3ff4a49b679e046e8dd22ef06be09d61a9d22df44eb
+    74c07be88be370299a333c281c4bfcc396a265c6565a9ed416f02364dff59af7
+verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/diagonal_band_mask_abi.h" 407af04fd3c20809fecea30ba3e7d4ac0f5b25b2ca0117419ab89838dda4ee5c
+verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/diagonal_band_mask.cuh" d274a505ab337f72e12c3316505b00633f0ebb9d2f4ce83ac6bd31e637db3c20
+verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/matmul_override_abi.h" 2f264df8e2ea7dc77a51079ab790d523b54f8656db3de6f3cff69839a79ca114
+verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/matmul_override.cuh" ecc861bf10971526922924b276c858707933a6f0c209afbb5a327fafb106faad
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_sdpa_forward --parameter-size 576 \
     --ptx "$sdpa_fixture.ptx" --cubin "$sdpa_fixture.sm_86.cubin" ||
@@ -2511,6 +2523,18 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_sdpa_forward_paged_v1 --parameter-size 704 \
     --ptx "$sdpa_fixture.ptx" --cubin "$sdpa_fixture.sm_86.cubin" ||
     fail 'cuDNN paged SDPA forward PTX/cubin ABI verification failed'
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cudnn_paged_cache_load --parameter-size 152 \
+    --ptx "$sdpa_fixture.ptx" --cubin "$sdpa_fixture.sm_86.cubin" ||
+    fail 'cuDNN paged cache load PTX/cubin ABI verification failed'
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cudnn_sdpa_diagonal_band_mask --parameter-size 192 \
+    --ptx "$sdpa_fixture.ptx" --cubin "$sdpa_fixture.sm_86.cubin" ||
+    fail 'cuDNN diagonal band mask PTX/cubin ABI verification failed'
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cudnn_matmul_override_v1 --parameter-size 280 \
+    --ptx "$sdpa_fixture.ptx" --cubin "$sdpa_fixture.sm_86.cubin" ||
+    fail 'cuDNN runtime matmul dimension PTX/cubin ABI verification failed'
 
 
 sdpa_backward_fixture="$REPO_ROOT/cuda/kernels/cudnn/sdpa_backward"
@@ -2823,10 +2847,10 @@ verify_nvptx_fixture "$pointwise_fixture.ptx" nvk_cudnn_rng_bernoulli_v1
 verify_nvptx_fixture "$pointwise_fixture.ptx" nvk_cudnn_pointwise_gelu_v1
 verify_nvptx_fixture "$pointwise_fixture.ptx" nvk_cudnn_pointwise_gelu_backward_v1
 verify_nvptx_fixture "$pointwise_fixture.ptx" nvk_cudnn_pointwise_activation_v1
-verify_sha256 "$pointwise_fixture.cu" 2b7eb093b970a5d549b3f81458885b5515f5ff0905a01cb0fd547a22a8c8d909
-verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/pointwise_abi.h" 3c01bd8057287b1369db9ca04e49c83d31141533d71f3a6721068d83fb47ca3e
-verify_sha256 "$pointwise_fixture.ptx" cdfc429e11e893710bf6744c6629456b245e7d86e6d3caa63457a2ef4a60f4b3
-verify_sha256 "$pointwise_fixture.sm_86.cubin" 1941076ca4b6f8c3ee517b3cc553c6020bc2e16da384283ca20acdab2a4aba14
+verify_sha256 "$pointwise_fixture.cu" 379cae23e6cf67e767e45583a6f8677c31c9cd6fa89da5f215128bb0ed45c62b
+verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/pointwise_abi.h" 612ac3962968223f19a53dcf4ced7827d0db7e7877ac26769132e7b822d70262
+verify_sha256 "$pointwise_fixture.ptx" 80e41e114bc1045dfb245da7571a6f18d995146451e5ce6e93b84b19cf1487eb
+verify_sha256 "$pointwise_fixture.sm_86.cubin" 7a53469bb86913de8acd4925bc94be70816e41dbca0afd09e2f31c8e66935149
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_pointwise_strided_v3 --parameter-size 160 \
     --ptx "$pointwise_fixture.ptx" --cubin "$pointwise_fixture.sm_86.cubin" ||
@@ -3524,6 +3548,8 @@ for relative_file in \
     bin/cudnn_norm \
     bin/cudnn_norm_backward \
     bin/cudnn_sdpa \
+    bin/cudnn_matmul_overrides \
+    bin/cudnn_diagonal_band \
     bin/cudnn_pooling \
     bin/libcublasLt_nvk.dylib \
     bin/libcublasLt.dylib \
@@ -4165,6 +4191,8 @@ for relative_file in \
     tests/cudnn_norm.c \
     tests/cudnn_norm_backward.c \
     tests/cudnn_sdpa.cpp \
+    tests/cudnn_matmul_overrides.cpp \
+    tests/cudnn_diagonal_band.cpp \
     tests/cudnn_softmax.c \
     tests/cudnn_activation.c \
     tests/cudnn_metadata.c \
@@ -4476,6 +4504,10 @@ for relative_file in \
     cuda/kernels/cudnn/sdpa_forward.ptx \
     cuda/kernels/cudnn/sdpa_forward.sm_86.cubin \
     cuda/kernels/cudnn/sdpa_forward_abi.h \
+    cuda/kernels/cudnn/diagonal_band_mask.cuh \
+    cuda/kernels/cudnn/diagonal_band_mask_abi.h \
+    cuda/kernels/cudnn/matmul_override.cuh \
+    cuda/kernels/cudnn/matmul_override_abi.h \
     cuda/kernels/cudnn/rebuild-sdpa-forward.sh \
     cuda/kernels/philox4x32.h \
     cuda/kernels/cudnn/sdpa_device.h \

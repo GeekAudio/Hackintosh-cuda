@@ -162,6 +162,7 @@ DNN_C_SOURCES = $(filter %.c,$(DNN_SOURCES))
 DNN_CPP_SOURCES = $(filter %.cpp,$(DNN_SOURCES))
 DNN_OBJECTS = $(addprefix $(OUT)/,$(patsubst %.c,%.o,$(DNN_C_SOURCES)) $(patsubst %.cpp,%.o,$(DNN_CPP_SOURCES)))
 DNN_HEADERS = include/cudnn.h include/cudnn_backend.h include/cudnn_graph.h include/cublas_v2.h include/library_types.h cudnn_backend_internal.h cudnn_error_internal.h cudnn_graph_plan.h cudnn_reduce_internal.h cudnn_matmul_internal.h cudnn_pointwise_internal.h cudnn_pooling_internal.h kernels/cudnn/pointwise_abi.h kernels/cudnn/batchnorm_inference_f32_abi.h kernels/cudnn/batchnorm_training_f32_abi.h kernels/cudnn/batchnorm_graph_f32_abi.h kernels/cudnn/norm_forward_abi.h kernels/cudnn/tensor_fill_f32_abi.h kernels/cudnn/tensor_update_f32_abi.h kernels/cudnn/op_tensor_f32_abi.h kernels/cudnn/sdpa_forward_abi.h kernels/cudnn/sdpa_backward_abi.h kernels/cudnn/norm_backward_abi.h kernels/cudnn/activation_f32_abi.h kernels/cudnn/pooling_f32_abi.h
+DNN_HEADERS += kernels/cudnn/diagonal_band_mask_abi.h kernels/cudnn/matmul_override_abi.h
 DNN_HEADERS += kernels/cudnn/transform_tensor_abi.h kernels/cudnn/lrn_f32_abi.h kernels/cudnn/divnorm_f32_abi.h kernels/cudnn/reduce_f32_abi.h
 DNN_HEADERS += kernels/cudnn/conv2d_backward_fft_f32_abi.h
 DNN_HEADERS += kernels/cudnn/dropout_f32_abi.h kernels/cudnn/im2col_f32_abi.h
@@ -287,6 +288,7 @@ all: $(OUT)/cuda_multihost_graph
 all: $(OUT)/generic_address_spaces
 all: $(OUT)/cudnn_rnn_tanh_training_f32_cuda
 all: $(OUT)/cudnn_rnn_dynamic_f32_cuda
+all: $(OUT)/cudnn_matmul_overrides $(OUT)/cudnn_diagonal_band
 all: $(OUT)/driver_link $(OUT)/nvvm_abi $(OUT)/nvvm_compile $(OUT)/nvvm_vector $(OUT)/device_va_guard
 all: $(OUT)/blas_handle $(OUT)/pitched_copy $(OUT)/pitched_alloc $(OUT)/device_pci $(OUT)/device_attributes $(OUT)/default_stream_handles $(OUT)/device_flags $(OUT)/runtime_capabilities $(OUT)/occupancy
 all: $(OUT)/graph_memory $(OUT)/memory_pools $(OUT)/device_max_allocation_size $(OUT)/cusparse_spmv $(OUT)/cusparse_spmm $(OUT)/cusolver_cholesky $(OUT)/cusolver_lu $(OUT)/device_reset $(OUT)/cuda_graph
@@ -1296,7 +1298,12 @@ $(OUT)/cudnn_reduce_half_float: $(DNN_REDUCE_KERNEL)
 $(OUT)/cudnn_dropout: CUDNN_TEST_CPPFLAGS = -I.
 $(OUT)/cudnn_dropout: $(DNN_DROPOUT_KERNEL)
 $(OUT)/cudnn_convolution_bias_activation: $(DNN_KERNEL) $(DNN_ACTIVATION_KERNEL) $(DNN_OP_TENSOR_KERNEL)
-$(OUT)/cudnn_graph: tests/cudnn_test_float16.h $(DNN_KERNEL) $(DNN_BACKWARD_KERNEL) $(DNN_CONV3D_KERNEL) $(DNN_BIAS_KERNEL) $(DNN_POINTWISE_KERNEL) $(DNN_BATCHNORM_GRAPH_KERNEL) $(DNN_BATCHNORM_TRAINING_KERNEL) $(DNN_RESAMPLE_KERNEL) $(DNN_RESAMPLE3D_KERNEL)
+$(OUT)/cudnn_graph: tests/cudnn_test_float16.h $(DNN_SOFTMAX_KERNEL) $(BLASLT_KERNEL) $(DNN_KERNEL) $(DNN_BACKWARD_KERNEL) $(DNN_CONV3D_KERNEL) $(DNN_BIAS_KERNEL) $(DNN_POINTWISE_KERNEL) $(DNN_BATCHNORM_GRAPH_KERNEL) $(DNN_BATCHNORM_TRAINING_KERNEL) $(DNN_RESAMPLE_KERNEL) $(DNN_RESAMPLE3D_KERNEL)
+.PHONY: test-cudnn-graph
+test-cudnn-graph: $(OUT)/cudnn_graph
+	NVK_CUDNN_SOFTMAX_CUBIN="$(abspath $(DNN_SOFTMAX_KERNEL))" NVK_CUBLASLT_GEMM_CUBIN="$(abspath $(BLASLT_KERNEL))" \
+	    NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_BACKWARD_CUBIN="$(abspath $(DNN_BACKWARD_KERNEL))" NVK_CUDNN_CONV3D_CUBIN="$(abspath $(DNN_CONV3D_KERNEL))" NVK_CUDNN_POINTWISE_CUBIN="$(abspath $(DNN_POINTWISE_KERNEL))" NVK_CUDNN_BATCHNORM_GRAPH_CUBIN="$(abspath $(DNN_BATCHNORM_GRAPH_KERNEL))" NVK_CUDNN_BATCHNORM_TRAINING_CUBIN="$(abspath $(DNN_BATCHNORM_TRAINING_KERNEL))" NVK_CUDNN_RESAMPLE_CUBIN="$(abspath $(DNN_RESAMPLE_KERNEL))" NVK_CUDNN_RESAMPLE3D_CUBIN="$(abspath $(DNN_RESAMPLE3D_KERNEL))" NVK_CUDNN_CONV_BIAS_CUBIN="$(abspath $(DNN_BIAS_KERNEL))" "$(OUT)/cudnn_graph"
+
 $(OUT)/cudnn_batchnorm: $(DNN_BATCHNORM_KERNEL) $(DNN_BATCHNORM_TRAINING_KERNEL)
 $(OUT)/cudnn_batchnorm_ex: $(DNN_BATCHNORM_TRAINING_KERNEL)
 $(OUT)/cudnn_batchnorm_training_mixed_gpu: tests/cudnn_batchnorm_training_mixed_gpu.c tests/cudnn_test_float16.h $(DNN_HEADERS) include/cuda_runtime_api.h $(OUT)/libcudnn.dylib $(OUT)/libcudart.dylib $(DNN_BATCHNORM_TRAINING_KERNEL)
@@ -1315,12 +1322,23 @@ $(OUT)/cudnn_tensor_utilities: tests/cudnn_tensor_utilities.c tests/cudnn_test_f
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcudart -lcudnn $(LDFLAGS) -o "$@"
 
-$(OUT)/cudnn_sdpa: tests/cudnn_sdpa.cpp tests/cudnn_test_float16.h $(DNN_HEADERS) include/cuda_runtime_api.h $(OUT)/libcudnn.dylib $(OUT)/libcudart.dylib $(DNN_KERNEL) $(DNN_SDPA_KERNEL) $(DNN_SDPA_BACKWARD_KERNEL)
+$(OUT)/cudnn_sdpa: tests/cudnn_sdpa.cpp tests/cudnn_test_float16.h $(DNN_HEADERS) include/cuda_runtime_api.h $(OUT)/libcudnn.dylib $(OUT)/libcudart.dylib $(DNN_KERNEL) $(DNN_SDPA_KERNEL) $(DNN_SDPA_BACKWARD_KERNEL) $(DNN_POINTWISE_KERNEL)
 	$(CXX) $(CPPFLAGS) $(CFLAGS) -std=c++17 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcudnn -lcudart $(LDFLAGS) -o "$@"
 
 test-cudnn-sdpa: $(OUT)/cudnn_sdpa
-	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_SDPA_FORWARD_CUBIN="$(abspath $(DNN_SDPA_KERNEL))" NVK_CUDNN_SDPA_BACKWARD_CUBIN="$(abspath $(DNN_SDPA_BACKWARD_KERNEL))" "$(OUT)/cudnn_sdpa"
+	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_SDPA_FORWARD_CUBIN="$(abspath $(DNN_SDPA_KERNEL))" \
+	    NVK_CUDNN_SDPA_BACKWARD_CUBIN="$(abspath $(DNN_SDPA_BACKWARD_KERNEL))" NVK_CUDNN_POINTWISE_CUBIN="$(abspath $(DNN_POINTWISE_KERNEL))" "$(OUT)/cudnn_sdpa"
+
+$(OUT)/cudnn_matmul_overrides $(OUT)/cudnn_diagonal_band: $(OUT)/%: tests/%.cpp tests/cudnn_test_float16.h $(DNN_HEADERS) include/cuda_runtime_api.h $(OUT)/libcudnn.dylib $(OUT)/libcudart.dylib $(DNN_KERNEL) $(DNN_SDPA_KERNEL)
+	$(CXX) $(CPPFLAGS) $(CFLAGS) -std=c++17 $(WARNINGS) -Iinclude "$<" \
+	    $(LOCAL_LINK) -lcudnn -lcudart $(LDFLAGS) -o "$@"
+
+.PHONY: test-cudnn-matmul-overrides test-cudnn-diagonal-band
+test-cudnn-matmul-overrides: $(OUT)/cudnn_matmul_overrides
+test-cudnn-diagonal-band: $(OUT)/cudnn_diagonal_band
+test-cudnn-matmul-overrides test-cudnn-diagonal-band:
+	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_SDPA_FORWARD_CUBIN="$(abspath $(DNN_SDPA_KERNEL))" "$<"
 
 test-cudnn-sdpa-frontend: $(DNN) $(RUNTIME) $(DNN_SDPA_KERNEL) $(DNN_SDPA_BACKWARD_KERNEL) $(BLAS_KERNEL) $(BLASLT_KERNEL) $(DNN_POINTWISE_KERNEL) $(DNN_SOFTMAX_KERNEL) tests/cudnn_sdpa.cpp tests/cudnn_test_float16.h $(DNN_HEADERS)
 	$(CXX) $(CPPFLAGS) $(CFLAGS) -std=c++17 $(WARNINGS) -DNVK_TEST_FRONTEND $(CUDNN_FRONTEND_CPPFLAGS) tests/cudnn_sdpa.cpp \
@@ -1735,10 +1753,12 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_REDUCE_CUBIN="$(abspath $(DNN_REDUCE_KERNEL))" "$(OUT)/cudnn_reduce_half_float"
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_DROPOUT_CUBIN="$(abspath $(DNN_DROPOUT_KERNEL))" "$(OUT)/cudnn_dropout"
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_ACTIVATION_CUBIN="$(abspath $(DNN_ACTIVATION_KERNEL))" NVK_CUDNN_OP_TENSOR_CUBIN="$(abspath $(DNN_OP_TENSOR_KERNEL))" "$(OUT)/cudnn_convolution_bias_activation"
-	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_BACKWARD_CUBIN="$(abspath $(DNN_BACKWARD_KERNEL))" NVK_CUDNN_CONV3D_CUBIN="$(abspath $(DNN_CONV3D_KERNEL))" NVK_CUDNN_POINTWISE_CUBIN="$(abspath $(DNN_POINTWISE_KERNEL))" NVK_CUDNN_BATCHNORM_GRAPH_CUBIN="$(abspath $(DNN_BATCHNORM_GRAPH_KERNEL))" NVK_CUDNN_BATCHNORM_TRAINING_CUBIN="$(abspath $(DNN_BATCHNORM_TRAINING_KERNEL))" NVK_CUDNN_RESAMPLE_CUBIN="$(abspath $(DNN_RESAMPLE_KERNEL))" NVK_CUDNN_RESAMPLE3D_CUBIN="$(abspath $(DNN_RESAMPLE3D_KERNEL))" NVK_CUDNN_CONV_BIAS_CUBIN="$(abspath $(DNN_BIAS_KERNEL))" "$(OUT)/cudnn_graph"
+	$(MAKE) test-cudnn-graph
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_NORM_FORWARD_CUBIN="$(abspath $(DNN_NORM_KERNEL))" NVK_CUDNN_POINTWISE_CUBIN="$(abspath $(DNN_POINTWISE_KERNEL))" "$(OUT)/cudnn_norm"
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_NORM_BACKWARD_CUBIN="$(abspath $(DNN_NORM_BACKWARD_KERNEL))" "$(OUT)/cudnn_norm_backward"
-	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_SDPA_FORWARD_CUBIN="$(abspath $(DNN_SDPA_KERNEL))" NVK_CUDNN_SDPA_BACKWARD_CUBIN="$(abspath $(DNN_SDPA_BACKWARD_KERNEL))" "$(OUT)/cudnn_sdpa"
+	$(MAKE) test-cudnn-sdpa
+	$(MAKE) test-cudnn-matmul-overrides
+	$(MAKE) test-cudnn-diagonal-band
 	"$(CLANG_HOST_TEST)"
 	"$(OUT)/runtime_launch_config" "$(KERNEL)"
 	"$(OUT)/legacy_argument_sizes"

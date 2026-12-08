@@ -642,15 +642,23 @@ RTX 3080, 后端 C 测试比对 5,831 输入梯度和 545 扇形梯度，相对�
 
 Unified Backend SDPA 使用四维 Q、K、V 和 O 张量。连续 KV 缓存的布局为 `[batch, heads, sequence, depth]`，各轴可使用有间距且不重叠的正步长。Q 与 KV 可以有不同的序列长度，V 的特征维度也可以不同于 Q/K。查询头数必须同时是 K 头数和 V 头数的整数倍，即 `Hq % Hk == 0` 和 `Hq % Hv == 0`。张量可用 FP32、FP16 或 BF16 存储，点积和 softmax 采用 FP32 计算。缩放系数默认为 1，可通过主机按值传入，也可绑定到设备标量。设备端的 INT32 或 INT64 长度张量可指定每个序列的有效范围。对角带掩码支持左上或右下对齐，可分别设置左右边界。右下对齐可使用固定长度或逐序列长度。未启用 attention sink 时，完全被遮蔽的行输出零，log-sum-exp 为负无穷。
 
-RTX 3080（`sm_86`）上的前向推理支持 K 单独分页、V 单独分页或两者同时分页。每个分页操作数各有一个物理缓存池 `[num_blocks, heads, block_size, depth]` 和一个设备端 INT32 页表 `[batch, 1, ceil(max_kv_length / block_size), 1]`。用 `CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_KDESC` 和 `CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_VDESC` 分别绑定两张表。对逻辑位置 `t`，先用 `t / block_size` 查询物理块号，再用 `t % block_size` 定位块内元素。K 和 V 可使用不同的块大小，多个序列可以共享同一个前缀块。Backend 分页需要设备端 KV 长度。使用 NVIDIA Frontend 时，选择 `UNIFIED`，启用 padding mask 并绑定 Q 和 KV 长度。最后一页未填满时，可通过 `set_paged_attention_max_seq_len_kv` 指定逻辑最大长度。
+RTX 3080（`sm_86`）上的前向推理支持 K 单独分页、V 单独分页或两者同时分页。每个分页操作数各有一个物理缓存池 `[num_blocks, heads, block_size, depth]` 和一个设备端 INT32 页表 `[batch, 1, ceil(max_kv_length / block_size), 1]`。用 `CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_KDESC` 和 `CUDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_VDESC` 分别绑定两张表。对逻辑位置 `t`，先用 `t / block_size` 查询物理块号，再用 `t % block_size` 定位块内元素。K 和 V 可使用不同的块大小，多个序列可以共享同一个前缀块。Backend 分页需要设备端 KV 长度。使用 NVIDIA Frontend 时，启用 padding mask 并绑定 Q 和 KV 长度。最后一页未填满时，可通过 `set_paged_attention_max_seq_len_kv` 指定逻辑最大长度。
+
+在 `sm_86` 上，NVIDIA Frontend v1.33.0 也能用 `AttentionImplementation_t::COMPOSITE` 构建分页前向图。每个分页操作数各生成一个 `CUDNN_BACKEND_OPERATION_PAGED_CACHE_LOAD_DESCRIPTOR` 节点。该节点按页表将 FP16 或 BF16 元素复制到调用者提供的工作区，K 的虚拟张量布局为 `[batch, heads, depth, tokens]`，V 为 `[batch, heads, tokens, depth]`。当深度与 token 数相等时，用元素步长为 1 的轴识别深度。每次重放都会重新读取 INT32 页表和设备上的 INT32 或 INT64 长度。独立分页读取保留元素的存储位，对无效块号和超出序列长度的位置填零，张量描述符在操作定型时校验。
+
+组合图的两次矩阵乘法可从设备读取 M、N、K，并让分组查询头共享 K、V 头。M、N 决定有效输出区域，区域外的逻辑元素填零，张量步长形成的间隙保留原值。K 决定参与点积的有效长度。padding mask 可以比较有符号 INT32 索引和 INT32 或 INT64 长度，并对按位打包的布尔掩码做逻辑与。Softmax 概率在与 V 相乘前舍入到输入的存储精度。工作区的大小从已构建的执行计划获取，其有效期须覆盖计算和 CUDA Graph 重放。
 
 嵌入的分数子图可以在 QK 缩放后、对角带掩码之前添加四维偏置。各轴均支持相同长度或长度为一的广播。偏置可使用 FP32，也可使用与 Q 相同的 FP16 或 BF16。融合内核按块添加偏置，使用固定大小的共享内存。完全遮蔽的块对输出的贡献为零，包括位于首个可见 token 之前的块。
 
-前向操作可直接返回 FP32 自然对数 LSE，也可通过嵌入的 softmax 描述符返回以 2 为底的 LSE、每行最大值和指数和。在线 softmax 每次处理 128 个键位置。计算支持连续缓存、变长 padding、因果掩码和滑动窗口，CUDA Graph 捕获和重放沿用句柄上的流及张量绑定。对角带使用按值传入的边界和负无穷填充值。Bernoulli dropout 可读取设备上的 INT64 种子和偏移，选配 FP32 随机掩码输出。分页路径使用固定步长张量。ragged offsets 紧凑布局、独立的 paged-cache-load 算子、任意分数修改、块稀疏注意力及 FP8 尚待支持。
+前向操作可直接返回 FP32 自然对数 LSE，也可通过嵌入的 softmax 描述符返回以 2 为底的 LSE、每行最大值和指数和。在线 softmax 每次处理 128 个键位置。计算支持连续缓存、变长 padding、因果掩码和滑动窗口，CUDA Graph 捕获和重放沿用句柄上的流及张量绑定。对角带使用按值传入的边界和负无穷填充值。Bernoulli dropout 可读取设备上的 INT64 种子和偏移，选配 FP32 随机掩码输出。分页路径使用固定步长张量。ragged offsets 紧凑布局、任意分数修改、块稀疏注意力及 FP8 尚待支持。
 
 RTX 3080 验证将 Backend FP32 和官方 Frontend v1.33.0 的 FP16、BF16 输出与按实际存储值计算的双精度 CPU 参考比对。测试覆盖 257 个键位置、不同 K/V 头数的分组查询、带间距的张量、softmax 统计量和 CUDA Graph 重放。Backend 还覆盖 V 深度 144、默认缩放、设备缩放、描述符缺少输入、固定和变长掩码、短 KV 序列形成的空查询行、顺序相反的双算子子图，以及有限掩码填充值在写输出前被拒绝。Frontend Unified 测试覆盖 FP16 与 FP32 广播偏置、完全遮蔽的头、BF16 偏置与因果掩码，以及直接执行和重放所得的 LSE、行最大值和指数和。
 
 分页测试用相同逻辑数据运行连续和分页两条 GPU 路径，逐字节比对输出、启用的统计量和填充区，并与独立 CPU 参考比对。捕获后，在另一条 CUDA 流先后上传两组页表并通过事件交接，每次重放都与当次映射的连续缓存结果比对。用例包含有间距的页表、跨批次共享前缀块、末页未满、空序列、滑动窗口，以及广播偏置与 attention sink 同时启用。原生 Backend FP32 测试仅提供 KV 长度，还核对无效块号的结果，并验证设备页表缓冲区过短时输出保持原值。 [测试源码](../tests/cudnn_sdpa.cpp) · [NVIDIA Backend 图 API](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.28.0/api/cudnn-graph-library.html#cudnn-backend-operation-sdpa-fwd-descriptor)
+
+独立矩阵乘法测试在两次图启动之间修改设备上的 M、N、K，检查有符号长度、输出填充、分组查询头、缓冲区过短和越界写入。独立对角带测试串联左右边界，检查有限填充值和负无穷，并在重放前更新设备长度。
+
+在 RTX 3080 上，用 NVIDIA 样例原有的 BF16 建图函数进行单 token 解码。两条序列使用 8 个查询头，每个头 128 维，KV 容量为 1,024 token。默认模式捕获到 1 个内核，显式选择 `COMPOSITE` 时捕获到 12 个内核，工作区为 1,415,168 字节。在两种模式下，独立的 CPU 参考计算分别核对了三组页表对应的全部 2,048 个 BF16 输出和 16 个 FP32 log-sum-exp（LSE）统计值。 [矩阵乘法测试](../tests/cudnn_matmul_overrides.cpp) · [对角带测试](../tests/cudnn_diagonal_band.cpp) · [NVIDIA 样例](https://github.com/NVIDIA/cudnn-frontend/blob/4b6fdac8282a3481fc9481983fa7163e6317b943/samples/cpp/sdpa/fp16_fwd_with_paged_caches.cpp)
 
 <a id="cudnn-backend-softmax-and-composite-attention-forward"></a>
 ### cuDNN 后端Softmax和复合注意向前

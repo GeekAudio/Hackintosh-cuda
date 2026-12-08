@@ -4475,6 +4475,352 @@ cleanup:
     return passed;
 }
 
+static int run_pointwise_logical_and(void)
+{
+    enum {
+        kUidRows = 821,
+        kUidColumns = 823,
+        kUidOutput = 827,
+        kRows = 3,
+        kColumns = 7,
+        kLogicalBits = kRows * kColumns,
+        kOutputBytes = (kLogicalBits + 7) / 8
+    };
+    const int64_t rows_dimensions[4] = {1, 1, kRows, 1};
+    const int64_t rows_strides[4] = {kRows, kRows, 1, 1};
+    const int64_t columns_dimensions[4] = {1, 1, 1, kColumns};
+    const int64_t columns_strides[4] = {kColumns, kColumns, kColumns, 1};
+    const int64_t output_dimensions[4] = {1, 1, kRows, kColumns};
+    const int64_t output_strides[4] = {kLogicalBits, kLogicalBits,
+                                       kColumns, 1};
+    const int64_t uid_rows = kUidRows;
+    const int64_t uid_columns = kUidColumns;
+    const int64_t uid_output = kUidOutput;
+    const int64_t alignment_byte = 1;
+    const cudnnDataType_t bool_type = CUDNN_DATA_BOOLEAN;
+    const unsigned char guard_byte = 0xa5u;
+    const unsigned char trailing_guard_byte = 0x5au;
+    const unsigned char row_bits = 0x05u;     /* row 0 and row 2 are true */
+    const unsigned char column_bits = 0x2du;  /* columns 0, 2, 3 and 5 */
+    const unsigned char known_output[kOutputBytes] = {0x2du, 0x40u, 0x0bu};
+    unsigned char expected_output[kOutputBytes] = {0};
+    unsigned char host_rows[3] = {guard_byte, row_bits, trailing_guard_byte};
+    unsigned char host_columns[3] = {guard_byte, column_bits,
+                                     trailing_guard_byte};
+    unsigned char host_output[kOutputBytes + 2] = {0};
+
+    GraphResources resources = {0};
+    cudnnHandle_t handle = NULL;
+    cudaStream_t stream = NULL;
+    cudnnBackendDescriptor_t tensors[3] = {0};
+    cudnnBackendDescriptor_t pointwise = NULL, operation = NULL;
+    cudnnBackendDescriptor_t graph = NULL, plan = NULL, pack = NULL;
+    void *device_rows = NULL, *device_columns = NULL, *device_output = NULL;
+    void *workspace = NULL;
+    size_t workspace_size = 0;
+    int passed = 0;
+
+    for (size_t index = 0; index < kLogicalBits; ++index) {
+        const size_t row = index / kColumns;
+        const size_t column = index % kColumns;
+        const bool row_valid = ((row_bits >> row) & 1u) != 0;
+        const bool column_valid = ((column_bits >> column) & 1u) != 0;
+        if (row_valid && column_valid)
+            expected_output[index / 8u] |=
+                (unsigned char)(1u << (index % 8u));
+    }
+    if (memcmp(expected_output, known_output, sizeof(known_output)) != 0) {
+        fprintf(stderr, "LOGICAL_AND host reference vector is inconsistent\n");
+        goto cleanup;
+    }
+    host_output[0] = guard_byte;
+    memset(host_output + 1, 0xff, kOutputBytes);
+    host_output[kOutputBytes + 1] = trailing_guard_byte;
+
+    CHECK_CUDNN(cudnnCreate(&handle));
+    CHECK_CUDA(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    CHECK_CUDNN(cudnnSetStream(handle, stream));
+
+    tensors[0] = make_tensor_typed(&resources, uid_rows, rows_dimensions,
+                                   rows_strides, 4, false, bool_type,
+                                   alignment_byte);
+    tensors[1] = make_tensor_typed(&resources, uid_columns,
+                                   columns_dimensions, columns_strides, 4,
+                                   false, bool_type, alignment_byte);
+    tensors[2] = make_tensor_typed(&resources, uid_output, output_dimensions,
+                                   output_strides, 4, false, bool_type,
+                                   alignment_byte);
+    pointwise = make_pointwise_compute(&resources, CUDNN_POINTWISE_LOGICAL_AND,
+                                       bool_type);
+    if (!tensors[0] || !tensors[1] || !tensors[2] || !pointwise) {
+        fprintf(stderr, "could not create packed BOOL LOGICAL_AND descriptors\n");
+        goto cleanup;
+    }
+    operation = make_pointwise_operation(&resources, pointwise, tensors[0],
+                                         tensors[1], tensors[2]);
+    if (!operation) {
+        fprintf(stderr, "could not create packed BOOL LOGICAL_AND operation\n");
+        goto cleanup;
+    }
+    CHECK_CUDNN(create_descriptor(&resources,
+                                  CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR,
+                                  &graph));
+    {
+        cudnnBackendDescriptor_t operations[] = {operation};
+        SET_ATTRIBUTE(graph, CUDNN_ATTR_OPERATIONGRAPH_OPS,
+                      CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, operations);
+    }
+    SET_ATTRIBUTE(graph, CUDNN_ATTR_OPERATIONGRAPH_HANDLE,
+                  CUDNN_TYPE_HANDLE, 1, &handle);
+    FINALIZE(graph);
+
+    CHECK_CUDA(cudaMalloc(&device_rows, sizeof(host_rows)));
+    CHECK_CUDA(cudaMemcpy(device_rows, host_rows, sizeof(host_rows),
+                          cudaMemcpyHostToDevice));
+    CHECK_CUDA(cudaMalloc(&device_columns, sizeof(host_columns)));
+    CHECK_CUDA(cudaMemcpy(device_columns, host_columns, sizeof(host_columns),
+                          cudaMemcpyHostToDevice));
+    CHECK_CUDA(cudaMalloc(&device_output, sizeof(host_output)));
+    CHECK_CUDA(cudaMemcpy(device_output, host_output, sizeof(host_output),
+                          cudaMemcpyHostToDevice));
+    CHECK_CUDNN(create_engine_zero_plan(&resources, handle, graph, &plan,
+                                        &workspace_size));
+    if (workspace_size > 0)
+        CHECK_CUDA(cudaMalloc(&workspace, workspace_size));
+    {
+        const int64_t uids[] = {uid_rows, uid_columns, uid_output};
+        void *pointers[] = {(unsigned char *)device_rows + 1,
+                            (unsigned char *)device_columns + 1,
+                            (unsigned char *)device_output + 1};
+        CHECK_CUDNN(create_graph_variant_pack(
+            &resources, uids, pointers,
+            (int64_t)(sizeof(uids) / sizeof(uids[0])), workspace, &pack));
+    }
+    CHECK_CUDNN(cudnnBackendExecute(handle, plan, pack));
+    CHECK_CUDA(cudaStreamSynchronize(stream));
+    CHECK_CUDA(cudaMemcpy(host_rows, device_rows, sizeof(host_rows),
+                          cudaMemcpyDeviceToHost));
+    CHECK_CUDA(cudaMemcpy(host_columns, device_columns, sizeof(host_columns),
+                          cudaMemcpyDeviceToHost));
+    CHECK_CUDA(cudaMemcpy(host_output, device_output, sizeof(host_output),
+                          cudaMemcpyDeviceToHost));
+
+    if (host_rows[0] != guard_byte ||
+        host_rows[2] != trailing_guard_byte ||
+        host_columns[0] != guard_byte ||
+        host_columns[2] != trailing_guard_byte) {
+        fprintf(stderr, "LOGICAL_AND changed a packed BOOL input guard\n");
+        goto cleanup;
+    }
+    if (host_output[0] != guard_byte ||
+        host_output[kOutputBytes + 1] != trailing_guard_byte ||
+        memcmp(host_output + 1, expected_output,
+               sizeof(expected_output)) != 0 ||
+        (host_output[kOutputBytes] & 0xe0u) != 0) {
+        fprintf(stderr,
+                "LOGICAL_AND packed output, LSB order, tail bits or guard mismatch\n");
+        goto cleanup;
+    }
+
+    puts("PASS cuDNN Backend LOGICAL_AND packed BOOL broadcast 21 bits, bit order, tail bits and output guards");
+    passed = 1;
+
+cleanup:
+    if (!passed)
+        fprintf(stderr, "cuDNN Backend packed BOOL LOGICAL_AND test failed\n");
+    if (workspace)
+        (void)cudaFree(workspace);
+    if (device_output)
+        (void)cudaFree(device_output);
+    if (device_columns)
+        (void)cudaFree(device_columns);
+    if (device_rows)
+        (void)cudaFree(device_rows);
+    destroy_descriptors(&resources);
+    if (handle)
+        (void)cudnnDestroy(handle);
+    if (stream)
+        (void)cudaStreamDestroy(stream);
+    return passed;
+}
+
+static int run_pointwise_mixed_int32_int64_compare(void)
+{
+    enum {
+        kUidLeft = 831,
+        kUidRight = 833,
+        kUidOutput = 837,
+        kSequence = 11,
+        kOutputBytes = (kSequence + 7) / 8
+    };
+    static const int32_t left_values[kSequence] = {
+        INT32_MAX, INT32_MIN, 0, -1, INT32_MAX, INT32_MIN,
+        123456789, -123456789, 1, -2, 99};
+    static const int64_t right_values[kSequence] = {
+        INT64_C(1) << 40, -(INT64_C(1) << 40), -(INT64_C(1) << 40),
+        INT64_C(1) << 40, (int64_t)INT32_MAX + 1,
+        (int64_t)INT32_MIN - 1, 123456788, -123456788, 1, -1, 100};
+    const int64_t left_dimensions[4] = {1, 1, 1, kSequence};
+    const int64_t left_strides[4] = {kSequence, kSequence, kSequence, 1};
+    const int64_t right_dimensions[4] = {1, 1, 1, kSequence};
+    const int64_t right_strides[4] = {kSequence, kSequence, kSequence, 1};
+    const int64_t output_dimensions[4] = {1, 1, 1, kSequence};
+    const int64_t output_strides[4] = {kSequence, kSequence, kSequence, 1};
+    const int64_t uid_left = kUidLeft;
+    const int64_t uid_right = kUidRight;
+    const int64_t uid_output = kUidOutput;
+    const int64_t alignment_i32 = sizeof(int32_t);
+    const int64_t alignment_i64 = sizeof(int64_t);
+    const int64_t alignment_byte = 1;
+    const cudnnDataType_t int32_type = CUDNN_DATA_INT32;
+    const cudnnDataType_t int64_type = CUDNN_DATA_INT64;
+    const cudnnDataType_t bool_type = CUDNN_DATA_BOOLEAN;
+    const int32_t guard_i32 = INT32_C(0x5a5a5a5a);
+    const int64_t guard_i64 = INT64_C(0x5a5a5a5a12345678);
+    const unsigned char guard_byte = 0xa5u;
+    const unsigned char trailing_guard_byte = 0x5au;
+    const unsigned char known_output[kOutputBytes] = {0x99u, 0x06u};
+    int32_t host_left[kSequence + 2];
+    int64_t host_right[kSequence + 2];
+    unsigned char host_output[kOutputBytes + 2] = {0};
+    unsigned char expected_output[kOutputBytes] = {0};
+
+    GraphResources resources = {0};
+    cudnnHandle_t handle = NULL;
+    cudaStream_t stream = NULL;
+    cudnnBackendDescriptor_t tensors[3] = {0};
+    cudnnBackendDescriptor_t pointwise = NULL, operation = NULL;
+    cudnnBackendDescriptor_t graph = NULL, plan = NULL, pack = NULL;
+    void *device_left = NULL, *device_right = NULL, *device_output = NULL;
+    void *workspace = NULL;
+    size_t workspace_size = 0;
+    int passed = 0;
+
+    for (size_t index = 0; index < sizeof(host_left) / sizeof(host_left[0]); ++index)
+        host_left[index] = guard_i32;
+    for (size_t index = 0; index < sizeof(host_right) / sizeof(host_right[0]); ++index)
+        host_right[index] = guard_i64;
+    memcpy(host_left + 1, left_values, sizeof(left_values));
+    memcpy(host_right + 1, right_values, sizeof(right_values));
+    host_output[0] = guard_byte;
+    memset(host_output + 1, 0xff, kOutputBytes);
+    host_output[kOutputBytes + 1] = trailing_guard_byte;
+
+    for (size_t index = 0; index < kSequence; ++index) {
+        if ((int64_t)left_values[index] < right_values[index])
+            expected_output[index / 8u] |=
+                (unsigned char)(1u << (index % 8u));
+    }
+    if (memcmp(expected_output, known_output, sizeof(known_output)) != 0) {
+        fprintf(stderr, "mixed INT32/INT64 CMP_LT host reference is inconsistent\n");
+        goto cleanup;
+    }
+
+    CHECK_CUDNN(cudnnCreate(&handle));
+    CHECK_CUDA(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    CHECK_CUDNN(cudnnSetStream(handle, stream));
+    tensors[0] = make_tensor_typed(&resources, uid_left, left_dimensions,
+                                   left_strides, 4, false, int32_type,
+                                   alignment_i32);
+    tensors[1] = make_tensor_typed(&resources, uid_right, right_dimensions,
+                                   right_strides, 4, false, int64_type,
+                                   alignment_i64);
+    tensors[2] = make_tensor_typed(&resources, uid_output, output_dimensions,
+                                   output_strides, 4, false, bool_type,
+                                   alignment_byte);
+    pointwise = make_pointwise_compute(&resources, CUDNN_POINTWISE_CMP_LT,
+                                       bool_type);
+    if (!tensors[0] || !tensors[1] || !tensors[2] || !pointwise) {
+        fprintf(stderr, "could not create mixed INT32/INT64 CMP_LT descriptors\n");
+        goto cleanup;
+    }
+    operation = make_pointwise_operation(&resources, pointwise, tensors[0],
+                                         tensors[1], tensors[2]);
+    if (!operation) {
+        fprintf(stderr, "could not create mixed INT32/INT64 CMP_LT operation\n");
+        goto cleanup;
+    }
+    CHECK_CUDNN(create_descriptor(&resources,
+                                  CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR,
+                                  &graph));
+    {
+        cudnnBackendDescriptor_t operations[] = {operation};
+        SET_ATTRIBUTE(graph, CUDNN_ATTR_OPERATIONGRAPH_OPS,
+                      CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, operations);
+    }
+    SET_ATTRIBUTE(graph, CUDNN_ATTR_OPERATIONGRAPH_HANDLE,
+                  CUDNN_TYPE_HANDLE, 1, &handle);
+    FINALIZE(graph);
+
+    CHECK_CUDA(cudaMalloc(&device_left, sizeof(host_left)));
+    CHECK_CUDA(cudaMemcpy(device_left, host_left, sizeof(host_left),
+                          cudaMemcpyHostToDevice));
+    CHECK_CUDA(cudaMalloc(&device_right, sizeof(host_right)));
+    CHECK_CUDA(cudaMemcpy(device_right, host_right, sizeof(host_right),
+                          cudaMemcpyHostToDevice));
+    CHECK_CUDA(cudaMalloc(&device_output, sizeof(host_output)));
+    CHECK_CUDA(cudaMemcpy(device_output, host_output, sizeof(host_output),
+                          cudaMemcpyHostToDevice));
+    CHECK_CUDNN(create_engine_zero_plan(&resources, handle, graph, &plan,
+                                        &workspace_size));
+    if (workspace_size > 0)
+        CHECK_CUDA(cudaMalloc(&workspace, workspace_size));
+    {
+        const int64_t uids[] = {uid_left, uid_right, uid_output};
+        void *pointers[] = {(int32_t *)device_left + 1,
+                            (int64_t *)device_right + 1,
+                            (unsigned char *)device_output + 1};
+        CHECK_CUDNN(create_graph_variant_pack(
+            &resources, uids, pointers,
+            (int64_t)(sizeof(uids) / sizeof(uids[0])), workspace, &pack));
+    }
+    CHECK_CUDNN(cudnnBackendExecute(handle, plan, pack));
+    CHECK_CUDA(cudaStreamSynchronize(stream));
+    CHECK_CUDA(cudaMemcpy(host_left, device_left, sizeof(host_left),
+                          cudaMemcpyDeviceToHost));
+    CHECK_CUDA(cudaMemcpy(host_right, device_right, sizeof(host_right),
+                          cudaMemcpyDeviceToHost));
+    CHECK_CUDA(cudaMemcpy(host_output, device_output, sizeof(host_output),
+                          cudaMemcpyDeviceToHost));
+
+    if (host_left[0] != guard_i32 || host_left[kSequence + 1] != guard_i32 ||
+        host_right[0] != guard_i64 ||
+        host_right[kSequence + 1] != guard_i64) {
+        fprintf(stderr, "mixed INT32/INT64 CMP_LT changed an input guard\n");
+        goto cleanup;
+    }
+    if (host_output[0] != guard_byte ||
+        host_output[kOutputBytes + 1] != trailing_guard_byte ||
+        memcmp(host_output + 1, expected_output,
+               sizeof(expected_output)) != 0 ||
+        (host_output[kOutputBytes] & 0xf8u) != 0) {
+        fprintf(stderr,
+                "mixed INT32/INT64 CMP_LT result, packed tail or guard mismatch\n");
+        goto cleanup;
+    }
+
+    puts("PASS cuDNN Backend CMP_LT mixed INT32/INT64 signed 2^40, 11 values, packed tail and guards");
+    passed = 1;
+
+cleanup:
+    if (!passed)
+        fprintf(stderr, "cuDNN Backend mixed INT32/INT64 CMP_LT test failed\n");
+    if (workspace)
+        (void)cudaFree(workspace);
+    if (device_output)
+        (void)cudaFree(device_output);
+    if (device_right)
+        (void)cudaFree(device_right);
+    if (device_left)
+        (void)cudaFree(device_left);
+    destroy_descriptors(&resources);
+    if (handle)
+        (void)cudnnDestroy(handle);
+    if (stream)
+        (void)cudaStreamDestroy(stream);
+    return passed;
+}
+
 static uint32_t rng_mul_hi(uint32_t left, uint32_t right, uint32_t *low)
 {
     const uint64_t product = (uint64_t)left * (uint64_t)right;
@@ -5394,6 +5740,8 @@ int main(void)
                          &rank3_interleaved_uids, false) ||
         !run_matmul_case(&rank4_matmul_bias_relu, &rank4_uids, false) ||
         !run_pointwise_index_compare_select() ||
+        !run_pointwise_logical_and() ||
+        !run_pointwise_mixed_int32_int64_compare() ||
         !run_backend_rng_bernoulli(false) ||
         !run_backend_rng_bernoulli(true) ||
         !run_backend_softmax(true, true, true, false, true,

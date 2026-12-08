@@ -45,6 +45,8 @@ typedef enum nvk_cudnn_pointwise_kind {
     NVK_CUDNN_POINTWISE_ELU_BWD,
     NVK_CUDNN_POINTWISE_SOFTPLUS_BWD,
     NVK_CUDNN_POINTWISE_SWISH_BWD,
+    /* Appended to preserve the existing pointwise kind values. */
+    NVK_CUDNN_POINTWISE_LOGICAL_AND,
 } nvk_cudnn_pointwise_kind;
 
 /* Reserved storage code used only by the versioned host-value kernel entry.
@@ -67,7 +69,9 @@ typedef nvk_cudnn_pointwise_params nvk_cudnn_pointwise_softmax_params;
 
 /* Versioned ABI for predicates and selection. BOOL tensors use cuDNN's packed
  * representation, with eight logical values per byte in least-significant-bit
- * first order. Strides for packed BOOL inputs are measured in logical bits. */
+ * first order. Strides for packed BOOL inputs are measured in logical bits.
+ * Integer comparisons store operand widths in x_type/b_type. Zero selects the
+ * original 32-bit convention. */
 typedef struct nvk_cudnn_pointwise_predicate_params {
     uint64_t x, b, t, z;
     uint32_t dimensions[5], x_strides[5], b_strides[5], t_strides[5], z_strides[5];

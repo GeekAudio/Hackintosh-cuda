@@ -452,6 +452,9 @@ include flags using `make -C cuda test-cudnn-norm-backward-frontend`.
 Run `bin/cudnn_sdpa` for the Backend SDPA forward and backward regression. The same source
 exercises NVIDIA Frontend with `-DNVK_TEST_FRONTEND` and the official
 headers, or through `make -C cuda test-cudnn-sdpa-frontend`.
+Run `bin/cudnn_matmul_overrides` and `bin/cudnn_diagonal_band` for matrix
+dimension overrides and sliding-window masks with device lengths. Both
+programs check results after CUDA Graph capture and replay.
 
 The version queries identify this SDK's reference ABIs. The bundled headers
 declare its supported entry points.

@@ -1364,8 +1364,28 @@ table entry at `t / block_size` selects a physical block and
 `t % block_size` selects the token within it. K and V may use different
 block sizes, and multiple sequences may reference the same block.
 The Backend requires device KV lengths for paging. With NVIDIA Frontend,
-select `UNIFIED`, set the padding mask and both length tensors, and set
+set the padding mask and both length tensors, and set
 `set_paged_attention_max_seq_len_kv` when the final page is partially used.
+
+On `sm_86`, NVIDIA Frontend v1.33.0 can also build a paged forward graph with
+`AttentionImplementation_t::COMPOSITE`. Each paged operand adds a
+`CUDNN_BACKEND_OPERATION_PAGED_CACHE_LOAD_DESCRIPTOR`. It gathers FP16 or BF16
+elements into a virtual tensor in caller-provided workspace. K uses
+`[batch, heads, depth, tokens]` and V uses `[batch, heads, tokens, depth]`.
+A matrix with equal depth and token dimensions uses the unit-stride depth axis
+to distinguish these layouts. Device INT32 or INT64 lengths and separate INT32
+page tables are read again on every replay. The standalone gather preserves
+the storage bits and zero-fills out-of-range page IDs and tokens past the
+sequence length. The operation checks its tensor descriptors at finalization.
+
+The expanded graph uses runtime M/N/K dimensions in its two matrix products.
+Grouped-query heads may share K and V heads. M/N select the logical output
+region, with zero padding outside it. K selects the contraction prefix. Tensor
+stride gaps retain their previous bytes. The padding mask compares signed
+INT32 positions and INT32 or INT64 lengths, then combines packed Boolean masks.
+Softmax probabilities are rounded to the input storage precision before the
+product with V. Callers obtain workspace size from the finished plan and keep
+its storage alive through execution and CUDA Graph replay.
 
 The embedded score graph can add a rank-4 bias after the QK scale
 and before optional diagonal band masks. Each bias axis may match the
@@ -1383,7 +1403,7 @@ covers dense, padding-masked, causal, and sliding-window forward attention.
 Embedded diagonal band masks use by-value bounds and a by-value negative
 infinity fill. Seeded Bernoulli dropout accepts device INT64 seed and offset and an optional
 FP32 RNG dump. The paged path uses fixed-stride tensors. Packed ragged
-offsets, the standalone paged-cache-load operation, arbitrary score
+offsets, arbitrary score
 modifiers, block-sparse attention and FP8 are outside this coverage.
 
 The RTX 3080 tests compare FP32 Backend and NVIDIA Frontend v1.33.0
@@ -1412,6 +1432,20 @@ sink. The raw Backend FP32 test supplies
 only KV lengths, checks the result for invalid block IDs and verifies
 that an undersized table binding is rejected before any output write.
 [Test source](../tests/cudnn_sdpa.cpp) · [NVIDIA Backend graph API](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.28.0/api/cudnn-graph-library.html#cudnn-backend-operation-sdpa-fwd-descriptor)
+
+The standalone matrix-product test changes M, N and K on the device between
+graph launches and checks the signed length types, padded output, grouped
+heads, short bindings and allocation guards. The standalone diagonal-band
+test combines left and right bounds, checks finite fills and negative
+infinity, then changes the device lengths between replays.
+
+Using the NVIDIA sample's original BF16 graph builder on the RTX 3080, a
+single-token decode with two sequences, eight query heads, a head dimension
+of 128 and a 1,024-token KV capacity captured one kernel. Selecting
+`COMPOSITE` on the same inputs captured 12 kernels and required 1,415,168
+bytes of workspace. In each mode, a numerical driver checked all 2,048 BF16
+outputs and 16 FP32 log-sum-exp values for three page maps using an independent
+CPU calculation. [MATMUL test](../tests/cudnn_matmul_overrides.cpp) · [Diagonal-band test](../tests/cudnn_diagonal_band.cpp) · [NVIDIA sample](https://github.com/NVIDIA/cudnn-frontend/blob/4b6fdac8282a3481fc9481983fa7163e6317b943/samples/cpp/sdpa/fp16_fwd_with_paged_caches.cpp)
 
 ### cuDNN Backend Softmax and composite attention forward
 

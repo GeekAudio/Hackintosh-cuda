@@ -1,4 +1,6 @@
 #include "sdpa_device.h"
+#include "matmul_override.cuh"
+#include "diagonal_band_mask.cuh"
 
 DEVICE float max_value(float a, float b) {
   float result;
@@ -27,15 +29,20 @@ DEVICE float reduce(float value, float *scratch, bool maximum) {
   return result;
 }
 
+DEVICE int32_t cache_block(const nvk_cudnn_sdpa_page_table &table, uint64_t batch, unsigned token) {
+  const unsigned page = token / table.block_size;
+  const uint64_t index = batch * table.batch_stride + page * table.page_stride;
+  const int32_t block = ((const int32_t *)table.address)[index];
+  return block >= 0 && (uint32_t)block < table.block_count ? block : -1;
+}
+
 DEVICE uint64_t cache_row(const nvk_cudnn_sdpa_forward_params &p, unsigned tensor,
                           const nvk_cudnn_sdpa_page_table &table, uint64_t batch,
                           unsigned head, unsigned token) {
   if (!table.address)
     return row_offset(p, tensor, batch, head, token);
-  const unsigned page = token / table.block_size;
-  const uint64_t index = batch * table.batch_stride + page * table.page_stride;
-  const int32_t block = ((const int32_t *)table.address)[index];
-  if (block < 0 || (uint32_t)block >= table.block_count)
+  const int32_t block = cache_block(table, batch, token);
+  if (block < 0)
     return UINT64_MAX;
   return row_offset(p, tensor, (uint32_t)block, head, token % table.block_size);
 }
@@ -175,4 +182,30 @@ nvk_cudnn_sdpa_forward_sink_v1(nvk_cudnn_sdpa_forward_sink_params p) {
 extern "C" __global__ void
 nvk_cudnn_sdpa_forward_paged_v1(nvk_cudnn_sdpa_forward_paged_params p) {
   sdpa_forward_impl<true>(p.base.base.base, &p.base.base.bias, &p.base, &p);
+}
+
+extern "C" __global__ void
+nvk_cudnn_paged_cache_load(nvk_cudnn_paged_cache_load_params p) {
+  const uint64_t step = (uint64_t)gridDim.x * blockDim.x;
+  for (uint64_t i = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x; i < p.elements; i += step) {
+    const unsigned d = i % p.depth;
+    const uint64_t row = i / p.depth;
+    const unsigned token = row % p.tokens;
+    const uint64_t group = row / p.tokens;
+    const unsigned head = group % p.heads;
+    const uint64_t batch = group / p.heads;
+    const unsigned valid = sequence_length(p.lengths, p.length_stride, p.length_type, batch, p.tokens, p.tokens);
+    uint16_t bits = 0;
+    if (token < valid) {
+      const int32_t block = cache_block(p.table, batch, token);
+      if (block >= 0) {
+        const uint64_t source = (uint64_t)block * p.pool_strides[0] + head * p.pool_strides[1] +
+            (token % p.table.block_size) * p.pool_strides[2] + d * p.pool_strides[3];
+        bits = ((const uint16_t *)p.pool)[source];
+      }
+    }
+    const uint64_t dest = batch * p.output_strides[0] + head * p.output_strides[1] +
+        token * p.output_strides[2] + d * p.output_strides[3];
+    ((uint16_t *)p.output)[dest] = bits;
+  }
 }

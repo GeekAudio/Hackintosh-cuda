@@ -159,7 +159,9 @@ v7 前向和后向算法查询返回一个决定因素 FMA 每个方向的候选
 
 Unified SDPA 的前向计算支持 FP32、FP16 和 BF16 张量，统一用 FP32 累加。它支持连续缓存、分组查询注意力、以设备序列长度控制的 padding、左上或右下对齐的因果掩码和滑动窗口、主机或设备端缩放系数，以及 FP32 softmax 统计量。Backend 反向描述符读取保存的 O 和自然对数 LSE，计算 dQ、dK 和 dV。前向和反向运算均在句柄所选的流上执行，并支持 CUDA Graph 捕获。
 
-在 `sm_86` 上，前向推理可以给 K、V 分别启用分页缓存。在 NVIDIA Frontend 中选择 `UNIFIED`，启用 padding mask，绑定 Q 和 KV 长度，然后用 `set_paged_attention_k_table` 或 `set_paged_attention_v_table` 绑定相应的设备端 INT32 页表。用 `set_paged_attention_max_seq_len_kv` 指定逻辑最大 KV 长度。未绑定页表的一侧使用普通连续缓存。
+在 `sm_86` 上，前向推理可以给 K、V 分别启用分页缓存。在 NVIDIA Frontend 中选择 `UNIFIED` 或 `COMPOSITE`，启用 padding mask，绑定 Q 和 KV 长度，然后用 `set_paged_attention_k_table` 或 `set_paged_attention_v_table` 绑定相应的设备端 INT32 页表。用 `set_paged_attention_max_seq_len_kv` 指定逻辑最大 KV 长度。未绑定页表的一侧使用普通连续缓存。
+
+使用 `COMPOSITE` 时，先构建图，调用 `get_workspace_size` 获取所需字节数，在设备上分配工作区后传入 `execute`。CUDA Graph 两次启动之间可以更换页表或逐批长度。在另一条流上更新时，先记录事件，让执行流等待该事件再重放。SDK 中的 `bin/cudnn_matmul_overrides` 和 `bin/cudnn_diagonal_band` 可分别验证矩阵乘法和掩码操作。
 
 从源码运行 `make -C cuda test-cudnn-sdpa`，或运行 SDK 内的 `bin/cudnn_sdpa` 验证 Backend。使用下节的官方头文件参数运行 `make -C cuda test-cudnn-sdpa-frontend`，可验证 NVIDIA Frontend 的前向和反向运算。 [SDPA 接口和实测范围](SDK-API-VALIDATION.zh-CN.md#cudnn-scaled-dot-product-attention-forward)
 

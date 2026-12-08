@@ -90,10 +90,13 @@ typedef struct prepared_graph_node {
     nvk_cudnn_rng_bernoulli_params rng;
   };
   matmul_arguments matmul;
+  nvk_cudnn_matmul_override_params matmul_override;
   union {
     nvk_cudnn_sdpa_forward_paged_params sdpa_forward;
     nvk_cudnn_sdpa_backward_sink_params sdpa_backward;
+    nvk_cudnn_paged_cache_load_params paged_cache;
   };
+  nvk_cudnn_diagonal_band_mask_params diagonal_band_mask;
   nvk_cudnn_norm_forward_params norm_forward;
   nvk_cudnn_norm_backward_params norm_backward;
   double epsilon, momentum;
@@ -548,11 +551,13 @@ static int32_t sdpa_host_int32(const graph_tensor_binding *bindings,
 
 static cudnnStatus_t prepare_sdpa_band(const nvk_cudnn_sdpa_band_view *view,
                                        const graph_tensor_binding *bindings, size_t count,
+                                       bool embedded_sdpa,
                                        nvk_cudnn_sdpa_band *band)
 {
   if (!view->fill.present)
     return CUDNN_STATUS_SUCCESS;
-  if (resolve_host_scalar(bindings, count, &view->fill) != -INFINITY)
+  if (embedded_sdpa &&
+      resolve_host_scalar(bindings, count, &view->fill) != -INFINITY)
     return CUDNN_STATUS_NOT_SUPPORTED;
   band->present = 1;
   if (view->bound.present && view->bound.data_type == CUDNN_DATA_FLOAT) {
@@ -649,7 +654,7 @@ static cudnnStatus_t prepare_sdpa_arguments(const nvk_cudnn_graph_node_view *nod
   }
   for (size_t side = 0; side < NVK_SDPA_BAND_SIDES; ++side) {
     cudnnStatus_t status = prepare_sdpa_band(&node->sdpa_bands[side], bindings, count,
-                                             &params->bands[side]);
+                                             true, &params->bands[side]);
     if (status != CUDNN_STATUS_SUCCESS)
       return status;
   }
@@ -1141,6 +1146,7 @@ static bool pointwise_mode_uses_b(cudnnPointwiseMode_t mode)
   case CUDNN_POINTWISE_DIV:
   case CUDNN_POINTWISE_MIN:
   case CUDNN_POINTWISE_MAX:
+  case CUDNN_POINTWISE_LOGICAL_AND:
     return true;
   default:
     return false;
@@ -1220,6 +1226,9 @@ static cudnnStatus_t make_pointwise_predicate_arguments(
     p->b_type = node->b.is_by_value ? NVK_CUDNN_POINTWISE_HOST_VALUE_F32
                                     : pointwise_storage(node->b.data_type);
     p->z_type = pointwise_storage(node->y.data_type);
+  } else if (kind >= NVK_CUDNN_POINTWISE_CMP_EQ && kind <= NVK_CUDNN_POINTWISE_CMP_LE) {
+    p->x_type = (uint32_t)nvk_cudnn_index_width(node->x.data_type);
+    p->b_type = (uint32_t)nvk_cudnn_index_width(node->b.data_type);
   }
 
   const nvk_cudnn_tensor_view *views[] = {&node->x, &node->b, &node->pointwise_t, &node->y};
@@ -1363,6 +1372,8 @@ static cudnnStatus_t make_pointwise_arguments(
     return make_pointwise_predicate_arguments(node, arguments, NVK_CUDNN_POINTWISE_CMP_LE);
   case CUDNN_POINTWISE_BINARY_SELECT:
     return make_pointwise_predicate_arguments(node, arguments, NVK_CUDNN_POINTWISE_BINARY_SELECT);
+  case CUDNN_POINTWISE_LOGICAL_AND:
+    return make_pointwise_predicate_arguments(node, arguments, NVK_CUDNN_POINTWISE_LOGICAL_AND);
   default:
     return CUDNN_STATUS_NOT_SUPPORTED;
   }
@@ -1599,6 +1610,97 @@ static cudnnStatus_t make_matmul_arguments(
   return CUDNN_STATUS_SUCCESS;
 }
 
+static cudnnStatus_t make_matmul_override_length(
+    const nvk_cudnn_tensor_view *view, nvk_cudnn_matmul_override_length *length)
+{
+  memset(length, 0, sizeof(*length));
+  if (!view->present)
+    return CUDNN_STATUS_SUCCESS;
+  if (view->is_by_value)
+    return CUDNN_STATUS_NOT_SUPPORTED;
+  if (view->data_type == CUDNN_DATA_INT32)
+    length->type = NVK_CUDNN_MATMUL_LENGTH_INT32;
+  else if (view->data_type == CUDNN_DATA_INT64)
+    length->type = NVK_CUDNN_MATMUL_LENGTH_INT64;
+  else
+    return CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE;
+  length->present = 1;
+  return CUDNN_STATUS_SUCCESS;
+}
+
+static cudnnStatus_t make_matmul_override_arguments(
+    const nvk_cudnn_graph_node_view *node,
+    nvk_cudnn_matmul_override_params *arguments)
+{
+  if (!node || !arguments || !node->matmul.has_device_overrides ||
+      !node->x.present || !node->w.present || !node->y.present ||
+      node->workspace_size != 0 || node->x.rank < 2 || node->x.rank > 4 ||
+      node->w.rank != node->x.rank || node->y.rank != node->x.rank ||
+      node->matmul.batch_rank != node->x.rank - 2)
+    return CUDNN_STATUS_NOT_SUPPORTED;
+  memset(arguments, 0, sizeof(*arguments));
+  const int rank = node->x.rank;
+  const int batch_rank = node->matmul.batch_rank;
+  arguments->rank = (uint32_t)rank;
+  arguments->batch_rank = (uint32_t)batch_rank;
+  arguments->max_m = (uint32_t)node->matmul.m;
+  arguments->max_n = (uint32_t)node->matmul.n;
+  arguments->max_k = (uint32_t)node->matmul.k;
+  arguments->a_type = (uint32_t)node->x.data_type;
+  arguments->b_type = (uint32_t)node->w.data_type;
+  arguments->c_type = (uint32_t)node->y.data_type;
+  for (int axis = 0; axis < rank; ++axis) {
+    if (node->x.strides[axis] <= 0 || node->w.strides[axis] <= 0 ||
+        node->y.strides[axis] <= 0)
+      return CUDNN_STATUS_NOT_SUPPORTED_LAYOUT;
+    arguments->a_strides[axis] = (uint64_t)node->x.strides[axis];
+    arguments->b_strides[axis] = (uint64_t)node->w.strides[axis];
+    arguments->c_strides[axis] = (uint64_t)node->y.strides[axis];
+  }
+  arguments->elements = 1;
+  for (int axis = 0; axis < rank; ++axis) {
+    const int64_t dimension = node->y.dimensions[axis];
+    if (dimension <= 0 || (uint64_t)dimension > UINT32_MAX)
+      return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
+    if (axis < batch_rank)
+      arguments->batch_dimensions[axis] = (uint32_t)dimension;
+    if ((uint64_t)dimension > UINT64_MAX / arguments->elements)
+      return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
+    arguments->elements *= (uint64_t)dimension;
+  }
+  for (int axis = 0; axis < batch_rank; ++axis) {
+    const int64_t output_dimension = node->y.dimensions[axis];
+    const int64_t a_dimension = node->x.dimensions[axis];
+    const int64_t b_dimension = node->w.dimensions[axis];
+    if (a_dimension <= 0 || b_dimension <= 0 ||
+        output_dimension % a_dimension != 0 ||
+        output_dimension % b_dimension != 0)
+      return CUDNN_STATUS_BAD_PARAM_SHAPE_MISMATCH;
+    arguments->a_batch_repeats[axis] =
+        (uint32_t)(output_dimension / a_dimension);
+    arguments->b_batch_repeats[axis] =
+        (uint32_t)(output_dimension / b_dimension);
+  }
+  const nvk_cudnn_tensor_view *length_views[] = {
+      &node->matmul.m_override, &node->matmul.n_override,
+      &node->matmul.k_override};
+  nvk_cudnn_matmul_override_length *lengths[] = {
+      &arguments->m_length, &arguments->n_length, &arguments->k_length};
+  for (size_t index = 0; index < sizeof(length_views) / sizeof(length_views[0]); ++index) {
+    cudnnStatus_t status = make_matmul_override_length(
+        length_views[index], lengths[index]);
+    if (status != CUDNN_STATUS_SUCCESS)
+      return status;
+    if (!length_views[index]->present || length_views[index]->rank == 1)
+      continue;
+    for (int axis = 0; axis < batch_rank; ++axis)
+      lengths[index]->batch_strides[axis] =
+          length_views[index]->dimensions[axis] == 1
+              ? 0 : (uint64_t)length_views[index]->strides[axis];
+  }
+  return CUDNN_STATUS_SUCCESS;
+}
+
 static bool matmul_batch_offset(size_t batch_index,
                                 const matmul_arguments *arguments,
                                 const size_t batch_strides[2],
@@ -1720,6 +1822,35 @@ static cudnnStatus_t execute_matmul(
       return nvk_cudnn_from_blas_status(blas_status);
   }
   return CUDNN_STATUS_SUCCESS;
+}
+
+static cudnnStatus_t execute_matmul_override(
+    cudnnHandle_t handle, const nvk_cudnn_graph_node_view *node,
+    const nvk_cudnn_matmul_override_params *prepared,
+    const graph_tensor_binding *bindings, size_t binding_count)
+{
+  if (!node || !prepared)
+    return CUDNN_STATUS_BAD_PARAM_NULL_POINTER;
+  nvk_cudnn_matmul_override_params arguments = *prepared;
+  arguments.a_address = (uintptr_t)resolve_tensor(bindings, binding_count, &node->x);
+  arguments.b_address = (uintptr_t)resolve_tensor(bindings, binding_count, &node->w);
+  arguments.c_address = (uintptr_t)resolve_tensor(bindings, binding_count, &node->y);
+  if (!arguments.a_address || !arguments.b_address || !arguments.c_address)
+    return CUDNN_STATUS_BAD_PARAM_NULL_POINTER;
+  const nvk_cudnn_tensor_view *views[] = {
+      &node->matmul.m_override, &node->matmul.n_override,
+      &node->matmul.k_override};
+  nvk_cudnn_matmul_override_length *lengths[] = {
+      &arguments.m_length, &arguments.n_length, &arguments.k_length};
+  for (size_t index = 0; index < sizeof(views) / sizeof(views[0]); ++index) {
+    if (!views[index]->present)
+      continue;
+    lengths[index]->address =
+        (uintptr_t)resolve_tensor(bindings, binding_count, views[index]);
+    if (!lengths[index]->address)
+      return CUDNN_STATUS_BAD_PARAM_NULL_POINTER;
+  }
+  return nvk_cudnn_graph_matmul_override_launch(handle, &arguments);
 }
 
 static cudnnStatus_t create_tensor_descriptor(
@@ -1959,8 +2090,10 @@ static cudnnStatus_t prepare_node(cudnnHandle_t handle,
   case NVK_CUDNN_GRAPH_BATCHNORM_INFERENCE:
   case NVK_CUDNN_GRAPH_BATCHNORM_TRAINING:
   case NVK_CUDNN_GRAPH_BATCHNORM_BACKWARD:
+  case NVK_CUDNN_GRAPH_PAGED_CACHE_LOAD:
   case NVK_CUDNN_GRAPH_SDPA_FORWARD:
   case NVK_CUDNN_GRAPH_SDPA_BACKWARD:
+  case NVK_CUDNN_GRAPH_DIAGONAL_BAND_MASK:
     return CUDNN_STATUS_SUCCESS; // All tensor geometry was checked at plan creation.
   case NVK_CUDNN_GRAPH_FEATURE_NORM_FORWARD:
     return node->workspace_size == 0 ? CUDNN_STATUS_SUCCESS
@@ -1969,7 +2102,9 @@ static cudnnStatus_t prepare_node(cudnnHandle_t handle,
     return node->workspace_size == 0 ? CUDNN_STATUS_SUCCESS
                                      : CUDNN_STATUS_NOT_SUPPORTED;
   case NVK_CUDNN_GRAPH_MATMUL:
-    return make_matmul_arguments(node, &prepared->matmul);
+    return node->matmul.has_device_overrides
+        ? make_matmul_override_arguments(node, &prepared->matmul_override)
+        : make_matmul_arguments(node, &prepared->matmul);
   default:
     return CUDNN_STATUS_NOT_SUPPORTED;
   }
@@ -2019,6 +2154,16 @@ static cudnnStatus_t prepare_graph_modules(const nvk_cudnn_graph_plan_view *view
       if (status != CUDNN_STATUS_SUCCESS)
         return status;
     }
+    if (node->op_kind == NVK_CUDNN_GRAPH_PAGED_CACHE_LOAD) {
+      status = nvk_cudnn_graph_paged_cache_prepare(handle);
+      if (status != CUDNN_STATUS_SUCCESS)
+        return status;
+    }
+    if (node->op_kind == NVK_CUDNN_GRAPH_DIAGONAL_BAND_MASK) {
+      status = nvk_cudnn_graph_diagonal_band_mask_prepare(handle);
+      if (status != CUDNN_STATUS_SUCCESS)
+        return status;
+    }
     if (node->op_kind == NVK_CUDNN_GRAPH_SDPA_FORWARD) {
       status = nvk_cudnn_graph_sdpa_forward_prepare(
           handle, node->sdpa_bias.present, node->sdpa_sink.present,
@@ -2044,8 +2189,15 @@ static cudnnStatus_t prepare_graph_modules(const nvk_cudnn_graph_plan_view *view
       if (status != CUDNN_STATUS_SUCCESS)
         return status;
     }
-    if (node->op_kind == NVK_CUDNN_GRAPH_MATMUL)
-      needs_blas = true;
+    if (node->op_kind == NVK_CUDNN_GRAPH_MATMUL) {
+      if (node->matmul.has_device_overrides) {
+        status = nvk_cudnn_graph_matmul_override_prepare(handle);
+        if (status != CUDNN_STATUS_SUCCESS)
+          return status;
+      } else {
+        needs_blas = true;
+      }
+    }
     if (node->op_kind == NVK_CUDNN_GRAPH_REDUCTION) {
       status = nvk_cudnn_reduce_graph_prepare(handle);
       if (status != CUDNN_STATUS_SUCCESS)
@@ -2285,9 +2437,17 @@ static cudnnStatus_t execute_node(cudnnHandle_t handle,
   case NVK_CUDNN_GRAPH_FEATURE_NORM_BACKWARD:
     return nvk_cudnn_graph_norm_backward_launch(handle,
                                                 &prepared->norm_backward);
+  case NVK_CUDNN_GRAPH_PAGED_CACHE_LOAD:
+    return nvk_cudnn_graph_paged_cache_launch(handle, &prepared->paged_cache);
+  case NVK_CUDNN_GRAPH_DIAGONAL_BAND_MASK:
+    return nvk_cudnn_graph_diagonal_band_mask_launch(
+        handle, &prepared->diagonal_band_mask);
   case NVK_CUDNN_GRAPH_MATMUL:
-    return execute_matmul(blas, node, &prepared->matmul, bindings,
-                          binding_count);
+    return node->matmul.has_device_overrides
+        ? execute_matmul_override(handle, node, &prepared->matmul_override,
+                                  bindings, binding_count)
+        : execute_matmul(blas, node, &prepared->matmul, bindings,
+                         binding_count);
   case NVK_CUDNN_GRAPH_REDUCTION:
     return nvk_cudnn_reduce_graph_launch(
         handle, node->reduction_operation, node->x.data_type, node->x.rank,
@@ -2422,6 +2582,62 @@ static cudnnStatus_t execute_graph_view(
       }
       prepared[index].epsilon = epsilon;
       prepared[index].momentum = momentum;
+    }
+    if (node->op_kind == NVK_CUDNN_GRAPH_PAGED_CACHE_LOAD) {
+      nvk_cudnn_paged_cache_load_params *p = &prepared[index].paged_cache;
+      const int token_axis = node->paged_cache_transposed ? 3 : 2;
+      p->table = (nvk_cudnn_sdpa_page_table){
+          .address = (uintptr_t)resolve_tensor(bindings, binding_count, &node->b),
+          .batch_stride = (uint64_t)node->b.strides[0], .page_stride = (uint64_t)node->b.strides[2],
+          .block_size = (uint32_t)node->x.dimensions[2], .block_count = (uint32_t)node->x.dimensions[0]};
+      p->pool = (uintptr_t)resolve_tensor(bindings, binding_count, &node->x);
+      p->output = (uintptr_t)resolve_tensor(bindings, binding_count, &node->y);
+      p->lengths = (uintptr_t)resolve_tensor(bindings, binding_count, &node->w);
+      p->length_stride = (uint64_t)node->w.strides[0];
+      p->length_type = (uint32_t)node->w.data_type;
+      p->heads = (uint32_t)node->y.dimensions[1];
+      p->tokens = (uint32_t)node->y.dimensions[token_axis];
+      p->depth = (uint32_t)node->x.dimensions[3];
+      p->elements = (uint64_t)node->y.dimensions[0] * p->heads * p->tokens * p->depth;
+      for (int d = 0; d < 4; ++d) {
+        p->pool_strides[d] = (uint64_t)node->x.strides[d];
+        p->output_strides[d] = (uint64_t)node->y.strides[d];
+      }
+      p->output_strides[2] = (uint64_t)node->y.strides[token_axis];
+      p->output_strides[3] = (uint64_t)node->y.strides[5 - token_axis];
+    }
+    if (node->op_kind == NVK_CUDNN_GRAPH_DIAGONAL_BAND_MASK) {
+      nvk_cudnn_diagonal_band_mask_params *p = &prepared[index].diagonal_band_mask;
+      const nvk_cudnn_sdpa_band_view *band_view = &node->sdpa_bands[
+          node->diagonal_band_left ? NVK_SDPA_BAND_LEFT : NVK_SDPA_BAND_RIGHT];
+      nvk_cudnn_sdpa_band band = {0};
+      status = prepare_sdpa_band(band_view, bindings, binding_count, false, &band);
+      if (status != CUDNN_STATUS_SUCCESS)
+        goto cleanup;
+      if (!band.present)
+        {
+          status = CUDNN_STATUS_BAD_PARAM;
+          goto cleanup;
+        }
+      p->x = (uintptr_t)resolve_tensor(bindings, binding_count, &node->x);
+      p->y = (uintptr_t)resolve_tensor(bindings, binding_count, &node->y);
+      for (size_t d = 0; d < 4; ++d) {
+        p->dimensions[d] = (uint64_t)node->x.dimensions[d];
+        p->x_strides[d] = (uint64_t)node->x.strides[d];
+        p->y_strides[d] = (uint64_t)node->y.strides[d];
+      }
+      p->lengths[0] = (nvk_cudnn_diagonal_band_mask_length){
+          band.lengths[0].address, band.lengths[0].batch_stride,
+          band.lengths[0].type, band.lengths[0].host_length};
+      p->lengths[1] = (nvk_cudnn_diagonal_band_mask_length){
+          band.lengths[1].address, band.lengths[1].batch_stride,
+          band.lengths[1].type, band.lengths[1].host_length};
+      p->bound = band.bound;
+      p->fill_value = (float)resolve_host_scalar(bindings, binding_count,
+                                                 &band_view->fill);
+      p->type = (uint32_t)node->x.data_type;
+      p->left = node->diagonal_band_left;
+      p->shifted = band.shifted;
     }
     if (node->op_kind == NVK_CUDNN_GRAPH_SDPA_BACKWARD) {
       nvk_cudnn_sdpa_backward_sink_params *arguments = &prepared[index].sdpa_backward;
