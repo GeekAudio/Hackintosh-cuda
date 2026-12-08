@@ -20,6 +20,7 @@ struct nvk_cublaslt_kernel {
  * classic cuBLAS GEMM cubin. */
 struct cublasLtContext {
   uint64_t magic;
+  cublasLtHandle_t public_handle;
   CUcontext context;
   struct nvk_cublaslt_kernel gemm;
   struct nvk_cublaslt_kernel gemm_i8;

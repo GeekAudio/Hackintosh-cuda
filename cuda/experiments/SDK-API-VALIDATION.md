@@ -74,6 +74,20 @@ scalars or alpha vectors updated from a separate stream. Run
 `make -C cuda test-cublaslt-gemm-i8`.
 [Regression source](../tests/cublaslt_gemm_i8_gpu.c)
 
+A classic handle created by `cublasCreate` can be cast to
+`cublasLtHandle_t` and passed to the Lt algorithm query or matmul. The
+classic handle owns its Lt resources. Destruction waits for outstanding
+Lt submissions, and a failed teardown leaves the alias available for
+retry. The classic dylib weak-links the Lt bridge for existing
+environments that load classic cuBLAS alone.
+
+PyTorch 2.8 calls this interface through `torch._int_mm`. The RTX 3080
+smoke test checks an exact INT32 product and two INT8 layers with an
+INT8 intermediate across three CUDA Graph replays. Each replay receives
+new inputs through a CUDA event. Run the bundled
+[pytorch_python_smoke.py](../tests/pytorch-toolchain/pytorch_python_smoke.py)
+with `--case int8-matmul` and the staged PyTorch build.
+
 ### cuFFT long non-power-of-two axes
 
 FP32 and FP64 complex and real plans use GPU Bluestein convolution for

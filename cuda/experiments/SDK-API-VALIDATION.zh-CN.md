@@ -78,6 +78,17 @@ RTX 3080 测试覆盖混合 A/B 存储顺序和两种输出顺序，逐元素比
 `make -C cuda test-cublaslt-gemm-i8`。
 [回归测试源码](../tests/cublaslt_gemm_i8_gpu.c)
 
+由 `cublasCreate` 创建的经典 cuBLAS 句柄可转换为
+`cublasLtHandle_t`，供 Lt 算法查询和矩阵乘法使用。Lt 资源随经典句柄
+管理。销毁时等待已经提交的 Lt 操作，销毁失败可重试。经典库通过弱链接
+加载 Lt 句柄桥接，仍支持单独加载经典 cuBLAS 的旧环境。
+
+RTX 3080 上的 PyTorch 2.8 测试通过原生 `torch._int_mm` 得到精确的
+INT32 矩阵乘积，并对两层 INT8 计算及其 INT8 中间值执行三次 CUDA
+Graph 重放。每次重放通过 CUDA 事件接收新输入。可使用准备好的 PyTorch
+构建运行 [pytorch_python_smoke.py](../tests/pytorch-toolchain/pytorch_python_smoke.py)，
+选择 `--case int8-matmul`。
+
 ### cuFFT Xt和调用员分配的工作区
 
 FP32 和 FP64 实数及复数计划在 GPU 上执行长尺寸 Bluestein 卷积。

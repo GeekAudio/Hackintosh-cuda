@@ -1,6 +1,7 @@
 #define _DARWIN_C_SOURCE 1
 
 #include "cublaslt_internal.h"
+#include "cublaslt_classic.h"
 #include "include/cuda_runtime_api.h"
 
 #include <errno.h>
@@ -145,7 +146,7 @@ static cublasStatus_t map_driver_error(CUresult result) {
 static struct cublasLtContext *find_handle(cublasLtHandle_t candidate) {
   for (struct cublasLtContext *handle = g_handles; handle;
        handle = handle->next) {
-    if (handle == candidate && handle->magic == NVK_CUBLASLT_HANDLE_MAGIC)
+    if (handle->public_handle == candidate && handle->magic == NVK_CUBLASLT_HANDLE_MAGIC)
       return handle;
   }
   return NULL;
@@ -378,6 +379,44 @@ static bool preference_attr_size(cublasLtMatmulPreferenceAttributes_t attr,
   }
 }
 
+static cublasStatus_t
+register_handle(CUcontext context, cublasLtHandle_t owner, cublasLtHandle_t *out) {
+  struct cublasLtContext *handle = calloc(1, sizeof(*handle));
+  if (!handle)
+    return CUBLAS_STATUS_ALLOC_FAILED;
+  if (pthread_mutex_init(&handle->kernel_mutex, NULL) != 0) {
+    free(handle);
+    return CUBLAS_STATUS_ALLOC_FAILED;
+  }
+  handle->magic = NVK_CUBLASLT_HANDLE_MAGIC;
+  handle->public_handle = owner ? owner : handle;
+  handle->context = context;
+  if (nvk_cublaslt_registry_lock() != 0) {
+    pthread_mutex_destroy(&handle->kernel_mutex);
+    free(handle);
+    return CUBLAS_STATUS_INTERNAL_ERROR;
+  }
+  if (find_handle(handle->public_handle)) {
+    nvk_cublaslt_registry_unlock();
+    pthread_mutex_destroy(&handle->kernel_mutex);
+    free(handle);
+    return CUBLAS_STATUS_INVALID_VALUE;
+  }
+  handle->next = g_handles;
+  g_handles = handle;
+  if (out)
+    *out = handle;
+  nvk_cublaslt_registry_unlock();
+  return CUBLAS_STATUS_SUCCESS;
+}
+
+cublasStatus_t
+nvkCublasLtRegisterClassic(cublasHandle_t owner, CUcontext context) {
+  if (!owner || !context)
+    return CUBLAS_STATUS_INVALID_VALUE;
+  return register_handle(context, (cublasLtHandle_t)owner, NULL);
+}
+
 CUBLASAPI cublasStatus_t CUBLASWINAPI
 cublasLtCreate(cublasLtHandle_t *light_handle_out) {
   cublasStatus_t status = nvk_cublaslt_require_initialized();
@@ -398,26 +437,83 @@ cublasLtCreate(cublasLtHandle_t *light_handle_out) {
     return CUBLAS_STATUS_NOT_SUPPORTED;
   if (result != CUDA_SUCCESS || !current)
     return CUBLAS_STATUS_NOT_INITIALIZED;
+  return register_handle(current, NULL, light_handle_out);
+}
 
-  struct cublasLtContext *handle = calloc(1, sizeof(*handle));
-  if (!handle)
-    return CUBLAS_STATUS_ALLOC_FAILED;
-  if (pthread_mutex_init(&handle->kernel_mutex, NULL) != 0) {
-    free(handle);
-    return CUBLAS_STATUS_ALLOC_FAILED;
+static cublasStatus_t
+finish_handle_destroy(cublasLtHandle_t candidate, bool commit) {
+  NVK_CUBLASLT_REGISTRY_SCOPE();
+  struct cublasLtContext **link = &g_handles;
+  while (*link && (*link)->public_handle != candidate)
+    link = &(*link)->next;
+  struct cublasLtContext *handle = *link;
+  if (!handle || !handle->destroying)
+    return CUBLAS_STATUS_NOT_INITIALIZED;
+  if (!commit) {
+    handle->destroying = false;
+    return CUBLAS_STATUS_SUCCESS;
   }
-  handle->magic = NVK_CUBLASLT_HANDLE_MAGIC;
-  handle->context = current;
-  if (nvk_cublaslt_registry_lock() != 0) {
-    pthread_mutex_destroy(&handle->kernel_mutex);
-    free(handle);
+  *link = handle->next;
+  handle->magic = 0;
+  pthread_mutex_destroy(&handle->kernel_mutex);
+  free(handle);
+  return CUBLAS_STATUS_SUCCESS;
+}
+
+static cublasStatus_t
+prepare_handle_destroy(cublasLtHandle_t candidate, CUcontext current,
+                       bool classic_owner) {
+  NVK_CUBLASLT_REGISTRY_SCOPE();
+  struct cublasLtContext *handle = NULL;
+  cublasStatus_t status = nvk_cublaslt_validate_handle(candidate, current, &handle);
+  if (status != CUBLAS_STATUS_SUCCESS)
+    return status;
+  if ((handle->public_handle != handle) != classic_owner)
+    return CUBLAS_STATUS_INVALID_VALUE;
+
+  handle->destroying = true;
+  if (nvk_cublaslt_registry_wait_idle(handle) != 0) {
+    handle->destroying = false;
     return CUBLAS_STATUS_INTERNAL_ERROR;
   }
-  handle->next = g_handles;
-  g_handles = handle;
-  *light_handle_out = handle;
+
   nvk_cublaslt_registry_unlock();
+  nvk_cublaslt_registry_scope_.locked = false;
+
+  CUresult result = CUDA_SUCCESS;
+  if (classic_owner || handle->gemm.module || handle->gemm_i8.module) {
+    result = cuCtxSynchronize();
+    if (result != CUDA_SUCCESS) {
+      status = classic_owner ? CUBLAS_STATUS_EXECUTION_FAILED : map_driver_error(result);
+      goto restore_handle;
+    }
+  }
+  struct nvk_cublaslt_kernel *kernels[] = {&handle->gemm, &handle->gemm_i8};
+  for (size_t i = 0; i < sizeof(kernels) / sizeof(kernels[0]); ++i) {
+    if (!kernels[i]->module)
+      continue;
+    result = cuModuleUnload(kernels[i]->module);
+    if (result != CUDA_SUCCESS) {
+      status = map_driver_error(result);
+      goto restore_handle;
+    }
+    *kernels[i] = (struct nvk_cublaslt_kernel){0};
+  }
   return CUBLAS_STATUS_SUCCESS;
+
+restore_handle:
+  (void)finish_handle_destroy(candidate, false);
+  return status;
+}
+
+cublasStatus_t
+nvkCublasLtPrepareClassicDestroy(cublasHandle_t owner, CUcontext context) {
+  return prepare_handle_destroy((cublasLtHandle_t)owner, context, true);
+}
+
+void
+nvkCublasLtFinishClassicDestroy(cublasHandle_t owner, bool commit) {
+  (void)finish_handle_destroy((cublasLtHandle_t)owner, commit);
 }
 
 CUBLASAPI cublasStatus_t CUBLASWINAPI
@@ -432,60 +528,10 @@ cublasLtDestroy(cublasLtHandle_t candidate) {
   if (driver_result != CUDA_SUCCESS || !current)
     return CUBLAS_STATUS_NOT_INITIALIZED;
 
-  NVK_CUBLASLT_REGISTRY_SCOPE();
-  struct cublasLtContext *handle = NULL;
-  status = nvk_cublaslt_validate_handle(candidate, current, &handle);
+  status = prepare_handle_destroy(candidate, current, false);
   if (status != CUBLAS_STATUS_SUCCESS)
     return status;
-  if (handle->destroying)
-    return CUBLAS_STATUS_NOT_INITIALIZED;
-  handle->destroying = true;
-  if (nvk_cublaslt_registry_wait_idle(handle) != 0) {
-    handle->destroying = false;
-    return CUBLAS_STATUS_INTERNAL_ERROR;
-  }
-
-  nvk_cublaslt_registry_unlock();
-  nvk_cublaslt_registry_scope_.locked = false;
-
-  if (handle->gemm.module || handle->gemm_i8.module) {
-    driver_result = cuCtxSynchronize();
-    if (driver_result != CUDA_SUCCESS)
-      goto restore_handle;
-    struct nvk_cublaslt_kernel *kernels[] = {&handle->gemm, &handle->gemm_i8};
-    for (size_t i = 0; i < sizeof(kernels) / sizeof(kernels[0]); ++i) {
-      if (!kernels[i]->module)
-        continue;
-      driver_result = cuModuleUnload(kernels[i]->module);
-      if (driver_result != CUDA_SUCCESS)
-        goto restore_handle;
-      *kernels[i] = (struct nvk_cublaslt_kernel){0};
-    }
-  }
-
-  if (nvk_cublaslt_registry_lock() != 0)
-    return CUBLAS_STATUS_INTERNAL_ERROR;
-  struct cublasLtContext **link = &g_handles;
-  while (*link && *link != handle)
-    link = &(*link)->next;
-  if (!*link) {
-    nvk_cublaslt_registry_unlock();
-    return CUBLAS_STATUS_NOT_INITIALIZED;
-  }
-  *link = handle->next;
-  handle->magic = 0;
-  nvk_cublaslt_registry_unlock();
-  pthread_mutex_destroy(&handle->kernel_mutex);
-  free(handle);
-  return CUBLAS_STATUS_SUCCESS;
-
-restore_handle:
-  status = map_driver_error(driver_result);
-  if (nvk_cublaslt_registry_lock() == 0) {
-    handle->destroying = false;
-    nvk_cublaslt_registry_unlock();
-  }
-  return status;
+  return finish_handle_destroy(candidate, true);
 }
 
 CUBLASAPI cublasStatus_t CUBLASWINAPI

@@ -2,7 +2,7 @@
 
 #include "cuda.h"
 #include "cuda_runtime_api.h"
-#include "cublas_v2.h"
+#include "../cublaslt_internal.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -17,6 +17,7 @@ enum { WORKER_COUNT = 8, WORKER_ITERATIONS = 120 };
 static int g_fake_context;
 static atomic_uint g_next_module = 1;
 static atomic_uint g_module_unloads;
+static atomic_bool g_fail_unload;
 static pthread_mutex_t g_stream_gate_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_stream_gate_changed = PTHREAD_COND_INITIALIZER;
 static int g_block_stream_flags;
@@ -89,6 +90,8 @@ CUresult cuModuleUnload(CUmodule module)
 {
     if (!module)
         return CUDA_ERROR_INVALID_HANDLE;
+    if (atomic_exchange_explicit(&g_fail_unload, false, memory_order_relaxed))
+        return CUDA_ERROR_UNKNOWN;
     atomic_fetch_add_explicit(&g_module_unloads, 1, memory_order_relaxed);
     return CUDA_SUCCESS;
 }
@@ -216,6 +219,70 @@ static int create_fixture_cubin(char path[static 32])
     return ok;
 }
 
+static cublasStatus_t probe_lt_alias(cublasHandle_t classic)
+{
+    CUcontext context = (CUcontext)(uintptr_t)&g_fake_context;
+    if (nvk_cublaslt_registry_lock() != 0)
+        return CUBLAS_STATUS_INTERNAL_ERROR;
+    cublasStatus_t status = nvk_cublaslt_validate_handle(
+        (cublasLtHandle_t)classic, context, NULL);
+    nvk_cublaslt_registry_unlock();
+    return status;
+}
+
+static bool test_destroy_retry(void)
+{
+    cublasHandle_t handle = NULL;
+    if (cublasCreate(&handle) != CUBLAS_STATUS_SUCCESS ||
+        probe_lt_alias(handle) != CUBLAS_STATUS_SUCCESS)
+        return false;
+
+    atomic_store_explicit(&g_fail_unload, true, memory_order_relaxed);
+    if (cublasDestroy(handle) != CUBLAS_STATUS_EXECUTION_FAILED ||
+        probe_lt_alias(handle) != CUBLAS_STATUS_SUCCESS ||
+        cublasGetStream(handle, &(cudaStream_t){0}) != CUBLAS_STATUS_SUCCESS)
+        return false;
+
+    cublasLtMatmulDesc_t operation = NULL;
+    cublasLtMatrixLayout_t layout = NULL;
+    nvk_cublaslt_matmul_snapshot snapshot;
+    struct cublasLtContext *lease = NULL;
+    if (cublasLtMatmulDescCreate(&operation, CUBLAS_COMPUTE_32F, CUDA_R_32F) !=
+            CUBLAS_STATUS_SUCCESS ||
+        cublasLtMatrixLayoutCreate(&layout, CUDA_R_32F, 1, 1, 1) !=
+            CUBLAS_STATUS_SUCCESS ||
+        nvk_cublaslt_snapshot_matmul((cublasLtHandle_t)handle, operation,
+                                    layout, layout, layout, layout, NULL,
+                                    &snapshot, &lease) != CUBLAS_STATUS_SUCCESS)
+        return false;
+
+    const unsigned int before = atomic_load_explicit(&g_module_unloads, memory_order_relaxed);
+    worker_state destroyer = {.handle = handle,
+                              .destroy_status = CUBLAS_STATUS_INTERNAL_ERROR};
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, destroy_handle, &destroyer) != 0) {
+        nvk_cublaslt_release_handle(lease);
+        return false;
+    }
+    bool drained = false;
+    for (int attempt = 0; attempt < 1000; ++attempt) {
+        if (probe_lt_alias(handle) == CUBLAS_STATUS_NOT_INITIALIZED) {
+            drained = atomic_load_explicit(&g_module_unloads, memory_order_relaxed) == before;
+            break;
+        }
+        usleep(1000);
+    }
+    nvk_cublaslt_release_handle(lease);
+    if (pthread_join(thread, NULL) != 0 || !drained ||
+        destroyer.destroy_status != CUBLAS_STATUS_SUCCESS ||
+        probe_lt_alias(handle) != CUBLAS_STATUS_NOT_INITIALIZED ||
+        cublasLtMatrixLayoutDestroy(layout) != CUBLAS_STATUS_SUCCESS ||
+        cublasLtMatmulDescDestroy(operation) != CUBLAS_STATUS_SUCCESS)
+        return false;
+    puts("PASS classic destroy failure reopens the Lt alias and retry waits for its active lease");
+    return true;
+}
+
 int main(void)
 {
     char cubin_path[32];
@@ -310,6 +377,8 @@ int main(void)
         CUBLAS_STATUS_NOT_INITIALIZED)
         failed = 1;
 
+    if (!test_destroy_retry())
+        failed = 1;
     unlink(cubin_path);
     if (failed)
         return 1;

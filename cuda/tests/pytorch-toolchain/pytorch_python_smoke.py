@@ -558,6 +558,47 @@ def check_classic_blas_workers():
     print("PASS two Python classic cuBLAS workers, CUDA matrix products and both gradients")
 
 
+def check_int8_matmul():
+    def input_matrix(rows, columns, step, modulus):
+        values = (torch.arange(rows * columns, dtype=torch.int32) * step) % modulus
+        return (values - modulus // 2).reshape(rows, columns).to(torch.int8)
+
+    a = input_matrix(24, 32, 13, 31)
+    b = input_matrix(32, 40, 17, 19)
+    w = input_matrix(40, 48, 11, 23)
+    device_a, device_b, device_w = a.cuda(), b.cuda(), w.cuda()
+    result = torch._int_mm(device_a, device_b)
+    if not result.is_cuda or result.dtype != torch.int32:
+        raise RuntimeError("Expected CUDA INT32 output from torch._int_mm")
+    torch.testing.assert_close(result.cpu(), a.int() @ b.int(), rtol=0, atol=0)
+    print("PASS native PyTorch torch._int_mm INT8 24x40x32 with exact INT32 output")
+
+    def two_layers(matrix):
+        hidden = torch._int_mm(matrix, device_b).clamp(-128, 127).to(torch.int8)
+        return torch._int_mm(hidden, device_w)
+
+    producer, consumer = torch.cuda.Stream(), torch.cuda.Stream()
+    consumer.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(consumer):
+        two_layers(device_a)
+    consumer.synchronize()
+
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=consumer):
+        captured = two_layers(device_a)
+    for sample in (a, a.flip(0), -a):
+        with torch.cuda.stream(producer):
+            device_a.copy_(sample, non_blocking=True)
+            updated = producer.record_event()
+        with torch.cuda.stream(consumer):
+            consumer.wait_event(updated)
+            graph.replay()
+        consumer.synchronize()
+        expected = (sample.int() @ b.int()).clamp(-128, 127) @ w.int()
+        torch.testing.assert_close(captured.cpu(), expected, rtol=0, atol=0)
+    print("PASS PyTorch two INT8 layers and quantized intermediate across three CUDA Graph replays")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("torch_prefix", type=pathlib.Path)
@@ -573,6 +614,7 @@ def main():
         "cudnn-convolution": check_cudnn,
         "cudnn-workers": check_cudnn_workers,
         "classic-blas-workers": check_classic_blas_workers,
+        "int8-matmul": check_int8_matmul,
     }
     sdpa_cases = (
         ("cudnn-sdpa-fp16", torch.float16, False, False),
@@ -629,7 +671,7 @@ def main():
     check_runtime(args.torch_prefix, args.cudnn_version)
     default_cases = ("vectors", "streams", "svd", "svd-workers", "cudnn-forward",
                      "autograd", "cudnn-convolution", "cudnn-workers", "classic-blas-workers",
-                     "solve", "cudnn-sdpa-fp16", "cudnn-sdpa-bf16", "cudnn-sdpa-fp16-training",
+                     "int8-matmul", "solve", "cudnn-sdpa-fp16", "cudnn-sdpa-bf16", "cudnn-sdpa-fp16-training",
                      "cudnn-sdpa-bf16-training", "cudnn-sdpa-fp16-causal", "cudnn-sdpa-bf16-causal",
                      "cudnn-sdpa-fp16-training-causal", "cudnn-sdpa-bf16-training-causal",
                      "cudnn-sdpa-fp16-dropout", "cudnn-sdpa-bf16-dropout",

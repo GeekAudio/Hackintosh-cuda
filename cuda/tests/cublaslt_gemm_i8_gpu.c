@@ -1,3 +1,4 @@
+#include <cublas_v2.h>
 #include <cublasLt.h>
 #include <cuda_runtime_api.h>
 
@@ -200,6 +201,26 @@ test_device_scales(const struct fixture *original, bool vector)
 }
 
 static void
+test_classic_handle(const struct fixture *f)
+{
+    const int32_t alpha = 3, beta = -2;
+    cublasHandle_t classic;
+    BLAS(cublasCreate(&classic));
+    struct fixture alias = *f;
+    alias.handle = (cublasLtHandle_t)classic;
+    const cublasLtMatmulAlgo_t algo = heuristic(&alias, alias.cdesc);
+
+    reset_output(f);
+    BLAS(matmul(&alias, &alpha, &beta, alias.dc, alias.cdesc, &algo));
+    BLAS_EXPECT(cublasLtDestroy(alias.handle), CUBLAS_STATUS_INVALID_VALUE);
+    /* The owner must wait for work submitted through the cast handle. */
+    BLAS(cublasDestroy(classic));
+    verify(f, &alpha, 0, false, beta, false, LD_C, "classic handle cast");
+    BLAS_EXPECT(matmul(&alias, &alpha, &beta, alias.dc, alias.cdesc, &algo),
+                CUBLAS_STATUS_NOT_INITIALIZED);
+}
+
+static void
 test_orders(bool row_major)
 {
     struct fixture f = {.row_major = row_major};
@@ -265,6 +286,7 @@ test_orders(bool row_major)
     verify(&f, &zero, 0, false, beta, false, LD_C, "unsupported epilogue preserves output");
     BLAS(cublasLtMatmulDescSetAttribute(f.operation, CUBLASLT_MATMUL_DESC_EPILOGUE,
                                         &default_epilogue, sizeof(default_epilogue)));
+    test_classic_handle(&f);
     test_device_scales(&f, false);
     test_device_scales(&f, true);
 
@@ -295,5 +317,6 @@ main(void)
 {
     test_orders(false);
     test_orders(true);
+    puts("PASS cast classic cuBLAS handle executes through Lt and follows owner lifetime");
     return 0;
 }

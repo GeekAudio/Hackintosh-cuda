@@ -333,14 +333,14 @@ $(RUNTIME): Makefile $(RUNTIME_SOURCES) runtime_internal.h fatbin_image.h includ
 	    '-Wl,-exported_symbol,_cuda[A-Z]*' '-Wl,-exported_symbol,___cuda*' \
 	    $(RUNTIME_SOURCES) $(LOCAL_LINK) -lcuda_nvk $(LDFLAGS) -o "$@"
 
-$(BLAS): Makefile cublas_api.c kernels/cublas/gemm_i8_abi.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h cuda_subset.h kernels/cublas/reductions_abi.h kernels/cublas/reductions_double_abi.h kernels/cublas/vectors_abi.h kernels/cublas/vectors_double_abi.h kernels/cublas/strsm_batched_abi.h kernels/cublas/geqrf_batched_abi.h kernels/cublas/gels_batched_abi.h kernels/cublaslt/gemm_batched_ptrarray_abi.h kernels/cublaslt/gemm_type_codes.h $(RUNTIME) $(LIB)
+$(BLAS): Makefile cublas_api.c cublaslt_classic.h kernels/cublas/gemm_i8_abi.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h cuda_subset.h kernels/cublas/reductions_abi.h kernels/cublas/reductions_double_abi.h kernels/cublas/vectors_abi.h kernels/cublas/vectors_double_abi.h kernels/cublas/strsm_batched_abi.h kernels/cublas/geqrf_batched_abi.h kernels/cublas/gels_batched_abi.h kernels/cublaslt/gemm_batched_ptrarray_abi.h kernels/cublaslt/gemm_type_codes.h $(RUNTIME) $(LIB) $(BLASLT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) -dynamiclib \
 	    -Wl,-install_name,@rpath/libcublas_nvk.dylib '-Wl,-exported_symbol,_cublas*' \
-	    cublas_api.c $(LOCAL_LINK) -lcudart_nvk -lcuda_nvk $(LDFLAGS) -o "$@"
+	    cublas_api.c $(LOCAL_LINK) -Wl,-weak-lcublasLt_nvk -lcudart_nvk -lcuda_nvk $(LDFLAGS) -o "$@"
 
-$(BLASLT): Makefile cublaslt_desc.c cublaslt_matmul.c cublaslt_internal.h cublaslt_overlap.h kernels/cublaslt/gemm_abi.h kernels/cublas/gemm_i8_abi.h include/cublasLt.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h cuda_subset.h $(RUNTIME) $(LIB)
+$(BLASLT): Makefile cublaslt_desc.c cublaslt_matmul.c cublaslt_internal.h cublaslt_classic.h cublaslt_overlap.h kernels/cublaslt/gemm_abi.h kernels/cublas/gemm_i8_abi.h include/cublasLt.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h cuda_subset.h $(RUNTIME) $(LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) -dynamiclib \
-	    -Wl,-install_name,@rpath/libcublasLt_nvk.dylib '-Wl,-exported_symbol,_cublasLt*' \
+	    -Wl,-install_name,@rpath/libcublasLt_nvk.dylib '-Wl,-exported_symbol,_cublasLt*' '-Wl,-exported_symbol,_nvkCublasLt*' \
 	    cublaslt_desc.c cublaslt_matmul.c $(LOCAL_LINK) -lcudart_nvk -lcuda_nvk $(LDFLAGS) -o "$@"
 
 $(OUT)/libcublasLt.dylib: $(BLASLT)
@@ -1070,11 +1070,15 @@ $(OUT)/cublas_reductions_double: tests/cublas_reductions_double.c include/cublas
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcublas -lcudart $(LDFLAGS) -o "$@"
 
-$(OUT)/cublaslt_matmul $(OUT)/cublaslt_gemm_i8_gpu: $(OUT)/%: tests/%.c include/cublasLt.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h include/cuda.h cuda_subset.h $(OUT)/libcublasLt.dylib $(OUT)/libcudart.dylib $(OUT)/libcuda.dylib
+$(OUT)/cublaslt_matmul: tests/cublaslt_matmul.c include/cublasLt.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h include/cuda.h cuda_subset.h $(OUT)/libcublasLt.dylib $(OUT)/libcudart.dylib $(OUT)/libcuda.dylib
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" \
 	    $(LOCAL_LINK) -lcublasLt -lcudart -lcuda $(LDFLAGS) -o "$@"
 
-$(OUT)/cublaslt_registry_host: tests/cublaslt_registry_host.c cublaslt_desc.c cublaslt_internal.h include/cublasLt.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h include/cuda.h cuda_subset.h | $(OUT)
+$(OUT)/cublaslt_gemm_i8_gpu: tests/cublaslt_gemm_i8_gpu.c include/cublasLt.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h $(OUT)/libcublas.dylib $(OUT)/libcublasLt.dylib $(OUT)/libcudart.dylib
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" \
+	    $(LOCAL_LINK) -lcublas -lcublasLt -lcudart $(LDFLAGS) -o "$@"
+
+$(OUT)/cublaslt_registry_host: tests/cublaslt_registry_host.c cublaslt_desc.c cublaslt_internal.h cublaslt_classic.h include/cublasLt.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h include/cuda.h cuda_subset.h | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -I. -std=c11 $(WARNINGS) \
 	    tests/cublaslt_registry_host.c cublaslt_desc.c -pthread $(LDFLAGS) -o "$@"
 
@@ -1082,10 +1086,10 @@ $(OUT)/cublaslt_registry_host: tests/cublaslt_registry_host.c cublaslt_desc.c cu
 test-cublaslt-registry-host: $(OUT)/cublaslt_registry_host
 	"$(OUT)/cublaslt_registry_host"
 
-$(OUT)/cublas_threading_host: tests/cublas_threading_host.c cublas_api.c include/cublas_v2.h include/library_types.h include/cuComplex.h include/cuda_runtime_api.h include/cuda.h cuda_subset.h | $(OUT)
+$(OUT)/cublas_threading_host: tests/cublas_threading_host.c cublas_api.c cublaslt_desc.c cublaslt_internal.h cublaslt_classic.h include/cublas_v2.h include/library_types.h include/cuComplex.h include/cuda_runtime_api.h include/cuda.h cuda_subset.h | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) \
 	    -ffunction-sections -fdata-sections tests/cublas_threading_host.c \
-	    cublas_api.c -Wl,-dead_strip -pthread $(LDFLAGS) -o "$@"
+	    cublas_api.c cublaslt_desc.c -Wl,-dead_strip -pthread $(LDFLAGS) -o "$@"
 
 .PHONY: test-cublas-threading-host
 test-cublas-threading-host: $(OUT)/cublas_threading_host
@@ -1787,8 +1791,8 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_BACKWARD_CUBIN="$(abspath $(DNN_BACKWARD_KERNEL))" NVK_CUDNN_ACTIVATION_CUBIN="$(abspath $(DNN_ACTIVATION_KERNEL))" "$(OUT)/library_streams"
 
 .PHONY: test-cublaslt-gemm-i8
-test-cublaslt-gemm-i8: $(OUT)/cublaslt_gemm_i8_gpu $(BLAS_GEMM_I8_KERNEL)
-	NVK_CUBLAS_GEMM_I8_CUBIN="$(abspath $(BLAS_GEMM_I8_KERNEL))" "$(OUT)/cublaslt_gemm_i8_gpu"
+test-cublaslt-gemm-i8: $(OUT)/cublaslt_gemm_i8_gpu $(BLAS_KERNEL) $(BLAS_GEMM_I8_KERNEL)
+	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEMM_I8_CUBIN="$(abspath $(BLAS_GEMM_I8_KERNEL))" "$(OUT)/cublaslt_gemm_i8_gpu"
 
 .PHONY: test-cublas-gemm-i8
 test-cublas-gemm-i8: $(OUT)/cublas_gemm_i8_gpu $(BLAS_KERNEL) $(BLAS_GEMM_I8_KERNEL)

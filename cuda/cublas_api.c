@@ -5,6 +5,8 @@
 #include "include/cuda_runtime_api.h"
 
 #include "cuda_subset.h"
+#define NVK_CUBLASLT_CLASSIC_WEAK_IMPORT 1
+#include "cublaslt_classic.h"
 #include "kernels/cublas/strsm_batched_abi.h"
 #include "kernels/cublas/lu_batched_abi.h"
 #include "kernels/cublas/geqrf_batched_abi.h"
@@ -88,6 +90,7 @@
 
 struct cublasContext {
     uint64_t magic;
+    bool has_lt_alias;
     CUcontext context;
     CUmodule module;
     CUfunction gemm;
@@ -1641,6 +1644,18 @@ cublasCreate_v2(cublasHandle_t *handle_out)
         free(handle);
         return CUBLAS_STATUS_INTERNAL_ERROR;
     }
+    if (nvkCublasLtRegisterClassic && nvkCublasLtPrepareClassicDestroy &&
+        nvkCublasLtFinishClassicDestroy) {
+        cublasStatus_t status = nvkCublasLtRegisterClassic(handle, handle->context);
+        if (status != CUBLAS_STATUS_SUCCESS) {
+            handles_unlock();
+            (void)cuModuleUnload(handle->module);
+            pthread_mutex_destroy(&handle->call_mutex);
+            free(handle);
+            return status;
+        }
+        handle->has_lt_alias = true;
+    }
     handle->next = g_handles;
     g_handles = handle;
     handles_unlock();
@@ -1654,6 +1669,7 @@ cublasDestroy_v2(cublasHandle_t candidate)
     cublasHandle_t handle = NULL;
     cublasHandle_t *link;
     cublasStatus_t status = CUBLAS_STATUS_SUCCESS;
+    bool lt_prepared = false;
     CUcontext current = NULL;
     CUresult init_result = cuInit(0);
     if (init_result == CUDA_ERROR_NOT_SUPPORTED)
@@ -1678,7 +1694,12 @@ cublasDestroy_v2(cublasHandle_t candidate)
     }
     handles_unlock();
 
-    if (cuCtxSynchronize() != CUDA_SUCCESS) {
+    if (handle->has_lt_alias) {
+        status = nvkCublasLtPrepareClassicDestroy(handle, current);
+        if (status != CUBLAS_STATUS_SUCCESS)
+            goto restore_handle;
+        lt_prepared = true;
+    } else if (cuCtxSynchronize() != CUDA_SUCCESS) {
         status = CUBLAS_STATUS_EXECUTION_FAILED;
         goto restore_handle;
     }
@@ -1895,6 +1916,8 @@ cublasDestroy_v2(cublasHandle_t candidate)
         status = CUBLAS_STATUS_NOT_INITIALIZED;
         goto restore_handle;
     }
+    if (lt_prepared)
+        nvkCublasLtFinishClassicDestroy(handle, true);
     *link = handle->next;
     handle->magic = 0;
     handles_unlock();
@@ -1903,6 +1926,8 @@ cublasDestroy_v2(cublasHandle_t candidate)
     return CUBLAS_STATUS_SUCCESS;
 
 restore_handle:
+    if (lt_prepared)
+        nvkCublasLtFinishClassicDestroy(handle, false);
     if (handles_lock() == 0) {
         handle->destroying = false;
         handles_unlock();
