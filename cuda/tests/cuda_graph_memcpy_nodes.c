@@ -1,6 +1,7 @@
 #include <cuda.h>
 #include <cuda_runtime_api.h>
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -196,6 +197,139 @@ static int captured_node(cudaStream_t stream)
     return 0;
 }
 
+static int captured_pitched_nodes(cudaStream_t origin, cudaStream_t branch, bool volume)
+{
+    enum { src_pitch = 16, src_rows = 5, dev_pitch = 24, dev_rows = 4,
+           dst_pitch = 20, dst_rows = 5, slices = 3, width = 7, height = 2 };
+    unsigned char *input = NULL, *output = NULL, *device = NULL;
+    unsigned char expected[dst_pitch * dst_rows * slices];
+    unsigned char device_before[dev_pitch * dev_rows * slices];
+    const size_t depth = volume ? 2 : 1;
+    const size_t host_z = volume ? 1 : 0;
+    cudaEvent_t fork = NULL, join = NULL;
+    cudaGraph_t graph = NULL;
+    cudaGraphExec_t exec = NULL;
+    RT(cudaMallocHost((void **)&input, src_pitch * src_rows * slices));
+    RT(cudaMallocHost((void **)&output, sizeof(expected)));
+    RT(cudaMalloc((void **)&device, sizeof(device_before)));
+    RT(cudaMemset(device, 0xd3, sizeof(device_before)));
+    RT(cudaDeviceSynchronize());
+    RT(cudaEventCreateWithFlags(&fork, cudaEventDisableTiming));
+    RT(cudaEventCreateWithFlags(&join, cudaEventDisableTiming));
+    for (size_t i = 0; i < src_pitch * src_rows * slices; ++i)
+        input[i] = (unsigned char)(i * 7u + 29u);
+    memset(output, 0x9b, sizeof(expected));
+
+    RT(cudaStreamBeginCapture(origin, cudaStreamCaptureModeThreadLocal));
+    if (volume) {
+        CUDA_MEMCPY3D write = {
+            .srcXInBytes = 3, .srcY = 1, .srcZ = host_z, .srcMemoryType = CU_MEMORYTYPE_HOST,
+            .srcHost = input, .srcPitch = src_pitch, .srcHeight = src_rows,
+            .dstXInBytes = 5, .dstY = 1, .dstMemoryType = CU_MEMORYTYPE_DEVICE,
+            .dstDevice = (CUdeviceptr)(uintptr_t)device, .dstPitch = dev_pitch, .dstHeight = dev_rows,
+            .WidthInBytes = width, .Height = height, .Depth = depth
+        };
+        /* The first slice fits, but the final slice crosses the pinned range. */
+        CUDA_MEMCPY3D invalid = write;
+        invalid.srcHost = input + src_pitch * src_rows - 2 * src_pitch - 6;
+        CHECK(cuMemcpy3DAsync(&invalid, origin) == CUDA_ERROR_INVALID_VALUE);
+        DR(cuMemcpy3DAsync(&write, origin));
+    } else {
+        const CUDA_MEMCPY2D write = {
+            .srcXInBytes = 3, .srcY = 1, .srcMemoryType = CU_MEMORYTYPE_HOST,
+            .srcHost = input, .srcPitch = src_pitch,
+            .dstXInBytes = 5, .dstY = 1, .dstMemoryType = CU_MEMORYTYPE_DEVICE,
+            .dstDevice = (CUdeviceptr)(uintptr_t)device, .dstPitch = dev_pitch,
+            .WidthInBytes = width, .Height = height
+        };
+        DR(cuMemcpy2DAsync(&write, origin));
+    }
+    RT(cudaEventRecord(fork, origin));
+    RT(cudaStreamWaitEvent(branch, fork, 0));
+    if (volume) {
+        const struct cudaMemcpy3DParms read = {
+            .srcPos = {5, 1, 0}, .srcPtr = {device, dev_pitch, dev_pitch, dev_rows},
+            .dstPos = {2, 1, host_z}, .dstPtr = {output, dst_pitch, dst_pitch, dst_rows},
+            .extent = {width, height, depth}, .kind = cudaMemcpyDefault
+        };
+        RT(cudaMemcpy3DAsync(&read, branch));
+    } else {
+        RT(cudaMemcpy2DAsync(output + dst_pitch + 2, dst_pitch, device + dev_pitch + 5,
+                            dev_pitch, width, height, cudaMemcpyDefault, branch));
+    }
+    RT(cudaEventRecord(join, branch));
+    RT(cudaStreamWaitEvent(origin, join, 0));
+    RT(cudaStreamEndCapture(origin, &graph));
+
+    RT(cudaMemcpy(device_before, device, sizeof(device_before), cudaMemcpyDeviceToHost));
+    for (size_t i = 0; i < sizeof(device_before); ++i)
+        CHECK(device_before[i] == 0xd3);
+    for (size_t i = 0; i < sizeof(expected); ++i)
+        CHECK(output[i] == 0x9b);
+    cudaGraphNode_t nodes[8] = {0}, upload = NULL, download = NULL;
+    size_t count = sizeof(nodes) / sizeof(nodes[0]), copies = 0;
+    RT(cudaGraphGetNodes(graph, nodes, &count));
+    CHECK(count <= sizeof(nodes) / sizeof(nodes[0]));
+    CUDA_MEMCPY3D captured_write = {0};
+    struct cudaMemcpy3DParms captured_read = {0};
+    for (size_t i = 0; i < count; ++i) {
+        CUgraphNodeType type;
+        DR(cuGraphNodeGetType(nodes[i], &type));
+        if (type != CU_GRAPH_NODE_TYPE_MEMCPY)
+            continue;
+        ++copies;
+        CUDA_MEMCPY3D params;
+        DR(cuGraphMemcpyNodeGetParams(nodes[i], &params));
+        CHECK(params.WidthInBytes == width && params.Height == height && params.Depth == depth);
+        if (params.srcMemoryType == CU_MEMORYTYPE_HOST) {
+            CHECK(params.srcPitch == src_pitch && params.dstPitch == dev_pitch);
+            CHECK(params.srcXInBytes == 3 && params.srcY == 1 && params.srcZ == host_z);
+            CHECK(params.dstXInBytes == 5 && params.dstY == 1 && params.dstZ == 0);
+            upload = nodes[i];
+            captured_write = params;
+        } else {
+            CHECK(params.srcPitch == dev_pitch && params.dstPitch == dst_pitch);
+            CHECK(params.dstHost == (volume ? output : output + dst_pitch + 2));
+            download = nodes[i];
+            RT(cudaGraphMemcpyNodeGetParams(download, &captured_read));
+            CHECK(captured_read.kind == cudaMemcpyDeviceToHost && captured_read.dstPos.z == host_z);
+        }
+    }
+    CHECK(copies == 2 && upload && download);
+    RT(cudaGraphInstantiate(&exec, graph, 0));
+    ++captured_write.srcXInBytes;
+    ++captured_read.dstPos.x;
+    DR(cuGraphMemcpyNodeSetParams(upload, &captured_write));
+    RT(cudaGraphMemcpyNodeSetParams(download, &captured_read));
+    for (size_t edit = 0; edit < 2; ++edit) {
+        if (edit) {
+            cudaGraphExecUpdateResultInfo update = {0};
+            RT(cudaGraphExecUpdate(exec, graph, &update));
+            CHECK(update.result == cudaGraphExecUpdateSuccess);
+        }
+        memset(expected, 0x9b, sizeof(expected));
+        memset(output, 0x9b, sizeof(expected));
+        for (size_t z = 0; z < depth; ++z)
+            for (size_t y = 0; y < height; ++y)
+                memcpy(expected + ((z + host_z) * dst_rows + y + 1) * dst_pitch + 2 + edit,
+                       input + ((z + host_z) * src_rows + y + 1) * src_pitch + 3 + edit,
+                       width);
+        RT(cudaGraphLaunch(exec, origin));
+        RT(cudaStreamSynchronize(origin));
+        CHECK(memcmp(output, expected, sizeof(expected)) == 0);
+    }
+    RT(cudaGraphExecDestroy(exec));
+    RT(cudaGraphDestroy(graph));
+    RT(cudaEventDestroy(join));
+    RT(cudaEventDestroy(fork));
+    RT(cudaFree(device));
+    RT(cudaFreeHost(input));
+    RT(cudaFreeHost(output));
+    printf("PASS captured %s Driver and Runtime copies retain one node per call, cross-stream order and editable pitches\n",
+           volume ? "3D" : "2D");
+    return 0;
+}
+
 static int graph_allocation_copy(cudaStream_t stream)
 {
     enum { bytes = 1024 };
@@ -258,6 +392,8 @@ int main(void)
     CHECK(linear_nodes(stream, observer) == 0);
     CHECK(volume_nodes(stream) == 0);
     CHECK(captured_node(stream) == 0);
+    CHECK(captured_pitched_nodes(cudaStreamPerThread, observer, false) == 0);
+    CHECK(captured_pitched_nodes(stream, observer, true) == 0);
     CHECK(graph_allocation_copy(stream) == 0);
     RT(cudaStreamDestroy(observer));
     RT(cudaStreamDestroy(stream));

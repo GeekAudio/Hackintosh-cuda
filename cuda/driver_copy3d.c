@@ -318,7 +318,8 @@ static void replay_host_copy(void *data)
     free(data);
 }
 
-static CUresult execute_copy3d(const DriverCopy3DPlan *plan,
+static CUresult execute_copy3d(const CUDA_MEMCPY3D *copy,
+                               const DriverCopy3DPlan *plan,
                                CUstream stream,
                                bool asynchronous)
 {
@@ -328,6 +329,21 @@ static CUresult execute_copy3d(const DriverCopy3DPlan *plan,
 
     if (copy3d_overlaps(plan))
         return CUDA_ERROR_INVALID_VALUE;
+
+    if (asynchronous) {
+        CUcontext context = NULL;
+        result = cuCtxGetCurrent(&context);
+        if (result != CUDA_SUCCESS)
+            return result;
+        CudaCaptureStream *target = NULL;
+        result = nvk_graph_capture_target(context, stream, &target);
+        if (result != CUDA_SUCCESS)
+            return result;
+        /* Row preflight has checked the full rectangle. Capture one operation
+         * so graph queries and updates retain the original pitches and offsets. */
+        if (target)
+            return nvk_graph_capture_copy(target, copy);
+    }
 
     if (plan->kind == DRIVER_COPY3D_HOST_TO_HOST) {
         const CudaGraphReplayPhase phase = nvk_graph_replay_phase();
@@ -395,7 +411,7 @@ CUresult cuMemcpy3DAsync_v2(const CUDA_MEMCPY3D *copy, CUstream stream)
     CUresult result = prepare_copy3d(copy, &plan);
     if (result != CUDA_SUCCESS)
         return result;
-    return execute_copy3d(&plan, stream ? stream : CU_STREAM_LEGACY, true);
+    return execute_copy3d(copy, &plan, stream ? stream : CU_STREAM_LEGACY, true);
 }
 
 CUresult cuMemcpy3D_v2(const CUDA_MEMCPY3D *copy)
@@ -410,7 +426,7 @@ CUresult cuMemcpy3D_v2(const CUDA_MEMCPY3D *copy)
     CUresult result = prepare_copy3d(copy, &plan);
     if (result != CUDA_SUCCESS)
         return result;
-    return execute_copy3d(&plan, CU_STREAM_LEGACY, false);
+    return execute_copy3d(copy, &plan, CU_STREAM_LEGACY, false);
 }
 
 CUresult cuMemcpy3DAsync_v2_ptsz(const CUDA_MEMCPY3D *copy, CUstream stream)
@@ -430,7 +446,7 @@ CUresult cuMemcpy3D_v2_ptds(const CUDA_MEMCPY3D *copy)
     CUresult result = prepare_copy3d(copy, &plan);
     if (result != CUDA_SUCCESS)
         return result;
-    return execute_copy3d(&plan, CU_STREAM_PER_THREAD, false);
+    return execute_copy3d(copy, &plan, CU_STREAM_PER_THREAD, false);
 }
 
 static CUresult prepare_copy2d(const CUDA_MEMCPY2D *copy,
@@ -510,7 +526,7 @@ static CUresult copy2d(const CUDA_MEMCPY2D *copy,
     /* The backend copies linear byte rows and imposes no NVIDIA-native pitch
      * alignment requirement. The distinct Unaligned ABI therefore uses the
      * same validated executor while retaining its own exported entry point. */
-    return execute_copy3d(&plan, stream, asynchronous);
+    return execute_copy3d(&volume, &plan, stream, asynchronous);
 }
 
 CUresult cuMemcpy2D_v2(const CUDA_MEMCPY2D *copy)

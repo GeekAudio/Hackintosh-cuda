@@ -859,27 +859,39 @@ CUresult nvk_graph_capture_free(CudaCaptureStream *target, CUdeviceptr address)
     return result;
 }
 
+static GraphNode *new_copy_node(const CUDA_MEMCPY3D *copy)
+{
+    GraphNode *node = new_node(CU_GRAPH_NODE_TYPE_MEMCPY);
+    if (node)
+        node->command.copy = *copy;
+    return node;
+}
+
+CUresult nvk_graph_capture_copy(CudaCaptureStream *target, const CUDA_MEMCPY3D *copy)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    return capture_node(target, new_copy_node(copy));
+}
+
 CUresult nvk_graph_capture_memory(CudaCaptureStream *target, const CudaGraphMemory *command)
 {
     NVK_CUDA_DRIVER_GUARD();
-    GraphNode *node = new_node(command->operation == GRAPH_FILL
-                               ? CU_GRAPH_NODE_TYPE_MEMSET : CU_GRAPH_NODE_TYPE_MEMCPY);
-    if (!node)
-        return capture_node(target, node);
     if (command->operation == GRAPH_FILL) {
-        node->command.memory = *command;
-    } else {
-        node->command.copy = (CUDA_MEMCPY3D){
-            .srcMemoryType = command->host_source ? CU_MEMORYTYPE_HOST : CU_MEMORYTYPE_DEVICE,
-            .srcHost = command->host_source, .srcDevice = command->source,
-            .srcPitch = command->bytes, .srcHeight = 1,
-            .dstMemoryType = command->host_destination ? CU_MEMORYTYPE_HOST : CU_MEMORYTYPE_DEVICE,
-            .dstHost = command->host_destination, .dstDevice = command->destination,
-            .dstPitch = command->bytes, .dstHeight = 1,
-            .WidthInBytes = command->bytes, .Height = 1, .Depth = 1
-        };
+        GraphNode *node = new_node(CU_GRAPH_NODE_TYPE_MEMSET);
+        if (node)
+            node->command.memory = *command;
+        return capture_node(target, node);
     }
-    return capture_node(target, node);
+    const CUDA_MEMCPY3D copy = {
+        .srcMemoryType = command->host_source ? CU_MEMORYTYPE_HOST : CU_MEMORYTYPE_DEVICE,
+        .srcHost = command->host_source, .srcDevice = command->source,
+        .srcPitch = command->bytes, .srcHeight = 1,
+        .dstMemoryType = command->host_destination ? CU_MEMORYTYPE_HOST : CU_MEMORYTYPE_DEVICE,
+        .dstHost = command->host_destination, .dstDevice = command->destination,
+        .dstPitch = command->bytes, .dstHeight = 1,
+        .WidthInBytes = command->bytes, .Height = 1, .Depth = 1
+    };
+    return capture_node(target, new_copy_node(&copy));
 }
 
 CUresult nvk_graph_capture_host(CudaCaptureStream *target, CUhostFn function, void *data)
@@ -3250,10 +3262,9 @@ CUresult cuGraphAddMemcpyNode(CUgraphNode *out, CUgraph handle,
     result = nvk_graph_validate_copy3d(&copy, graph->handle);
     if (result != CUDA_SUCCESS)
         return result;
-    GraphNode *node = new_node(CU_GRAPH_NODE_TYPE_MEMCPY);
+    GraphNode *node = new_copy_node(&copy);
     if (!node)
         return CUDA_ERROR_OUT_OF_MEMORY;
-    node->command.copy = copy;
     result = append_node(graph, node, dependencies, count);
     if (result != CUDA_SUCCESS) {
         free_node(node);

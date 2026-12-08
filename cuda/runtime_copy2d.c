@@ -396,6 +396,47 @@ cudaError_t CUDARTAPI cudaMemcpy2D_ptds(void *destination,
                          width, height, kind, cudaStreamPerThread);
 }
 
+static CUDA_MEMCPY3D driver_copy_params(const struct cudaMemcpy3DParms *params,
+                                       cudaMemcpyKind kind)
+{
+    const bool source_device = kind == cudaMemcpyDeviceToHost || kind == cudaMemcpyDeviceToDevice;
+    const bool destination_device = kind == cudaMemcpyHostToDevice || kind == cudaMemcpyDeviceToDevice;
+    return (CUDA_MEMCPY3D){
+        .srcXInBytes = params->srcPos.x, .srcY = params->srcPos.y, .srcZ = params->srcPos.z,
+        .srcMemoryType = source_device ? CU_MEMORYTYPE_DEVICE : CU_MEMORYTYPE_HOST,
+        .srcDevice = source_device ? (CUdeviceptr)(uintptr_t)params->srcPtr.ptr : 0,
+        .srcHost = source_device ? NULL : params->srcPtr.ptr,
+        .srcPitch = params->srcPtr.pitch, .srcHeight = params->srcPtr.ysize,
+        .dstXInBytes = params->dstPos.x, .dstY = params->dstPos.y, .dstZ = params->dstPos.z,
+        .dstMemoryType = destination_device ? CU_MEMORYTYPE_DEVICE : CU_MEMORYTYPE_HOST,
+        .dstDevice = destination_device ? (CUdeviceptr)(uintptr_t)params->dstPtr.ptr : 0,
+        .dstHost = destination_device ? NULL : params->dstPtr.ptr,
+        .dstPitch = params->dstPtr.pitch, .dstHeight = params->dstPtr.ysize,
+        .WidthInBytes = params->extent.width,
+        .Height = params->extent.height, .Depth = params->extent.depth
+    };
+}
+
+static cudaError_t try_capture_pitched_copy(const struct cudaMemcpy3DParms *params,
+                                            cudaMemcpyKind kind, cudaStream_t stream,
+                                            bool *captured)
+{
+    *captured = false;
+    if (kind == cudaMemcpyHostToHost)
+        return cudaSuccess;
+    CUstreamCaptureStatus capture;
+    CUresult result = cuStreamIsCapturing(stream, &capture);
+    if (result != CUDA_SUCCESS)
+        return nvkCudaRuntimeFromDriver(result);
+    if (capture == CU_STREAM_CAPTURE_STATUS_INVALIDATED)
+        return cudaErrorStreamCaptureInvalidated;
+    if (capture == CU_STREAM_CAPTURE_STATUS_NONE)
+        return cudaSuccess;
+    const CUDA_MEMCPY3D copy = driver_copy_params(params, kind);
+    *captured = true;
+    return nvkCudaRuntimeFromDriver(cuMemcpy3DAsync_v2(&copy, stream));
+}
+
 cudaError_t CUDARTAPI cudaMemcpy2DAsync(void *destination,
                                         size_t destination_pitch,
                                         const void *source,
@@ -415,6 +456,16 @@ cudaError_t CUDARTAPI cudaMemcpy2DAsync(void *destination,
         &plan, destination, destination_pitch, source, source_pitch,
         width, height, kind, true, stream, true);
     if (status != cudaSuccess)
+        return return_error(status);
+
+    const struct cudaMemcpy3DParms params = {
+        .srcPtr = {(void *)source, source_pitch, source_pitch, height},
+        .dstPtr = {destination, destination_pitch, destination_pitch, height},
+        .extent = {width, height, 1}
+    };
+    bool captured;
+    status = try_capture_pitched_copy(&params, plan.kind, stream, &captured);
+    if (status != cudaSuccess || captured)
         return return_error(status);
 
     status = execute_plan(&plan, true, stream);
@@ -633,22 +684,7 @@ static cudaError_t prepare_graph_copy(const struct cudaMemcpy3DParms *params,
     if (status != cudaSuccess)
         return status;
 
-    const bool source_device = nvkRuntimeCopyPointerIsDevice(&source_info);
-    const bool destination_device = nvkRuntimeCopyPointerIsDevice(&destination_info);
-    *copy = (CUDA_MEMCPY3D){
-        .srcXInBytes = params->srcPos.x, .srcY = params->srcPos.y, .srcZ = params->srcPos.z,
-        .srcMemoryType = source_device ? CU_MEMORYTYPE_DEVICE : CU_MEMORYTYPE_HOST,
-        .srcDevice = source_device ? (CUdeviceptr)(uintptr_t)params->srcPtr.ptr : 0,
-        .srcHost = source_device ? NULL : params->srcPtr.ptr,
-        .srcPitch = params->srcPtr.pitch, .srcHeight = params->srcPtr.ysize,
-        .dstXInBytes = params->dstPos.x, .dstY = params->dstPos.y, .dstZ = params->dstPos.z,
-        .dstMemoryType = destination_device ? CU_MEMORYTYPE_DEVICE : CU_MEMORYTYPE_HOST,
-        .dstDevice = destination_device ? (CUdeviceptr)(uintptr_t)params->dstPtr.ptr : 0,
-        .dstHost = destination_device ? NULL : params->dstPtr.ptr,
-        .dstPitch = params->dstPtr.pitch, .dstHeight = params->dstPtr.ysize,
-        .WidthInBytes = params->extent.width,
-        .Height = params->extent.height, .Depth = params->extent.depth
-    };
+    *copy = driver_copy_params(params, kind);
     return cudaSuccess;
 }
 
@@ -874,6 +910,12 @@ static cudaError_t memcpy3d(const struct cudaMemcpy3DParms *p,
     if (p->extent.width == 0 || p->extent.height == 0 ||
         p->extent.depth == 0)
         return cudaSuccess;
+    if (async) {
+        bool captured;
+        status = try_capture_pitched_copy(p, plan.resolved_kind, stream, &captured);
+        if (status != cudaSuccess || captured)
+            return return_error(status);
+    }
 
     for (size_t z = 0; z < p->extent.depth; ++z) {
         Runtime2DPlan slice = { .kind = p->kind };

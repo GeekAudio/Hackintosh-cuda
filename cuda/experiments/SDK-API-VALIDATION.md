@@ -1944,9 +1944,9 @@ pools remain open.
 
 The CUDA 12.9 Driver and Runtime APIs can add, query and edit memcpy nodes
 for linear and pitched memory. Runtime callers can also use the 1D helpers
-and `cudaMemcpyDefault`. The graph keeps one node per explicit 3D copy,
-including its byte and row offsets, extent and slice geometry. Captured
-linear nodes use the same representation. Host-to-host copies run in graph
+and `cudaMemcpyDefault`. The graph keeps one node per explicit 3D copy and
+per captured linear, 2D or 3D asynchronous copy. The node retains its
+offsets, extent, pitches and slice geometry. Host-to-host nodes run in graph
 order. Transfers between host and GPU memory use GPU-mapped pinned host
 buffers, such as those allocated with `cudaMallocHost`.
 
@@ -1959,8 +1959,12 @@ the graph's allocation and free dependencies. The copy paths cover linear
 host and device storage on the active CUDA context.
 
 The RTX 3080 test built with NVIDIA CUDA 12.9 headers checks all four copy
-directions, offset and padding guards in a 3D copy, cross-stream event
-ordering, clone queries, snapshot updates and allocation lifetimes.
+directions, offset and padding guards, cross-stream event ordering, clone
+queries, snapshot updates and allocation lifetimes. The pitched capture
+cases verify one node per API call, a rejected last slice leaving no partial
+copy nodes, and replay of captured 2D and 3D transfers after parameter changes.
+The 2D test captures from the per-thread default stream and rejoins a
+nonblocking stream.
 [Driver API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__GRAPH.html) · [Hardware test](../tests/cuda_graph_memcpy_nodes.c)
 
 ### CUDA Graph memory nodes
