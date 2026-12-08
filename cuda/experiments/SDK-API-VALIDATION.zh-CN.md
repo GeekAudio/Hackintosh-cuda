@@ -152,6 +152,26 @@ CPU 参考比对。覆盖同一次调用中的不同分组形状、跳过无须�
 `make -C cuda test-cublas-grouped`。
 [回归测试源码](../tests/cublas_gemm_grouped_gpu.c)
 
+### cuBLAS 设备指针表分批矩阵乘法
+
+`cublasHgemmBatched`、`cublasSgemmBatched`、`cublasDgemmBatched`、
+`cublasCgemmBatched`、`cublasZgemmBatched` 和 `cublasGemmBatchedEx`
+支持标准入口和 `_64` 入口。在句柄绑定的流上读取设备矩阵指针表，
+缩放系数可位于主机或设备。Ex 支持实数与复数 FP64 和 FP32、FP16 与 BF16
+规定的累加和输出类型，以及文档规定的有符号实数或复数 INT8 输入类型和
+对应的 FP32 或 INT32 输出。严格 FP16 模式每次乘加都舍入到 FP16。
+FP32 快速选项及 BF16x9 仿真选项使用 FP32 运算。满足条件的调用继续使用
+分块实数内核或 DP4A INT8 内核。
+
+RTX 3080 回归使用 CUDA 12.9 头文件编译，检查共轭、转置、填充区域、
+跳过输入表、64 位前导维度、溢出拒绝，以及跨流更新设备缩放系数和矩阵
+指针后的 CUDA Graph 重放。INT8 测试还通过稀疏映射的两个 CUDA 虚拟内存页
+读取了偏移 2 GiB 的输入列。PyTorch CUDA 客户端也使用 PyTorch 的
+cuBLAS 句柄、张量和流调用复数 FP64 的 `_64` 入口。运行
+`make -C cuda test-cublas-batched-wide` 可以复测独立客户端。
+[独立测试](../tests/cublas_gemm_batched_wide_gpu.cpp) ·
+[PyTorch 客户端](../tests/pytorch-toolchain/pytorch_cublas_batched.py)
+
 ### cuFFT Xt和调用员分配的工作区
 
 FP32 和 FP64 实数及复数计划在 GPU 上执行长尺寸 Bluestein 卷积。

@@ -392,6 +392,7 @@ required_build_files=(
     runtime_matmul
     gemm_ex
     cublas_gemm_batched_ex
+    cublas_gemm_batched_wide_gpu
     cublas_gemm_grouped_gpu
     cublas_gemm_i8_gpu
     cublas_strsm_batched
@@ -685,6 +686,7 @@ copy_source cuda/runtime_vector_add.cpp examples/runtime_vector_add.cpp
 copy_source cuda/tests/runtime_matmul.c tests/runtime_matmul.c
 copy_source cuda/tests/gemm_ex.c tests/gemm_ex.c
 copy_source cuda/tests/cublas_gemm_batched_ex.c tests/cublas_gemm_batched_ex.c
+copy_source cuda/tests/cublas_gemm_batched_wide_gpu.cpp tests/cublas_gemm_batched_wide_gpu.cpp
 copy_source cuda/tests/cublas_gemm_grouped_gpu.c tests/cublas_gemm_grouped_gpu.c
 copy_source cuda/tests/cublas_gemm_i8_gpu.c tests/cublas_gemm_i8_gpu.c
 copy_source cuda/tests/cublas_strsm_batched.c tests/cublas_strsm_batched.c
@@ -1004,7 +1006,7 @@ for script in build-kernel.sh build-host-slice.sh build-jiterator.sh; do
 done
 for file in README.md CMakeLists.txt link_probe.cpp vector_add.cu stage-toolkit.py \
     nvk-cuda-toolkit.cmake nvk-clang-cuda-rules.cmake pytorch_python_smoke.py \
-    pytorch_batchnorm_training.py \
+    pytorch_batchnorm_training.py pytorch_cublas_batched.py \
     cmake-4.5.1-darwin-cuda.patch pytorch-v2.8.0-darwin-cuda.patch \
     pytorch_tensorbase_abi_probe.cu cutlass-ad7b2f5-darwin-libcxx.patch \
     pytorch-v2.8.0-nvk-sm86-only.patch pytorch-v2.8.0-nvk-bf16-batchnorm.patch; do
@@ -1276,6 +1278,10 @@ for component in gemm_grouped.cu gemm_grouped_abi.h gemm_grouped.ptx gemm_groupe
     copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component"
 done
 copy_source cuda/kernels/cublas/build_gemm_grouped.sh cuda/kernels/cublas/build_gemm_grouped.sh 755
+for component in gemm_batched_wide.cu gemm_batched_wide_abi.h gemm_batched_wide.ptx gemm_batched_wide.sm_86.cubin; do
+    copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component"
+done
+copy_source cuda/kernels/cublas/build_gemm_batched_wide.sh cuda/kernels/cublas/build_gemm_batched_wide.sh 755
 for component in geqrf_batched_abi.h geqrf_batched.cu geqrf_batched.ptx geqrf_batched.sm_86.cubin; do
     copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component"
 done
@@ -2157,6 +2163,17 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --ptx "$REPO_ROOT/cuda/kernels/cublaslt/gemm_batched_ptrarray.ptx" \
     --cubin "$REPO_ROOT/cuda/kernels/cublaslt/gemm_batched_ptrarray.sm_86.cubin" ||
     fail 'batched GEMM PTX/cubin ABI verification failed'
+wide_batched_fixture="$REPO_ROOT/cuda/kernels/cublas/gemm_batched_wide"
+verify_sha256 "$wide_batched_fixture.ptx" f9ce9e6734ed20e33e7ab0e507c7a6d2f3968fb92dfb2cbe7cd607f808e0c315
+verify_sha256 "$wide_batched_fixture.sm_86.cubin" 45bfc797015c1df7a40e195bc0d9c8a29a1490ccd982096aa8dfdc446605a301
+for precision in f32 f32_half_scale f16 i32 f64 c32 c64; do
+    entry="nvk_cublas_gemm_batched_$precision"
+    verify_nvptx_fixture "$wide_batched_fixture.ptx" "$entry" 8
+    python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+        --entry "$entry" --parameter-size 144 \
+        --ptx "$wide_batched_fixture.ptx" --cubin "$wide_batched_fixture.sm_86.cubin" ||
+        fail "cuBLAS wide batched GEMM PTX/cubin ABI verification failed for $entry"
+done
 gemm_i8_fixture="$REPO_ROOT/cuda/kernels/cublas/gemm_i8"
 verify_nvptx_fixture "$gemm_i8_fixture.ptx" nvk_cublas_gemm_i8
 verify_sha256 "$gemm_i8_fixture.ptx" \
@@ -3508,6 +3525,7 @@ for relative_file in \
     bin/cublaslt_transform_gpu \
     bin/cublaslt_gemm_packed_i8_gpu \
     bin/cublas_gemm_batched_ex \
+    bin/cublas_gemm_batched_wide_gpu \
     bin/cublas_gemm_grouped_gpu \
     bin/cublas_gemm_i8_gpu \
     bin/cublas_strsm_batched \
@@ -3524,6 +3542,7 @@ for relative_file in \
     tests/cublaslt_transform_gpu.c \
     tests/cublaslt_gemm_packed_i8_gpu.c \
     tests/cublas_gemm_batched_ex.c \
+    tests/cublas_gemm_batched_wide_gpu.cpp \
     tests/cublas_gemm_grouped_gpu.c \
     tests/cublas_gemm_i8_gpu.c \
     tests/cublas_strsm_batched.c \
@@ -3541,6 +3560,11 @@ for relative_file in \
     cuda/kernels/cublas/gemm_grouped.ptx \
     cuda/kernels/cublas/gemm_grouped.sm_86.cubin \
     cuda/kernels/cublas/build_gemm_grouped.sh \
+    cuda/kernels/cublas/gemm_batched_wide_abi.h \
+    cuda/kernels/cublas/gemm_batched_wide.cu \
+    cuda/kernels/cublas/gemm_batched_wide.ptx \
+    cuda/kernels/cublas/gemm_batched_wide.sm_86.cubin \
+    cuda/kernels/cublas/build_gemm_batched_wide.sh \
     cuda/kernels/cublas/gemm_i8.sm_86.cubin \
     cuda/kernels/cublas/gemm_complex.sm_86.cubin \
     bin/cublas_vectors \
@@ -4474,6 +4498,7 @@ for relative_file in \
     tests/pytorch-toolchain/nvk-clang-cuda-rules.cmake \
     tests/pytorch-toolchain/pytorch_python_smoke.py \
     tests/pytorch-toolchain/pytorch_batchnorm_training.py \
+    tests/pytorch-toolchain/pytorch_cublas_batched.py \
     tests/pytorch-toolchain/cmake-4.5.1-darwin-cuda.patch \
     tests/pytorch-toolchain/pytorch-v2.8.0-darwin-cuda.patch \
     tests/pytorch-toolchain/pytorch_tensorbase_abi_probe.cu \

@@ -18,6 +18,7 @@
 #include "kernels/cublas/vectors_abi.h"
 #include "kernels/cublas/vectors_double_abi.h"
 #include "kernels/cublaslt/gemm_batched_ptrarray_abi.h"
+#include "kernels/cublas/gemm_batched_wide_abi.h"
 #include "kernels/cublas/gemm_double_abi.h"
 #include "kernels/cublas/gemm_grouped_abi.h"
 #include "kernels/cublas/gemm_i8_abi.h"
@@ -48,6 +49,7 @@
 #define CUBLAS_GEMM_C64_KERNEL_NAME "nvk_cublas_gemm_c64"
 #define CUBLAS_BATCHED_GEMM_CUBIN_ENV "NVK_CUBLAS_GEMM_BATCHED_EX_CUBIN"
 #define CUBLAS_BATCHED_GEMM_KERNEL_NAME "nvk_cublas_gemm_batched_ptrarray"
+#define CUBLAS_BATCHED_WIDE_CUBIN_ENV "NVK_CUBLAS_GEMM_BATCHED_WIDE_CUBIN"
 #define CUBLAS_STRSM_BATCHED_CUBIN_ENV "NVK_CUBLAS_STRSM_BATCHED_CUBIN"
 #define CUBLAS_STRSM_BATCHED_KERNEL_NAME "nvk_cublas_strsm_batched"
 #define CUBLAS_LU_BATCHED_CUBIN_ENV "NVK_CUBLAS_LU_BATCHED_CUBIN"
@@ -109,6 +111,8 @@ struct cublasContext {
     CUmodule batched_module;
     CUfunction batched_gemm;
     CUfunction batched_gemm_tiled;   /* optional: absent from older kernel images */
+    CUmodule batched_wide_module;
+    CUfunction batched_wide_gemm[NVK_BATCHED_MATH_COUNT];
     CUmodule strsm_module;
     CUfunction strsm_batched;
     CUmodule lu_batched_module;
@@ -409,6 +413,17 @@ device_range_contains(CUdeviceptr pointer, size_t bytes)
         return false;
     offset = pointer - allocation_base;
     return offset <= allocation_size && bytes <= allocation_size - (size_t)offset;
+}
+
+static bool
+gemm_pointer_table_slice(const void *table, size_t offset, size_t bytes,
+                         uint64_t *address)
+{
+    const uintptr_t base = (uintptr_t)table;
+    if (!base || base % _Alignof(CUdeviceptr) || offset > UINTPTR_MAX - base)
+        return false;
+    *address = (uint64_t)(base + offset);
+    return device_range_contains((CUdeviceptr)*address, bytes);
 }
 
 static bool
@@ -1015,6 +1030,44 @@ ensure_batched_gemm_kernel(cublasHandle_t handle)
     if (!getenv("NVK_CUBLAS_BATCHED_UNTILED") &&
         cuModuleGetFunction(&tiled, module, CUBLAS_BATCHED_GEMM_KERNEL_NAME "_tiled") == CUDA_SUCCESS)
         handle->batched_gemm_tiled = tiled;
+    return CUBLAS_STATUS_SUCCESS;
+}
+
+static cublasStatus_t
+ensure_batched_wide_gemm_kernel(cublasHandle_t handle, enum nvk_cublas_batched_math math)
+{
+    static const char *const names[NVK_BATCHED_MATH_COUNT] = {
+        [NVK_BATCHED_F32] = "nvk_cublas_gemm_batched_f32",
+        [NVK_BATCHED_F32_HALF_SCALE] = "nvk_cublas_gemm_batched_f32_half_scale",
+        [NVK_BATCHED_F16] = "nvk_cublas_gemm_batched_f16",
+        [NVK_BATCHED_I32] = "nvk_cublas_gemm_batched_i32",
+        [NVK_BATCHED_F64] = "nvk_cublas_gemm_batched_f64",
+        [NVK_BATCHED_C32] = "nvk_cublas_gemm_batched_c32",
+        [NVK_BATCHED_C64] = "nvk_cublas_gemm_batched_c64",
+    };
+    if (handle->batched_wide_gemm[math])
+        return CUBLAS_STATUS_SUCCESS;
+
+    char cubin_path[PATH_MAX];
+    CUmodule module = handle->batched_wide_module;
+    CUfunction function = NULL;
+    CUresult result = CUDA_SUCCESS;
+    if (!module) {
+        if (!find_cublas_kernel(cubin_path, sizeof(cubin_path), "gemm_batched_wide",
+                               CUBLAS_BATCHED_WIDE_CUBIN_ENV))
+            return CUBLAS_STATUS_NOT_INITIALIZED;
+        result = cuModuleLoad(&module, cubin_path);
+    }
+    if (result == CUDA_SUCCESS)
+        result = cuModuleGetFunction(&function, module, names[math]);
+    if (result != CUDA_SUCCESS) {
+        if (!handle->batched_wide_module && module)
+            (void)cuModuleUnload(module);
+        return map_driver_error(result);
+    }
+
+    handle->batched_wide_module = module;
+    handle->batched_wide_gemm[math] = function;
     return CUBLAS_STATUS_SUCCESS;
 }
 
@@ -1788,6 +1841,16 @@ cublasDestroy_v2(cublasHandle_t candidate)
         handle->batched_module = NULL;
         handle->batched_gemm = NULL;
         handle->batched_gemm_tiled = NULL;
+    }
+
+    if (handle->batched_wide_module) {
+        CUresult result = cuModuleUnload(handle->batched_wide_module);
+        if (result != CUDA_SUCCESS) {
+            status = map_driver_error(result);
+            goto restore_handle;
+        }
+        handle->batched_wide_module = NULL;
+        memset(handle->batched_wide_gemm, 0, sizeof(handle->batched_wide_gemm));
     }
 
     if (handle->strsm_module) {
@@ -5260,166 +5323,444 @@ cublasDasum_v2(cublasHandle_t handle, int n,
                              NVK_CUBLAS_REDUCE_ASUM);
 }
 
-CUBLASAPI cublasStatus_t CUBLASWINAPI
-cublasSgemmBatched(cublasHandle_t handle,
-                   cublasOperation_t transa,
-                   cublasOperation_t transb,
-                   int m,
-                   int n,
-                   int k,
-                   const float *alpha,
-                   const float *const a_array[],
-                   int lda,
-                   const float *const b_array[],
-                   int ldb,
-                   const float *beta,
-                   float *const c_array[],
-                   int ldc,
-                   int batch_count)
+enum batched_compute_family {
+    BATCHED_HALF = 1u << 0,
+    BATCHED_HALF_PEDANTIC = 1u << 1,
+    BATCHED_SINGLE = 1u << 2,
+    BATCHED_SINGLE_FAST = 1u << 3,
+    BATCHED_DOUBLE = 1u << 4,
+    BATCHED_INTEGER = 1u << 5,
+};
+
+struct batched_gemm_format {
+    cudaDataType input, output;
+    unsigned int families;
+    enum nvk_cublas_batched_math math;
+    uint32_t input_code, output_code;
+    size_t input_bytes, output_bytes, scale_bytes;
+};
+
+static const struct batched_gemm_format *
+batched_gemm_format(cudaDataType input, cudaDataType output, cublasComputeType_t compute)
 {
-    return cublasGemmBatchedEx(handle, transa, transb, m, n, k,
-                               alpha,
-                               (const void *const *)a_array,
-                               CUDA_R_32F, lda,
-                               (const void *const *)b_array,
-                               CUDA_R_32F, ldb,
-                               beta,
-                               (void *const *)c_array,
-                               CUDA_R_32F, ldc,
-                               batch_count,
-                               CUBLAS_COMPUTE_32F,
-                               CUBLAS_GEMM_DEFAULT);
+    static const struct batched_gemm_format formats[] = {
+        {CUDA_R_16F, CUDA_R_16F, BATCHED_HALF, NVK_BATCHED_F32_HALF_SCALE,
+         NVK_GEMM_TYPE_F16, NVK_GEMM_TYPE_F16, 2, 2, 2},
+        {CUDA_R_16F, CUDA_R_16F, BATCHED_HALF_PEDANTIC, NVK_BATCHED_F16,
+         NVK_GEMM_TYPE_F16, NVK_GEMM_TYPE_F16, 2, 2, 2},
+        {CUDA_R_32F, CUDA_R_32F, BATCHED_SINGLE | BATCHED_SINGLE_FAST, NVK_BATCHED_F32,
+         NVK_GEMM_TYPE_F32, NVK_GEMM_TYPE_F32, 4, 4, 4},
+        {CUDA_R_16F, CUDA_R_16F, BATCHED_SINGLE, NVK_BATCHED_F32,
+         NVK_GEMM_TYPE_F16, NVK_GEMM_TYPE_F16, 2, 2, 4},
+        {CUDA_R_16F, CUDA_R_32F, BATCHED_SINGLE, NVK_BATCHED_F32,
+         NVK_GEMM_TYPE_F16, NVK_GEMM_TYPE_F32, 2, 4, 4},
+        {CUDA_R_16BF, CUDA_R_16BF, BATCHED_SINGLE, NVK_BATCHED_F32,
+         NVK_GEMM_TYPE_BF16, NVK_GEMM_TYPE_BF16, 2, 2, 4},
+        {CUDA_R_16BF, CUDA_R_32F, BATCHED_SINGLE, NVK_BATCHED_F32,
+         NVK_GEMM_TYPE_BF16, NVK_GEMM_TYPE_F32, 2, 4, 4},
+        {CUDA_R_8I, CUDA_R_32F, BATCHED_SINGLE, NVK_BATCHED_F32,
+         NVK_BATCHED_INPUT_I8, NVK_GEMM_TYPE_F32, 1, 4, 4},
+        {CUDA_C_8I, CUDA_C_32F, BATCHED_SINGLE, NVK_BATCHED_C32,
+         NVK_BATCHED_INPUT_I8, 0, 2, 8, 8},
+        {CUDA_C_32F, CUDA_C_32F, BATCHED_SINGLE | BATCHED_SINGLE_FAST, NVK_BATCHED_C32,
+         0, 0, 8, 8, 8},
+        {CUDA_R_64F, CUDA_R_64F, BATCHED_DOUBLE, NVK_BATCHED_F64,
+         0, 0, 8, 8, 8},
+        {CUDA_C_64F, CUDA_C_64F, BATCHED_DOUBLE, NVK_BATCHED_C64,
+         0, 0, 16, 16, 16},
+        {CUDA_R_8I, CUDA_R_32I, BATCHED_INTEGER, NVK_BATCHED_I32,
+         NVK_BATCHED_INPUT_I8, 0, 1, 4, 4},
+    };
+    unsigned int family;
+
+    switch (compute) {
+    case CUBLAS_COMPUTE_16F: family = BATCHED_HALF; break;
+    case CUBLAS_COMPUTE_16F_PEDANTIC: family = BATCHED_HALF_PEDANTIC; break;
+    case CUBLAS_COMPUTE_32F:
+    case CUBLAS_COMPUTE_32F_PEDANTIC: family = BATCHED_SINGLE; break;
+    case CUBLAS_COMPUTE_32F_FAST_16F:
+    case CUBLAS_COMPUTE_32F_FAST_16BF:
+    case CUBLAS_COMPUTE_32F_FAST_TF32:
+        /* Preserve the FP32 accumulation path for existing narrow matrices. */
+        family = input == CUDA_R_16F || input == CUDA_R_16BF
+            ? BATCHED_SINGLE : BATCHED_SINGLE_FAST;
+        break;
+    case CUBLAS_COMPUTE_32F_EMULATED_16BFX9: family = BATCHED_SINGLE_FAST; break;
+    case CUBLAS_COMPUTE_64F:
+    case CUBLAS_COMPUTE_64F_PEDANTIC: family = BATCHED_DOUBLE; break;
+    case CUBLAS_COMPUTE_32I:
+    case CUBLAS_COMPUTE_32I_PEDANTIC: family = BATCHED_INTEGER; break;
+    default: return NULL;
+    }
+
+    for (size_t i = 0; i < sizeof(formats) / sizeof(formats[0]); ++i)
+        if (formats[i].input == input && formats[i].output == output &&
+            (formats[i].families & family) != 0)
+            return &formats[i];
+    return NULL;
+}
+
+static bool
+batched_host_scale_nonzero(enum nvk_cublas_batched_math math, const uint64_t bits[2])
+{
+    switch (math) {
+    case NVK_BATCHED_F32_HALF_SCALE:
+    case NVK_BATCHED_F16: return (bits[0] & UINT64_C(0x7fff)) != 0;
+    case NVK_BATCHED_F32: return (bits[0] & UINT64_C(0x7fffffff)) != 0;
+    case NVK_BATCHED_I32: return bits[0] != 0;
+    case NVK_BATCHED_C32: return (bits[0] & UINT64_C(0x7fffffff7fffffff)) != 0;
+    case NVK_BATCHED_F64:
+    case NVK_BATCHED_C64: return ((bits[0] | bits[1]) & UINT64_C(0x7fffffffffffffff)) != 0;
+    case NVK_BATCHED_MATH_COUNT: return false;
+    }
+    return false;
+}
+
+static cublasStatus_t
+gemm_max_grid_x(int *max_grid_x)
+{
+    CUdevice device;
+    CUresult result = cuCtxGetDevice(&device);
+    if (result == CUDA_SUCCESS)
+        result = cuDeviceGetAttribute(max_grid_x, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X, device);
+    if (result != CUDA_SUCCESS)
+        return map_driver_error(result);
+    return *max_grid_x > 0 ? CUBLAS_STATUS_SUCCESS : CUBLAS_STATUS_NOT_SUPPORTED;
+}
+
+static float
+read_batched_float_scale(bool half, const uint64_t bits[2])
+{
+    if (half)
+        return read_half_gemm_scale(bits);
+    float scale;
+    memcpy(&scale, bits, sizeof(scale));
+    return scale;
+}
+
+static cublasStatus_t
+launch_batched_gemm(cublasHandle_t handle, nvk_cublas_gemm_batched_wide_params *p,
+                    enum nvk_cublas_batched_math math, int64_t n,
+                    int64_t batch_count, bool use_inputs)
+{
+    const bool narrow = p->m <= INT_MAX && n <= INT_MAX && p->k <= INT_MAX &&
+                        p->lda <= INT_MAX && p->ldb <= INT_MAX && p->ldc <= INT_MAX &&
+                        batch_count <= INT_MAX;
+    if (narrow && math == NVK_BATCHED_I32) {
+        const struct gemm_plan plan = {
+            .handle = handle,
+            .m = (int)p->m, .n = (int)n, .k = (int)p->k,
+            .lda = (int)p->lda, .ldb = (int)p->ldb, .ldc = (int)p->ldc,
+            .op_a = p->op_a != 0, .op_b = p->op_b != 0,
+            .integer_alpha = (uint32_t)p->alpha[0], .integer_beta = (uint32_t)p->beta[0],
+            .device_alpha = p->device_alpha, .device_beta = p->device_beta,
+            .use_inputs = use_inputs,
+        };
+        return submit_gemm_i8(&plan, p->a_array, p->b_array, p->c_array,
+                              (unsigned int)batch_count);
+    }
+
+    int max_grid_x;
+    cublasStatus_t status = gemm_max_grid_x(&max_grid_x);
+    if (status != CUBLAS_STATUS_SUCCESS)
+        return status;
+
+    const unsigned int threads = 128;
+    const uint64_t blocks = (p->output_elements - 1) / threads + 1;
+    const bool half_scales = math == NVK_BATCHED_F32_HALF_SCALE;
+    if (narrow && !p->device_alpha && p->input_type != NVK_BATCHED_INPUT_I8 &&
+        (math == NVK_BATCHED_F32 || half_scales)) {
+        const unsigned int tile_x = ((unsigned int)p->m + 63) / 64;
+        const unsigned int tile_y = ((unsigned int)n + 63) / 64;
+        /* Older tiled images fetch the input table even when alpha or K is zero. */
+        const bool tiled = use_inputs && tile_x <= (unsigned int)max_grid_x &&
+                           tile_y <= 65535 && batch_count <= 65535;
+        if (tiled || blocks <= (uint64_t)max_grid_x) {
+            status = ensure_batched_gemm_kernel(handle);
+            if (status != CUBLAS_STATUS_SUCCESS)
+                return status;
+            nvk_cublas_gemm_batched_ptrarray_params params = {
+                .a_array = p->a_array, .b_array = p->b_array, .c_array = p->c_array,
+                .m = (uint32_t)p->m, .n = (uint32_t)n, .k = (uint32_t)p->k,
+                .batch_count = (uint32_t)batch_count,
+                .lda = (uint32_t)p->lda, .ldb = (uint32_t)p->ldb, .ldc = (uint32_t)p->ldc,
+                .op_a = p->op_a != 0, .op_b = p->op_b != 0,
+                .input_type = p->input_type, .output_type = p->output_type,
+                .alpha = use_inputs ? read_batched_float_scale(half_scales, p->alpha) : 0.0f,
+                .beta = read_batched_float_scale(half_scales, p->beta),
+            };
+            void *parameters[] = {&params};
+            if (tiled && handle->batched_gemm_tiled)
+                return map_driver_error(cuLaunchKernel(handle->batched_gemm_tiled,
+                    tile_x, tile_y, (unsigned int)batch_count, 256, 1, 1, 0,
+                    (CUstream)handle->stream, parameters, NULL));
+            if (blocks <= (uint64_t)max_grid_x)
+                return map_driver_error(cuLaunchKernel(handle->batched_gemm,
+                    (unsigned int)blocks, 1, 1, threads, 1, 1, 0,
+                    (CUstream)handle->stream, parameters, NULL));
+        }
+    }
+
+    status = ensure_batched_wide_gemm_kernel(handle, math);
+    if (status != CUBLAS_STATUS_SUCCESS)
+        return status;
+    const unsigned int grid = blocks > (uint64_t)max_grid_x
+        ? (unsigned int)max_grid_x : (unsigned int)blocks;
+    void *parameters[] = {p};
+    return map_driver_error(cuLaunchKernel(handle->batched_wide_gemm[math],
+        grid, 1, 1, threads, 1, 1, 0, (CUstream)handle->stream, parameters, NULL));
+}
+
+static cublasStatus_t
+gemm_batched_ex(cublasHandle_t candidate, cublasOperation_t transa, cublasOperation_t transb,
+                 int64_t m, int64_t n, int64_t k, const void *alpha,
+                 const void *const a_array[], cudaDataType a_type, int64_t lda,
+                 const void *const b_array[], cudaDataType b_type, int64_t ldb,
+                 const void *beta, void *const c_array[], cudaDataType c_type, int64_t ldc,
+                 int64_t batch_count, cublasComputeType_t compute, cublasGemmAlgo_t algorithm)
+{
+    cublasHandle_t handle = NULL;
+    cublas_handle_scope scope __attribute__((cleanup(release_handle_scope))) = {0};
+    cublasStatus_t status = validate_handle(candidate, &handle, &scope);
+    if (status != CUBLAS_STATUS_SUCCESS)
+        return status;
+
+    const int64_t a_rows = transa == CUBLAS_OP_N ? m : k;
+    const int64_t a_columns = transa == CUBLAS_OP_N ? k : m;
+    const int64_t b_rows = transb == CUBLAS_OP_N ? k : n;
+    const int64_t b_columns = transb == CUBLAS_OP_N ? n : k;
+    if ((transa != CUBLAS_OP_N && transa != CUBLAS_OP_T && transa != CUBLAS_OP_C) ||
+        (transb != CUBLAS_OP_N && transb != CUBLAS_OP_T && transb != CUBLAS_OP_C) ||
+        m < 0 || n < 0 || k < 0 || batch_count < 0 || !alpha || !beta ||
+        lda < (a_rows > 1 ? a_rows : 1) || ldb < (b_rows > 1 ? b_rows : 1) ||
+        ldc < (m > 1 ? m : 1) ||
+        !known_cuda_data_type(a_type) || !known_cuda_data_type(b_type) ||
+        !known_cuda_data_type(c_type) || !known_compute_type(compute) ||
+        !known_gemm_algorithm(algorithm))
+        return CUBLAS_STATUS_INVALID_VALUE;
+
+    const struct batched_gemm_format *format = batched_gemm_format(a_type, c_type, compute);
+    if (a_type != b_type || !format)
+        return CUBLAS_STATUS_NOT_SUPPORTED;
+    if (format->math == NVK_BATCHED_I32 && ((lda | ldb) & 3) != 0)
+        return CUBLAS_STATUS_INVALID_VALUE;
+    if (m == 0 || n == 0 || batch_count == 0)
+        return CUBLAS_STATUS_SUCCESS;
+
+    nvk_cublas_gemm_batched_wide_params params = {
+        .m = (uint64_t)m, .k = (uint64_t)k,
+        .lda = (uint64_t)lda, .ldb = (uint64_t)ldb, .ldc = (uint64_t)ldc,
+        .op_a = (uint32_t)transa, .op_b = (uint32_t)transb,
+        .input_type = format->input_code, .output_type = format->output_code,
+    };
+    if (handle->pointer_mode == CUBLAS_POINTER_MODE_DEVICE) {
+        params.device_alpha = (CUdeviceptr)(uintptr_t)alpha;
+        params.device_beta = (CUdeviceptr)(uintptr_t)beta;
+        if ((params.device_alpha | params.device_beta) % format->scale_bytes ||
+            !device_range_contains(params.device_alpha, format->scale_bytes) ||
+            !device_range_contains(params.device_beta, format->scale_bytes))
+            return CUBLAS_STATUS_INVALID_VALUE;
+    } else {
+        memcpy(params.alpha, alpha, format->scale_bytes);
+        memcpy(params.beta, beta, format->scale_bytes);
+    }
+    const bool use_inputs = k != 0 && (params.device_alpha ||
+        batched_host_scale_nonzero(format->math, params.alpha));
+
+    size_t table_bytes, matrix_elements, output_elements, matrix_bytes;
+    if (!size_multiply((size_t)batch_count, sizeof(CUdeviceptr), &table_bytes) ||
+        !size_multiply((size_t)m, (size_t)n, &matrix_elements) ||
+        !size_multiply(matrix_elements, (size_t)batch_count, &output_elements) ||
+        !matrix_span(m, n, ldc, format->output_bytes, &matrix_bytes) ||
+        !gemm_pointer_table_slice(c_array, 0, table_bytes, &params.c_array) ||
+        (use_inputs &&
+         (!matrix_span(a_rows, a_columns, lda, format->input_bytes, &matrix_bytes) ||
+          !matrix_span(b_rows, b_columns, ldb, format->input_bytes, &matrix_bytes) ||
+          !gemm_pointer_table_slice(a_array, 0, table_bytes, &params.a_array) ||
+          !gemm_pointer_table_slice(b_array, 0, table_bytes, &params.b_array))))
+        return CUBLAS_STATUS_INVALID_VALUE;
+
+    params.matrix_elements = matrix_elements;
+    params.output_elements = output_elements;
+    return launch_batched_gemm(handle, &params, format->math, n, batch_count, use_inputs);
 }
 
 CUBLASAPI cublasStatus_t CUBLASWINAPI
-cublasGemmBatchedEx(cublasHandle_t candidate,
-                    cublasOperation_t transa,
-                    cublasOperation_t transb,
-                    int m,
-                    int n,
-                    int k,
-                    const void *alpha,
-                    const void *const a_array[],
-                    cudaDataType a_type,
-                    int lda,
-                    const void *const b_array[],
-                    cudaDataType b_type,
-                    int ldb,
-                    const void *beta,
-                    void *const c_array[],
-                    cudaDataType c_type,
-                    int ldc,
-                    int batch_count,
-                    cublasComputeType_t compute_type,
-                    cublasGemmAlgo_t algorithm)
+cublasGemmBatchedEx(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int m, int n, int k, const void *alpha,
+    const void *const a_array[], cudaDataType a_type, int lda,
+    const void *const b_array[], cudaDataType b_type, int ldb,
+    const void *beta, void *const c_array[], cudaDataType c_type, int ldc,
+    int batch_count, cublasComputeType_t compute_type, cublasGemmAlgo_t algorithm)
 {
-    struct gemm_plan plan;
-    cublasHandle_t handle = NULL;
-    cublasStatus_t status;
-    size_t pointer_array_bytes;
-    size_t output_elements;
-    size_t grid_blocks;
-    int max_grid_x = 0;
-    CUdevice device = 0;
-    CUresult driver_result;
-    CUdeviceptr a_array_address = (CUdeviceptr)(uintptr_t)a_array;
-    CUdeviceptr b_array_address = (CUdeviceptr)(uintptr_t)b_array;
-    CUdeviceptr c_array_address = (CUdeviceptr)(uintptr_t)c_array;
-    nvk_cublas_gemm_batched_ptrarray_params parameters;
-    void *kernel_parameters[1];
-    cublas_handle_scope scope __attribute__((cleanup(release_handle_scope))) = {0};
+    return gemm_batched_ex(handle, transa, transb, m, n, k, alpha,
+                           a_array, a_type, lda, b_array, b_type, ldb,
+                           beta, c_array, c_type, ldc, batch_count, compute_type, algorithm);
+}
 
-    status = prepare_gemm(candidate, transa, transb, m, n, k,
-                          alpha, a_type, lda, b_type, ldb,
-                          beta, c_type, ldc, compute_type, algorithm, &plan,
-                          &scope);
-    if (status != CUBLAS_STATUS_SUCCESS)
-        return status;
-    if (batch_count < 0)
-        return CUBLAS_STATUS_INVALID_VALUE;
-    if (batch_count == 0 || plan.no_op)
-        return CUBLAS_STATUS_SUCCESS;
-    handle = plan.handle;
+CUBLASAPI cublasStatus_t CUBLASWINAPI
+cublasGemmBatchedEx_64(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int64_t m, int64_t n, int64_t k, const void *alpha,
+    const void *const a_array[], cudaDataType a_type, int64_t lda,
+    const void *const b_array[], cudaDataType b_type, int64_t ldb,
+    const void *beta, void *const c_array[], cudaDataType c_type, int64_t ldc,
+    int64_t batch_count, cublasComputeType_t compute_type, cublasGemmAlgo_t algorithm)
+{
+    return gemm_batched_ex(handle, transa, transb, m, n, k, alpha,
+                           a_array, a_type, lda, b_array, b_type, ldb,
+                           beta, c_array, c_type, ldc, batch_count, compute_type, algorithm);
+}
 
-    /* The pointer arrays are device-resident per the cuBLAS contract. Check
-     * their backing ranges, but never copy their contents to the host: the
-     * kernel consumes them after the selected stream's dependencies. Callers
-     * must provide valid member pointers, and C matrices must not overlap. */
-    if (!c_array || ((uintptr_t)c_array & (uintptr_t)7) != 0 ||
-        !size_multiply((size_t)batch_count, sizeof(CUdeviceptr),
-                       &pointer_array_bytes) ||
-        !device_range_contains(c_array_address, pointer_array_bytes))
-        return CUBLAS_STATUS_INVALID_VALUE;
-    if (plan.use_inputs &&
-        (!a_array || !b_array ||
-         ((uintptr_t)a_array & (uintptr_t)7) != 0 ||
-         ((uintptr_t)b_array & (uintptr_t)7) != 0 ||
-         !device_range_contains(a_array_address, pointer_array_bytes) ||
-         !device_range_contains(b_array_address, pointer_array_bytes)))
-        return CUBLAS_STATUS_INVALID_VALUE;
+CUBLASAPI cublasStatus_t CUBLASWINAPI
+cublasHgemmBatched(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int m, int n, int k, const __half *alpha,
+    const __half *const a_array[], int lda, const __half *const b_array[],
+    int ldb, const __half *beta, __half *const c_array[], int ldc,
+    int batch_count)
+{
+    return cublasGemmBatchedEx(handle, transa, transb, m, n, k, alpha,
+        (const void *const *)a_array, CUDA_R_16F, lda,
+        (const void *const *)b_array, CUDA_R_16F, ldb,
+        beta, (void *const *)c_array, CUDA_R_16F, ldc, batch_count,
+        CUBLAS_COMPUTE_16F, CUBLAS_GEMM_DEFAULT);
+}
 
-    if (plan.integer)
-        return submit_gemm_i8(&plan, a_array_address, b_array_address,
-                              c_array_address, (unsigned int)batch_count);
+CUBLASAPI cublasStatus_t CUBLASWINAPI
+cublasHgemmBatched_64(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int64_t m, int64_t n, int64_t k, const __half *alpha,
+    const __half *const a_array[], int64_t lda, const __half *const b_array[],
+    int64_t ldb, const __half *beta, __half *const c_array[], int64_t ldc,
+    int64_t batch_count)
+{
+    return cublasGemmBatchedEx_64(handle, transa, transb, m, n, k, alpha,
+        (const void *const *)a_array, CUDA_R_16F, lda,
+        (const void *const *)b_array, CUDA_R_16F, ldb,
+        beta, (void *const *)c_array, CUDA_R_16F, ldc, batch_count,
+        CUBLAS_COMPUTE_16F, CUBLAS_GEMM_DEFAULT);
+}
 
-    if (!size_multiply((size_t)m, (size_t)n, &output_elements) ||
-        !size_multiply(output_elements, (size_t)batch_count, &output_elements))
-        return CUBLAS_STATUS_INVALID_VALUE;
-    grid_blocks = output_elements / 128 + (output_elements % 128 != 0);
-    if (grid_blocks == 0 || grid_blocks > UINT_MAX)
-        return CUBLAS_STATUS_INVALID_VALUE;
+CUBLASAPI cublasStatus_t CUBLASWINAPI
+cublasSgemmBatched(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int m, int n, int k, const float *alpha,
+    const float *const a_array[], int lda, const float *const b_array[],
+    int ldb, const float *beta, float *const c_array[], int ldc,
+    int batch_count)
+{
+    return cublasGemmBatchedEx(handle, transa, transb, m, n, k, alpha,
+        (const void *const *)a_array, CUDA_R_32F, lda,
+        (const void *const *)b_array, CUDA_R_32F, ldb,
+        beta, (void *const *)c_array, CUDA_R_32F, ldc, batch_count,
+        CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+}
 
-    driver_result = cuCtxGetDevice(&device);
-    if (driver_result != CUDA_SUCCESS)
-        return map_driver_error(driver_result);
-    driver_result = cuDeviceGetAttribute(&max_grid_x,
-                                         CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X,
-                                         device);
-    if (driver_result != CUDA_SUCCESS)
-        return map_driver_error(driver_result);
-    if (max_grid_x <= 0 || grid_blocks > (size_t)max_grid_x)
-        return CUBLAS_STATUS_INVALID_VALUE;
+CUBLASAPI cublasStatus_t CUBLASWINAPI
+cublasSgemmBatched_64(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int64_t m, int64_t n, int64_t k, const float *alpha,
+    const float *const a_array[], int64_t lda, const float *const b_array[],
+    int64_t ldb, const float *beta, float *const c_array[], int64_t ldc,
+    int64_t batch_count)
+{
+    return cublasGemmBatchedEx_64(handle, transa, transb, m, n, k, alpha,
+        (const void *const *)a_array, CUDA_R_32F, lda,
+        (const void *const *)b_array, CUDA_R_32F, ldb,
+        beta, (void *const *)c_array, CUDA_R_32F, ldc, batch_count,
+        CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+}
 
-    status = ensure_batched_gemm_kernel(handle);
-    if (status != CUBLAS_STATUS_SUCCESS)
-        return status;
+CUBLASAPI cublasStatus_t CUBLASWINAPI
+cublasDgemmBatched(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int m, int n, int k, const double *alpha,
+    const double *const a_array[], int lda, const double *const b_array[],
+    int ldb, const double *beta, double *const c_array[], int ldc,
+    int batch_count)
+{
+    return cublasGemmBatchedEx(handle, transa, transb, m, n, k, alpha,
+        (const void *const *)a_array, CUDA_R_64F, lda,
+        (const void *const *)b_array, CUDA_R_64F, ldb,
+        beta, (void *const *)c_array, CUDA_R_64F, ldc, batch_count,
+        CUBLAS_COMPUTE_64F, CUBLAS_GEMM_DEFAULT);
+}
 
-    memset(&parameters, 0, sizeof(parameters));
-    parameters.a_array = (uint64_t)a_array_address;
-    parameters.b_array = (uint64_t)b_array_address;
-    parameters.c_array = (uint64_t)c_array_address;
-    parameters.m = (uint32_t)m;
-    parameters.n = (uint32_t)n;
-    parameters.k = (uint32_t)k;
-    parameters.batch_count = (uint32_t)batch_count;
-    parameters.lda = (uint32_t)lda;
-    parameters.ldb = (uint32_t)ldb;
-    parameters.ldc = (uint32_t)ldc;
-    parameters.op_a = (uint32_t)plan.op_a;
-    parameters.op_b = (uint32_t)plan.op_b;
-    parameters.input_type = (uint32_t)plan.input_dtype;
-    parameters.output_type = (uint32_t)plan.output_dtype;
-    parameters.alpha = plan.alpha;
-    parameters.beta = plan.beta;
-    kernel_parameters[0] = &parameters;
+CUBLASAPI cublasStatus_t CUBLASWINAPI
+cublasDgemmBatched_64(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int64_t m, int64_t n, int64_t k, const double *alpha,
+    const double *const a_array[], int64_t lda, const double *const b_array[],
+    int64_t ldb, const double *beta, double *const c_array[], int64_t ldc,
+    int64_t batch_count)
+{
+    return cublasGemmBatchedEx_64(handle, transa, transb, m, n, k, alpha,
+        (const void *const *)a_array, CUDA_R_64F, lda,
+        (const void *const *)b_array, CUDA_R_64F, ldb,
+        beta, (void *const *)c_array, CUDA_R_64F, ldc, batch_count,
+        CUBLAS_COMPUTE_64F, CUBLAS_GEMM_DEFAULT);
+}
 
-    const unsigned int tiled_grid_y = ((unsigned int)n + 63u) / 64u;
-    if (handle->batched_gemm_tiled && batch_count <= 65535 && tiled_grid_y <= 65535u) {
-        driver_result = cuLaunchKernel(handle->batched_gemm_tiled,
-                                       ((unsigned int)m + 63u) / 64u,
-                                       tiled_grid_y,
-                                       (unsigned int)batch_count,
-                                       256, 1, 1, 0,
-                                       (CUstream)handle->stream,
-                                       kernel_parameters, NULL);
-        return map_driver_error(driver_result);
-    }
-    driver_result = cuLaunchKernel(handle->batched_gemm,
-                                   (unsigned int)grid_blocks, 1, 1,
-                                   128, 1, 1, 0,
-                                   (CUstream)handle->stream,
-                                   kernel_parameters, NULL);
-    return map_driver_error(driver_result);
+CUBLASAPI cublasStatus_t CUBLASWINAPI
+cublasCgemmBatched(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int m, int n, int k, const cuComplex *alpha,
+    const cuComplex *const a_array[], int lda, const cuComplex *const b_array[],
+    int ldb, const cuComplex *beta, cuComplex *const c_array[], int ldc,
+    int batch_count)
+{
+    return cublasGemmBatchedEx(handle, transa, transb, m, n, k, alpha,
+        (const void *const *)a_array, CUDA_C_32F, lda,
+        (const void *const *)b_array, CUDA_C_32F, ldb,
+        beta, (void *const *)c_array, CUDA_C_32F, ldc, batch_count,
+        CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+}
+
+CUBLASAPI cublasStatus_t CUBLASWINAPI
+cublasCgemmBatched_64(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int64_t m, int64_t n, int64_t k, const cuComplex *alpha,
+    const cuComplex *const a_array[], int64_t lda, const cuComplex *const b_array[],
+    int64_t ldb, const cuComplex *beta, cuComplex *const c_array[], int64_t ldc,
+    int64_t batch_count)
+{
+    return cublasGemmBatchedEx_64(handle, transa, transb, m, n, k, alpha,
+        (const void *const *)a_array, CUDA_C_32F, lda,
+        (const void *const *)b_array, CUDA_C_32F, ldb,
+        beta, (void *const *)c_array, CUDA_C_32F, ldc, batch_count,
+        CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+}
+
+CUBLASAPI cublasStatus_t CUBLASWINAPI
+cublasZgemmBatched(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int m, int n, int k, const cuDoubleComplex *alpha,
+    const cuDoubleComplex *const a_array[], int lda, const cuDoubleComplex *const b_array[],
+    int ldb, const cuDoubleComplex *beta, cuDoubleComplex *const c_array[], int ldc,
+    int batch_count)
+{
+    return cublasGemmBatchedEx(handle, transa, transb, m, n, k, alpha,
+        (const void *const *)a_array, CUDA_C_64F, lda,
+        (const void *const *)b_array, CUDA_C_64F, ldb,
+        beta, (void *const *)c_array, CUDA_C_64F, ldc, batch_count,
+        CUBLAS_COMPUTE_64F, CUBLAS_GEMM_DEFAULT);
+}
+
+CUBLASAPI cublasStatus_t CUBLASWINAPI
+cublasZgemmBatched_64(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int64_t m, int64_t n, int64_t k, const cuDoubleComplex *alpha,
+    const cuDoubleComplex *const a_array[], int64_t lda, const cuDoubleComplex *const b_array[],
+    int64_t ldb, const cuDoubleComplex *beta, cuDoubleComplex *const c_array[], int64_t ldc,
+    int64_t batch_count)
+{
+    return cublasGemmBatchedEx_64(handle, transa, transb, m, n, k, alpha,
+        (const void *const *)a_array, CUDA_C_64F, lda,
+        (const void *const *)b_array, CUDA_C_64F, ldb,
+        beta, (void *const *)c_array, CUDA_C_64F, ldc, batch_count,
+        CUBLAS_COMPUTE_64F, CUBLAS_GEMM_DEFAULT);
 }
 
 struct grouped_gemm_arrays {
@@ -5436,17 +5777,6 @@ static int64_t
 grouped_gemm_dimension(const void *array, size_t group, bool wide)
 {
     return wide ? ((const int64_t *)array)[group] : ((const int *)array)[group];
-}
-
-static bool
-grouped_gemm_table_slice(const void *table, size_t offset, size_t bytes,
-                         uint64_t *address)
-{
-    const uintptr_t base = (uintptr_t)table;
-    if (!base || base % _Alignof(CUdeviceptr) || offset > UINTPTR_MAX - base)
-        return false;
-    *address = (uint64_t)(base + offset);
-    return device_range_contains((CUdeviceptr)*address, bytes);
 }
 
 static cublasStatus_t
@@ -5502,14 +5832,14 @@ prepare_grouped_gemm(const struct grouped_gemm_arrays *groups, uint32_t type,
         if (!size_multiply((size_t)m, (size_t)n, &matrix_elements) ||
             !size_multiply(matrix_elements, (size_t)batch, &output_elements) ||
             !matrix_span(m, n, ldc, element_size, &matrix_bytes) ||
-            !grouped_gemm_table_slice(groups->c_array, group_offset, table_bytes,
+            !gemm_pointer_table_slice(groups->c_array, group_offset, table_bytes,
                                       &params.c_array) ||
             (use_inputs &&
              (!matrix_span(a_rows, a_columns, lda, element_size, &matrix_bytes) ||
               !matrix_span(b_rows, b_columns, ldb, element_size, &matrix_bytes) ||
-              !grouped_gemm_table_slice(groups->a_array, group_offset, table_bytes,
+              !gemm_pointer_table_slice(groups->a_array, group_offset, table_bytes,
                                         &params.a_array) ||
-              !grouped_gemm_table_slice(groups->b_array, group_offset, table_bytes,
+              !gemm_pointer_table_slice(groups->b_array, group_offset, table_bytes,
                                         &params.b_array))))
             return CUBLAS_STATUS_INVALID_VALUE;
 
@@ -5534,18 +5864,11 @@ static cublasStatus_t
 submit_grouped_gemm(cublasHandle_t handle, nvk_cublas_gemm_grouped_params *plans,
                     size_t plan_count)
 {
-    CUdevice device;
     int max_grid_x;
-    CUresult result = cuCtxGetDevice(&device);
-    if (result == CUDA_SUCCESS)
-        result = cuDeviceGetAttribute(&max_grid_x, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X,
-                                      device);
-    if (result != CUDA_SUCCESS)
-        return map_driver_error(result);
-    if (max_grid_x <= 0)
-        return CUBLAS_STATUS_NOT_SUPPORTED;
-
-    cublasStatus_t status = ensure_gemm_grouped_kernel(handle);
+    cublasStatus_t status = gemm_max_grid_x(&max_grid_x);
+    if (status != CUBLAS_STATUS_SUCCESS)
+        return status;
+    status = ensure_gemm_grouped_kernel(handle);
     if (status != CUBLAS_STATUS_SUCCESS)
         return status;
 
@@ -5556,8 +5879,8 @@ submit_grouped_gemm(cublasHandle_t handle, nvk_cublas_gemm_grouped_params *plans
         const unsigned int grid = blocks > (uint64_t)max_grid_x
             ? (unsigned int)max_grid_x : (unsigned int)blocks;
         void *kernel_parameters[] = {&plans[i]};
-        result = cuLaunchKernel(handle->gemm_grouped, grid, 1, 1, threads, 1, 1, 0,
-                                (CUstream)handle->stream, kernel_parameters, NULL);
+        CUresult result = cuLaunchKernel(handle->gemm_grouped, grid, 1, 1, threads, 1, 1, 0,
+                                         (CUstream)handle->stream, kernel_parameters, NULL);
         if (result != CUDA_SUCCESS)
             return map_driver_error(result);
     }

@@ -161,6 +161,30 @@ another stream updates a matrix pointer table. Run
 `make -C cuda test-cublas-grouped`.
 [Regression source](../tests/cublas_gemm_grouped_gpu.c)
 
+### cuBLAS pointer-array batched matrix multiplication
+
+`cublasHgemmBatched`, `cublasSgemmBatched`, `cublasDgemmBatched`,
+`cublasCgemmBatched`, `cublasZgemmBatched` and `cublasGemmBatchedEx` support
+the standard and `_64` entry points. All read the matrix tables on the
+handle stream and accept host or device scales. Ex accepts real and
+complex FP64 and FP32, FP16 and BF16 with their specified accumulation
+and output types, and signed real or complex INT8 inputs with the
+documented FP32 or INT32 output types. Pedantic FP16 rounds each
+multiply-add to FP16. The FP32 fast and BF16x9 emulation options use FP32
+arithmetic. Eligible calls retain the tiled real or DP4A INT8 kernels.
+
+The RTX 3080 regression compiles against the CUDA 12.9 headers and
+checks conjugation, transpose, padding, inactive input tables,
+64-bit leading dimensions, overflow rejection and event-ordered
+updates to device scalars and pointers during CUDA Graph replay. The
+INT8 test also reads an input column at a 2 GiB offset through two
+sparsely mapped CUDA virtual memory pages.
+A PyTorch CUDA client also calls the complex FP64 `_64` entry using
+PyTorch's cuBLAS handle, tensors and streams. Run
+`make -C cuda test-cublas-batched-wide` for the standalone test.
+[Standalone test](../tests/cublas_gemm_batched_wide_gpu.cpp) ·
+[PyTorch client](../tests/pytorch-toolchain/pytorch_cublas_batched.py)
+
 ### cuFFT long non-power-of-two axes
 
 FP32 and FP64 complex and real plans use GPU Bluestein convolution for

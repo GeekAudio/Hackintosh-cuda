@@ -25,6 +25,7 @@ typedef enum cublasStatus_t {
     CUBLAS_STATUS_LICENSE_ERROR = 16
 } cublasStatus_t;
 typedef struct CUstream_st *cudaStream_t;
+typedef struct __half __half;
 
 typedef enum cublasOperation_t {
     CUBLAS_OP_N = 0,
@@ -365,22 +366,67 @@ CUBLASAPI cublasStatus_t CUBLASWINAPI cublasDotEx(
     cublasHandle_t handle, int n, const void *x, cudaDataType x_type, int incx,
     const void *y, cudaDataType y_type, int incy, void *result,
     cudaDataType result_type, cudaDataType execution_type);
+/* Scalars follow the pointer mode. The pointer tables and matrices are on device. */
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasHgemmBatched(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int m, int n, int k, const __half *alpha,
+    const __half *const a_array[], int lda, const __half *const b_array[],
+    int ldb, const __half *beta, __half *const c_array[], int ldc,
+    int batch_count);
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasHgemmBatched_64(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int64_t m, int64_t n, int64_t k, const __half *alpha,
+    const __half *const a_array[], int64_t lda, const __half *const b_array[],
+    int64_t ldb, const __half *beta, __half *const c_array[], int64_t ldc,
+    int64_t batch_count);
 CUBLASAPI cublasStatus_t CUBLASWINAPI cublasSgemmBatched(
-    cublasHandle_t handle,
-    cublasOperation_t transa,
-    cublasOperation_t transb,
-    int m,
-    int n,
-    int k,
-    const float *alpha,
-    const float *const Aarray[],
-    int lda,
-    const float *const Barray[],
-    int ldb,
-    const float *beta,
-    float *const Carray[],
-    int ldc,
-    int batchCount);
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int m, int n, int k, const float *alpha,
+    const float *const a_array[], int lda, const float *const b_array[],
+    int ldb, const float *beta, float *const c_array[], int ldc,
+    int batch_count);
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasSgemmBatched_64(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int64_t m, int64_t n, int64_t k, const float *alpha,
+    const float *const a_array[], int64_t lda, const float *const b_array[],
+    int64_t ldb, const float *beta, float *const c_array[], int64_t ldc,
+    int64_t batch_count);
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasDgemmBatched(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int m, int n, int k, const double *alpha,
+    const double *const a_array[], int lda, const double *const b_array[],
+    int ldb, const double *beta, double *const c_array[], int ldc,
+    int batch_count);
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasDgemmBatched_64(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int64_t m, int64_t n, int64_t k, const double *alpha,
+    const double *const a_array[], int64_t lda, const double *const b_array[],
+    int64_t ldb, const double *beta, double *const c_array[], int64_t ldc,
+    int64_t batch_count);
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasCgemmBatched(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int m, int n, int k, const cuComplex *alpha,
+    const cuComplex *const a_array[], int lda, const cuComplex *const b_array[],
+    int ldb, const cuComplex *beta, cuComplex *const c_array[], int ldc,
+    int batch_count);
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasCgemmBatched_64(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int64_t m, int64_t n, int64_t k, const cuComplex *alpha,
+    const cuComplex *const a_array[], int64_t lda, const cuComplex *const b_array[],
+    int64_t ldb, const cuComplex *beta, cuComplex *const c_array[], int64_t ldc,
+    int64_t batch_count);
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasZgemmBatched(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int m, int n, int k, const cuDoubleComplex *alpha,
+    const cuDoubleComplex *const a_array[], int lda, const cuDoubleComplex *const b_array[],
+    int ldb, const cuDoubleComplex *beta, cuDoubleComplex *const c_array[], int ldc,
+    int batch_count);
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasZgemmBatched_64(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int64_t m, int64_t n, int64_t k, const cuDoubleComplex *alpha,
+    const cuDoubleComplex *const a_array[], int64_t lda, const cuDoubleComplex *const b_array[],
+    int64_t ldb, const cuDoubleComplex *beta, cuDoubleComplex *const c_array[], int64_t ldc,
+    int64_t batch_count);
 CUBLASAPI cublasStatus_t CUBLASWINAPI cublasGemmEx(cublasHandle_t handle,
                                                     cublasOperation_t transa,
                                                     cublasOperation_t transb,
@@ -413,6 +459,13 @@ CUBLASAPI cublasStatus_t CUBLASWINAPI cublasGemmBatchedEx(
     const void *const b_array[], cudaDataType b_type, int ldb,
     const void *beta, void *const c_array[], cudaDataType c_type, int ldc,
     int batch_count, cublasComputeType_t compute_type, cublasGemmAlgo_t algorithm);
+CUBLASAPI cublasStatus_t CUBLASWINAPI cublasGemmBatchedEx_64(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+    int64_t m, int64_t n, int64_t k, const void *alpha,
+    const void *const a_array[], cudaDataType a_type, int64_t lda,
+    const void *const b_array[], cudaDataType b_type, int64_t ldb,
+    const void *beta, void *const c_array[], cudaDataType c_type, int64_t ldc,
+    int64_t batch_count, cublasComputeType_t compute_type, cublasGemmAlgo_t algorithm);
 /* Group metadata and scales are host arrays. Matrix pointer tables are on device. */
 CUBLASAPI cublasStatus_t CUBLASWINAPI cublasGemmGroupedBatchedEx(
     cublasHandle_t handle, const cublasOperation_t transa_array[],
