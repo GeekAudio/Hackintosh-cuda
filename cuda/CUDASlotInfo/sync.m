@@ -176,7 +176,6 @@ static int run(NSString *mode) {
         if (reportedVersion && locations.count) card = findCard(locations, 0);
         if (card) version = reportedVersion;
     }
-    // Clearing a previous slot also works when the CUDA library is unavailable.
     if (!card && !probe && previousID) card = findCard(nil, previousID);
     if (!card) card = findCard(nil, 0);
     int result = card ? syncCard(card, service, mode, version, stamp, stateFile) : 3;

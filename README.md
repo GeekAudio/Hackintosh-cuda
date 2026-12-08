@@ -41,9 +41,9 @@ n-gram launcher for the packaged GPU profiles, plus a checksummed model download
 
 ## CUDA version in System Information
 
-CUDASlotInfo 1.2.0 displays the NVK CUDA compatibility version below
+CUDASlotInfo 1.2.1 displays the NVK CUDA compatibility version below
 **Metal Support** in **System Information → Graphics/Displays**. The original
-PCI slot name is preserved. [Download CUDASlotInfo 1.2.0](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.8/CUDASlotInfo-1.2.0.zip)
+PCI slot name is preserved. [Download CUDASlotInfo 1.2.1](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.8/CUDASlotInfo-1.2.1.zip)
 
 **Supported setup.** Use Intel x86-64 macOS with OpenCore, the NVK CUDA SDK
 installed at `~/Library/Application Support/GeekAudio/NVK-CUDA-SDK/`, and
@@ -111,9 +111,9 @@ GGUF 模型。[安装指南](cuda/inference/README.md)提供完整命令、显�
 
 ### 在系统信息中显示 CUDA 版本
 
-CUDASlotInfo 1.2.0 在「**系统信息 → 图形卡/显示器**」的「**Metal 支持**」
+CUDASlotInfo 1.2.1 在「**系统信息 → 图形卡/显示器**」的「**Metal 支持**」
 下方显示 NVK CUDA 兼容接口版本，并保留原始 PCI 插槽名。
-[下载 CUDASlotInfo 1.2.0](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.8/CUDASlotInfo-1.2.0.zip)
+[下载 CUDASlotInfo 1.2.1](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.8/CUDASlotInfo-1.2.1.zip)
 
 **支持范围。** 需要 Intel x86-64 macOS、OpenCore、安装在
 `~/Library/Application Support/GeekAudio/NVK-CUDA-SDK/` 的 NVK CUDA SDK，

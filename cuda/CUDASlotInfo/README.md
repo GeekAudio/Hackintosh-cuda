@@ -1,6 +1,6 @@
 # CUDASlotInfo
 
-CUDASlotInfo 1.2 publishes the installed NVK CUDA compatibility version on
+CUDASlotInfo 1.2.1 publishes the installed NVK CUDA compatibility version on
 its own IORegistry service. The login helper calls `cuDriverGetVersion` and
 matches a CUDA device to its NVIDIA PCI display device by bus, device and
 function. The helper publishes one unambiguous match on PCI segment 0.
@@ -8,7 +8,7 @@ The LaunchAgent syncs at login, on SDK path changes, and every five minutes.
 
 Use the matching [GeekAudio NVIDIA Metal plugin](https://github.com/GeekAudio/nvidia-macos-driver)
 to show the version under Metal Support in System Information → Graphics/Displays.
-The PCI report keeps the original slot name.
+The helper reads PCI properties for matching. It publishes only on its own service and preserves the original PCI properties, including the slot name.
 
 ## Build and install
 
@@ -58,12 +58,12 @@ and reboot.
 
 ## 简体中文
 
-CUDASlotInfo 1.2 在自己的 IORegistry 服务上发布 NVK CUDA 兼容接口版本。登录程序调用
+CUDASlotInfo 1.2.1 在自己的 IORegistry 服务上发布 NVK CUDA 兼容接口版本。登录程序调用
 `cuDriverGetVersion`，按 PCI 总线、设备号和功能号匹配 PCI 域 0 上唯一的 NVIDIA CUDA 显卡。
 LaunchAgent 在登录、SDK 路径变化时同步，并每五分钟检查一次。
 
 配套的 [GeekAudio NVIDIA Metal 插件](https://github.com/GeekAudio/nvidia-macos-driver)
-在「系统信息 → 图形卡/显示器」的 Metal 支持下方显示版本。PCI 报告保留原始插槽名。
+在「系统信息 → 图形卡/显示器」的 Metal 支持下方显示版本。辅助程序只读取 PCI 属性来匹配设备，版本只发布在自己的服务上。PCI 属性及原始插槽名保持原样。
 
 ### 构建与安装
 
