@@ -1017,10 +1017,11 @@ for script in build-kernel.sh build-host-slice.sh build-jiterator.sh; do
 done
 for file in README.md CMakeLists.txt link_probe.cpp vector_add.cu stage-toolkit.py \
     nvk-cuda-toolkit.cmake nvk-clang-cuda-rules.cmake pytorch_python_smoke.py \
-    pytorch_batchnorm_training.py pytorch_cublas_batched.py pytorch_fp8_sdpa.py \
+    pytorch_batchnorm_training.py pytorch_cublas_batched.py pytorch_fp8_sdpa.py pytorch_native_sdpa.py \
     cmake-4.5.1-darwin-cuda.patch pytorch-v2.8.0-darwin-cuda.patch \
     pytorch_tensorbase_abi_probe.cu cutlass-ad7b2f5-darwin-libcxx.patch \
-    pytorch-v2.8.0-nvk-sm86-only.patch pytorch-v2.8.0-nvk-bf16-batchnorm.patch; do
+    pytorch-v2.8.0-nvk-sm86-only.patch pytorch-v2.8.0-nvk-bf16-batchnorm.patch \
+    pytorch-v2.8.0-nvk-fp8-sdpa.patch; do
     copy_source "cuda/tests/pytorch-toolchain/$file" "tests/pytorch-toolchain/$file"
 done
 copy_source cuda/tests/pytorch-toolchain/run-probe.sh tests/pytorch-toolchain/run-probe.sh 755
@@ -4568,6 +4569,7 @@ for relative_file in \
     tests/pytorch-toolchain/nvk-clang-cuda-rules.cmake \
     tests/pytorch-toolchain/pytorch_python_smoke.py \
     tests/pytorch-toolchain/pytorch_batchnorm_training.py \
+    tests/pytorch-toolchain/pytorch_native_sdpa.py \
     tests/pytorch-toolchain/pytorch_fp8_sdpa.py \
     tests/pytorch-toolchain/pytorch_cublas_batched.py \
     tests/pytorch-toolchain/cmake-4.5.1-darwin-cuda.patch \
@@ -4575,6 +4577,7 @@ for relative_file in \
     tests/pytorch-toolchain/pytorch_tensorbase_abi_probe.cu \
     tests/pytorch-toolchain/cutlass-ad7b2f5-darwin-libcxx.patch \
     tests/pytorch-toolchain/pytorch-v2.8.0-nvk-sm86-only.patch \
+    tests/pytorch-toolchain/pytorch-v2.8.0-nvk-fp8-sdpa.patch \
     tests/pytorch-toolchain/pytorch-v2.8.0-nvk-bf16-batchnorm.patch \
     tests/pytorch-aten/lazy-nvrtc-darwin.patch \
     tests/pytorch-aten/verify-jiterator.py \

@@ -1,0 +1,132 @@
+--- a/aten/src/ATen/native/transformers/attention.cpp
++++ b/aten/src/ATen/native/transformers/attention.cpp
+@@ -554,7 +554,34 @@
+
+ std::optional<Tensor> convert_boolean_attn_mask(const std::optional<Tensor>& attn_mask, caffe2::TypeMeta dtype) {
+   return convert_boolean_attn_mask_(attn_mask, dtype, -std::numeric_limits<double>::infinity());
++}
++
++#if defined(__APPLE__)
++namespace {
++
++bool is_darwin_cuda_fp8_sdpa_type(at::ScalarType dtype) {
++  return dtype == at::kFloat8_e4m3fn || dtype == at::kFloat8_e5m2;
++}
++
++std::optional<Tensor> prepare_darwin_cuda_fp8_sdpa_mask(
++    const std::optional<Tensor>& attn_mask) {
++  if (!attn_mask.has_value()) {
++    return std::nullopt;
++  }
++  if (attn_mask->scalar_type() == at::kBool) {
++    // E4M3FN has no infinity encoding. Build -inf sentinels in FP32 instead.
++    return convert_boolean_attn_mask(
++        attn_mask, c10::scalarTypeToTypeMeta(at::kFloat));
++  }
++  if (is_darwin_cuda_fp8_sdpa_type(attn_mask->scalar_type())) {
++    // Keep the mask on its CUDA device while matching the FP32 math path.
++    return attn_mask->to(at::kFloat);
++  }
++  return attn_mask;
+ }
++
++} // namespace
++#endif
+
+ // alternate version to workaround -inf issue with cuDNN
+ // TODO(eqy): delete this when cuDNN -inf issue is resolved
+@@ -734,7 +761,16 @@
+   const auto query_device_type = query_.device().type();
+   const auto backend = static_cast<SDPBackend>(choice_int);
+   const auto convert_attn_func = backend != SDPBackend::cudnn_attention ? convert_boolean_attn_mask : convert_boolean_attn_mask_cudnn;
++#if defined(__APPLE__)
++  const bool use_darwin_cuda_fp8_math =
++      backend == SDPBackend::math && query_.is_cuda() &&
++      is_darwin_cuda_fp8_sdpa_type(query_.scalar_type());
++  auto attn_mask = use_darwin_cuda_fp8_math
++      ? prepare_darwin_cuda_fp8_sdpa_mask(attn_mask_)
++      : convert_attn_func(attn_mask_, query_.dtype());
++#else
+   auto attn_mask = convert_attn_func(attn_mask_, query_.dtype());
++#endif
+   switch (backend) {
+     case SDPBackend::cudnn_attention: {
+       bool compute_logsumexp = should_compute_logsumexp(query_, key, value);
+@@ -846,28 +882,59 @@
+   }
+   auto& ctx = at::globalContext();
+   auto origin_dtype = query_.scalar_type();
++#if defined(__APPLE__)
++  const bool use_darwin_cuda_fp8_math =
++      query_.is_cuda() && is_darwin_cuda_fp8_sdpa_type(origin_dtype);
++  if (use_darwin_cuda_fp8_math) {
++    TORCH_CHECK(
++        !query_.is_nested() && !key.is_nested() && !value.is_nested() &&
++            query_.layout() == at::kStrided && key.layout() == at::kStrided &&
++            value.layout() == at::kStrided,
++        "Darwin CUDA FP8 scaled_dot_product_attention supports dense strided Q/K/V only");
++    TORCH_CHECK(
++        key.scalar_type() == origin_dtype && value.scalar_type() == origin_dtype,
++        "Darwin CUDA FP8 scaled_dot_product_attention requires Q/K/V to use the same FP8 dtype");
++    TORCH_CHECK(
++        dropout_p == 0.0,
++        "Darwin CUDA FP8 scaled_dot_product_attention is inference-only and requires dropout_p=0");
++    TORCH_CHECK(
++        !at::GradMode::is_enabled() ||
++            (!query_.requires_grad() && !key.requires_grad() && !value.requires_grad() &&
++             (!attn_mask_.has_value() || !attn_mask_->requires_grad())),
++        "Darwin CUDA FP8 scaled_dot_product_attention does not support autograd");
++  }
++#endif
+   // Keep query, key, value in high precision for accuracy
+   // NestedTensor reports issues for backward with autograd so disabled: must be
+   // contiguous to get buffer.
+-  auto query_acc = !ctx.allowFP16BF16ReductionMathSDP() &&
+-          (query_.scalar_type() == at::kHalf ||
+-           query_.scalar_type() == at::kBFloat16) &&
+-          !query_.is_nested()
+-      ? query_.to(at::kFloat)
+-      : query_;
+-  auto key_acc = !ctx.allowFP16BF16ReductionMathSDP() &&
+-          (key.scalar_type() == at::kHalf ||
+-           key.scalar_type() == at::kBFloat16) &&
+-          !key.is_nested()
+-      ? key.to(at::kFloat)
+-      : key;
+-  auto value_acc = !ctx.allowFP16BF16ReductionMathSDP() &&
+-          (value.scalar_type() == at::kHalf ||
+-           value.scalar_type() == at::kBFloat16) &&
+-          !value.is_nested()
+-      ? value.to(at::kFloat)
+-      : value;
++  auto promote_to_fp32 = [&ctx
++#if defined(__APPLE__)
++      , use_darwin_cuda_fp8_math
++#endif
++  ](const Tensor& input) {
++    const bool promote_half_bfloat =
++        !ctx.allowFP16BF16ReductionMathSDP() &&
++        (input.scalar_type() == at::kHalf ||
++         input.scalar_type() == at::kBFloat16);
++#if defined(__APPLE__)
++    const bool promote = promote_half_bfloat || use_darwin_cuda_fp8_math;
++#else
++    const bool promote = promote_half_bfloat;
++#endif
++    return promote && !input.is_nested() ? input.to(at::kFloat) : input;
++  };
++  auto query_acc = promote_to_fp32(query_);
++  auto key_acc = promote_to_fp32(key);
++  auto value_acc = promote_to_fp32(value);
+   auto attn_mask = attn_mask_;
++#if defined(__APPLE__)
++  if (use_darwin_cuda_fp8_math) {
++    // Standard unscaled SDPA: consume quantized Q/K/V in FP32, compute scores,
++    // softmax and weighted values in FP32, then round output once to FP8.
++    // This API has no cuDNN FP8 scale/descale arguments.
++    attn_mask = prepare_darwin_cuda_fp8_sdpa_mask(attn_mask);
++  }
++#endif
+   // Naive, composite implementation defined here.
+
+   // Scale q, k before matmul for stability see https://tinyurl.com/sudb9s96 for

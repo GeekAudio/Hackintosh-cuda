@@ -250,3 +250,28 @@ PyTorch's `CUDA::nvtx3` interface target also carries the include directory
 for the real NVIDIA NVTX3 headers. The CMake dependency check validates
 `nvtx3/nvtx3.hpp`, including when `nvtx3_dir` already exists in the cache, so
 CUDA profiler sources use the vendor implementation rather than a stub.
+
+### Native FP8 scaled dot-product attention
+
+The Darwin CUDA build of PyTorch 2.8.0 can run standard
+`torch.nn.functional.scaled_dot_product_attention` on dense E4M3FN or E5M2
+CUDA tensors on the RTX 3080. Apply the following source patch alongside
+the Darwin build patches above, then rebuild PyTorch. The application uses
+the regular function with PyTorch's default backend selection.
+
+```sh
+probe_dir="$CUDA_SDK/tests/pytorch-toolchain"
+git -C "$PYTORCH_SOURCE" apply "$probe_dir/pytorch-v2.8.0-nvk-fp8-sdpa.patch"
+# After building PyTorch, run with its Python interpreter and the matching SDK.
+python3 "$probe_dir/pytorch_native_sdpa.py"
+```
+
+The ATen math backend converts Q/K/V to FP32 on the GPU and rounds the
+output once to the input FP8 format. This inference path requires matching
+Q/K/V types and zero dropout. Boolean masks use FP32 negative infinity.
+The probe checks causal attention, custom scale, additive and boolean masks,
+and grouped-query decoding with 32 query heads, 8 KV heads and 1024 history
+tokens. Its fixed-shape CUDA Graph reads new input on each replay. The FP8
+checks compare output bytes against independently evaluated CPU attention.
+The separately packaged `pytorch_fp8_sdpa.py` exercises cuDNN's explicit
+graph interface with its own scale/descale tensors.

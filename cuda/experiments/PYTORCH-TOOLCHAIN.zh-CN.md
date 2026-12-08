@@ -138,3 +138,24 @@ PYTHONPATH="$TORCH_PYTHON_ROOT" python3 \
 PyTorch CUDA 规则默认地设置 `NVK_CUDA_HOST_ABI_COMPAT_VERSION=17` 来匹配 PyTorch CXX 对象所使用的苹果Clang 编译器的 C++ ABI。 包装器仅将此设置传送到主机前端。 为不同的主机编译器明确设置变量。 带有完整的 PyTorch 检出，用 `-DTRY_PYTORCH_HOST_ABI=ON` 配置探测器，并构建 `pytorch_tensorbase_abi_probe` 对象以检查 `TensorBase::const_data_ptr` 符号。
 
 PyTorch `CUDA::nvtx3` 接口目标还包含真实 NVIDIA NVTX3头文件的目录。 CMake 依赖性检查验证 `nvtx3/nvtx3.hpp`, 包括当 `nvtx3_dir` 已经在缓存中时，所以 CUDA 配置文件源使用供应商执行而不是根根。
+
+### PyTorch 默认入口的 FP8 缩放点积注意力
+
+在 RTX 3080 上，Darwin CUDA 版 PyTorch 2.8.0 可对 E4M3FN 或 E5M2 稠密 CUDA 张量
+直接调用 `torch.nn.functional.scaled_dot_product_attention`。在上文的 Darwin 构建
+补丁基础上应用以下源码补丁，并重新构建 PyTorch。应用按常规调用函数，由 PyTorch
+默认选择后端。
+
+```sh
+probe_dir="$CUDA_SDK/tests/pytorch-toolchain"
+git -C "$PYTORCH_SOURCE" apply "$probe_dir/pytorch-v2.8.0-nvk-fp8-sdpa.patch"
+# 构建 PyTorch 后，使用该构建的 Python 解释器及配套 SDK 运行。
+python3 "$probe_dir/pytorch_native_sdpa.py"
+```
+
+ATen 数学后端在 GPU 上将 Q/K/V 转为 FP32 计算，输出时舍入一次，转回输入的 FP8 格式。
+这条推理路径要求 Q/K/V 类型一致、dropout 为零。布尔掩码用 FP32 负无穷表示遮挡位置。
+测试覆盖因果注意力、自定义缩放、加性和布尔掩码，以及 32 个查询头、8 个 KV 头、
+1024 个历史 token 的分组查询解码。固定形状的 CUDA Graph 在每次重放时读取新输入。
+测试逐字节比对 GPU 的 FP8 输出与独立 CPU 参考。另附的 `pytorch_fp8_sdpa.py`
+用于验证显式传入缩放张量的 cuDNN 图接口。
