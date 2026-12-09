@@ -5180,6 +5180,181 @@ static cudnnBackendDescriptor_t make_softmax_operation(
     return operation;
 }
 
+static int run_backend_equal_shape_singleton_reduction(
+    cudnnReduceTensorOp_t reduce_operation)
+{
+    const int64_t dimensions[4] = {1, 2, 1, 3};
+    const int64_t strides[4] = {8, 4, 4, 1};
+    const int64_t uid_x = 9851, uid_y = 9857;
+    const float sentinel = -913.25f;
+    float input[8] = {-2.0f, 0.5f, 3.0f, sentinel,
+                      -4.0f, NAN, 6.5f, sentinel};
+    float output[8];
+    GraphResources resources = {0};
+    cudnnHandle_t handle = NULL;
+    cudaStream_t stream = NULL;
+    cudnnBackendDescriptor_t x = NULL, y = NULL, reduction = NULL;
+    cudnnBackendDescriptor_t operation = NULL, graph = NULL, plan = NULL;
+    cudnnBackendDescriptor_t pack = NULL;
+    void *device_x = NULL, *device_y = NULL, *workspace = NULL;
+    size_t workspace_size = 0;
+    int passed = 0;
+    const cudnnDataType_t compute_type = CUDNN_DATA_FLOAT;
+    const bool deterministic = true;
+
+    for (size_t index = 0; index < 8; ++index)
+        output[index] = sentinel;
+    CHECK_CUDNN(cudnnCreate(&handle));
+    CHECK_CUDA(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    CHECK_CUDNN(cudnnSetStream(handle, stream));
+    x = make_tensor_ranked(&resources, uid_x, dimensions, strides, 4, false);
+    y = make_tensor_ranked(&resources, uid_y, dimensions, strides, 4, false);
+    if (!x || !y)
+        goto cleanup;
+    CHECK_CUDNN(create_descriptor(&resources, CUDNN_BACKEND_REDUCTION_DESCRIPTOR,
+                                  &reduction));
+    SET_ATTRIBUTE(reduction, CUDNN_ATTR_REDUCTION_OPERATOR,
+                  CUDNN_TYPE_REDUCTION_OPERATOR_TYPE, 1, &reduce_operation);
+    SET_ATTRIBUTE(reduction, CUDNN_ATTR_REDUCTION_COMP_TYPE,
+                  CUDNN_TYPE_DATA_TYPE, 1, &compute_type);
+    SET_ATTRIBUTE(reduction, CUDNN_ATTR_REDUCTION_IS_DETERMINISTIC,
+                  CUDNN_TYPE_BOOLEAN, 1, &deterministic);
+    FINALIZE(reduction);
+    CHECK_CUDNN(create_descriptor(
+        &resources, CUDNN_BACKEND_OPERATION_REDUCTION_DESCRIPTOR, &operation));
+    SET_ATTRIBUTE(operation, CUDNN_ATTR_OPERATION_REDUCTION_XDESC,
+                  CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &x);
+    SET_ATTRIBUTE(operation, CUDNN_ATTR_OPERATION_REDUCTION_YDESC,
+                  CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &y);
+    SET_ATTRIBUTE(operation, CUDNN_ATTR_OPERATION_REDUCTION_DESC,
+                  CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &reduction);
+    FINALIZE(operation);
+    CHECK_CUDNN(create_descriptor(
+        &resources, CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR, &graph));
+    SET_ATTRIBUTE(graph, CUDNN_ATTR_OPERATIONGRAPH_OPS,
+                  CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &operation);
+    SET_ATTRIBUTE(graph, CUDNN_ATTR_OPERATIONGRAPH_HANDLE, CUDNN_TYPE_HANDLE,
+                  1, &handle);
+    FINALIZE(graph);
+    CHECK_CUDNN(create_engine_zero_plan(&resources, handle, graph, &plan,
+                                        &workspace_size));
+    CHECK_CUDA(cudaMalloc(&device_x, sizeof(input)));
+    CHECK_CUDA(cudaMalloc(&device_y, sizeof(output)));
+    CHECK_CUDA(cudaMemcpy(device_x, input, sizeof(input), cudaMemcpyHostToDevice));
+    CHECK_CUDA(cudaMemcpy(device_y, output, sizeof(output), cudaMemcpyHostToDevice));
+    if (workspace_size)
+        CHECK_CUDA(cudaMalloc(&workspace, workspace_size));
+    {
+        const int64_t uids[2] = {uid_x, uid_y};
+        void *devices[2] = {device_x, device_y};
+        CHECK_CUDNN(create_graph_variant_pack(&resources, uids, devices, 2,
+                                              workspace, &pack));
+    }
+    CHECK_CUDNN(cudnnBackendExecute(handle, plan, pack));
+    CHECK_CUDA(cudaStreamSynchronize(stream));
+    CHECK_CUDA(cudaMemcpy(output, device_y, sizeof(output),
+                          cudaMemcpyDeviceToHost));
+    for (int channel = 0; channel < 2; ++channel) {
+        for (int width = 0; width < 3; ++width) {
+            const int offset = channel * 4 + width;
+            const float expected = input[offset];
+            if (isnan(expected)) {
+                if (!isnan(output[offset]))
+                    goto cleanup;
+            } else if (fabsf(output[offset] - expected) > 1.0e-6f) {
+                fprintf(stderr,
+                        "Backend singleton reduction op %d at (%d,%d): got %.9g, expected %.9g\n",
+                        (int)reduce_operation, channel, width,
+                        output[offset], expected);
+                goto cleanup;
+            }
+        }
+    }
+    if (output[3] != sentinel || output[7] != sentinel)
+        goto cleanup;
+    printf("PASS cuDNN Backend equal-shape singleton reduction op %d, NaN and pitched guards\n",
+           (int)reduce_operation);
+    passed = 1;
+cleanup:
+    if (!passed)
+        fprintf(stderr, "cuDNN Backend singleton reduction fixture failed for op %d\n",
+                (int)reduce_operation);
+    if (device_y)
+        (void)cudaFree(device_y);
+    if (device_x)
+        (void)cudaFree(device_x);
+    if (workspace)
+        (void)cudaFree(workspace);
+    destroy_descriptors(&resources);
+    if (handle)
+        (void)cudnnDestroy(handle);
+    if (stream)
+        (void)cudaStreamDestroy(stream);
+    return passed;
+}
+
+static int test_backend_equal_shape_without_singleton_is_rejected(void)
+{
+    const int64_t dimensions[4] = {2, 2, 2, 2};
+    const int64_t strides[4] = {8, 4, 2, 1};
+    const int64_t uid_x = 9863, uid_y = 9869;
+    GraphResources resources = {0};
+    cudnnHandle_t handle = NULL;
+    cudnnBackendDescriptor_t x = NULL, y = NULL, reduction = NULL;
+    cudnnBackendDescriptor_t operation = NULL, graph = NULL;
+    const cudnnReduceTensorOp_t reduce_operation = CUDNN_REDUCE_TENSOR_ADD;
+    const cudnnDataType_t compute_type = CUDNN_DATA_FLOAT;
+    const bool deterministic = true;
+    cudnnStatus_t status = CUDNN_STATUS_INTERNAL_ERROR;
+    int passed = 0;
+
+    CHECK_CUDNN(cudnnCreate(&handle));
+    x = make_tensor_ranked(&resources, uid_x, dimensions, strides, 4, false);
+    y = make_tensor_ranked(&resources, uid_y, dimensions, strides, 4, false);
+    if (!x || !y)
+        goto cleanup;
+    CHECK_CUDNN(create_descriptor(&resources, CUDNN_BACKEND_REDUCTION_DESCRIPTOR,
+                                  &reduction));
+    SET_ATTRIBUTE(reduction, CUDNN_ATTR_REDUCTION_OPERATOR,
+                  CUDNN_TYPE_REDUCTION_OPERATOR_TYPE, 1, &reduce_operation);
+    SET_ATTRIBUTE(reduction, CUDNN_ATTR_REDUCTION_COMP_TYPE,
+                  CUDNN_TYPE_DATA_TYPE, 1, &compute_type);
+    SET_ATTRIBUTE(reduction, CUDNN_ATTR_REDUCTION_IS_DETERMINISTIC,
+                  CUDNN_TYPE_BOOLEAN, 1, &deterministic);
+    FINALIZE(reduction);
+    CHECK_CUDNN(create_descriptor(
+        &resources, CUDNN_BACKEND_OPERATION_REDUCTION_DESCRIPTOR, &operation));
+    SET_ATTRIBUTE(operation, CUDNN_ATTR_OPERATION_REDUCTION_XDESC,
+                  CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &x);
+    SET_ATTRIBUTE(operation, CUDNN_ATTR_OPERATION_REDUCTION_YDESC,
+                  CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &y);
+    SET_ATTRIBUTE(operation, CUDNN_ATTR_OPERATION_REDUCTION_DESC,
+                  CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &reduction);
+    FINALIZE(operation);
+    CHECK_CUDNN(create_descriptor(
+        &resources, CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR, &graph));
+    SET_ATTRIBUTE(graph, CUDNN_ATTR_OPERATIONGRAPH_OPS,
+                  CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &operation);
+    SET_ATTRIBUTE(graph, CUDNN_ATTR_OPERATIONGRAPH_HANDLE, CUDNN_TYPE_HANDLE,
+                  1, &handle);
+    status = cudnnBackendFinalize(graph);
+    if (status != CUDNN_STATUS_BAD_PARAM) {
+        fprintf(stderr,
+                "equal-shape Backend reduction without singleton dimensions should reject with BAD_PARAM, got %d\n",
+                (int)status);
+        goto cleanup;
+    }
+    puts("PASS cuDNN Backend rejects equal-shape reduction without singleton axes");
+    passed = 1;
+cleanup:
+    if (!passed)
+        fprintf(stderr, "cuDNN Backend no-singleton reduction rejection failed\n");
+    destroy_descriptors(&resources);
+    if (handle)
+        (void)cudnnDestroy(handle);
+    return passed;
+}
+
 static int run_backend_softmax(bool has_stats, bool has_max, bool has_sum,
                                bool stats_log2, bool graph_replay,
                                SoftmaxSinkMode sink_mode)
@@ -5756,7 +5931,10 @@ int main(void)
                              kSoftmaxSinkFinite) ||
         !run_backend_softmax(true, true, true, false, false,
                              kSoftmaxSinkNegativeInfinity) ||
-        !run_backend_pointwise_nan_control())
+        !run_backend_pointwise_nan_control() ||
+        !run_backend_equal_shape_singleton_reduction(CUDNN_REDUCE_TENSOR_ADD) ||
+        !run_backend_equal_shape_singleton_reduction(CUDNN_REDUCE_TENSOR_MAX) ||
+        !test_backend_equal_shape_without_singleton_is_rejected())
         return EXIT_FAILURE;
     return EXIT_SUCCESS;
 }

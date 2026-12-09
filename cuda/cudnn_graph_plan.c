@@ -3651,7 +3651,7 @@ static cudnnStatus_t validate_reduction_node(
 
     uint64_t output_elements = 1;
     uint64_t reduction_elements = 1;
-    bool has_reduced_axis = false;
+    bool has_singleton_axis = false;
     for (int axis = 0; axis < node->x.rank; ++axis) {
         const int64_t input_extent = node->x.dimensions[axis];
         const int64_t output_extent = node->y.dimensions[axis];
@@ -3663,17 +3663,21 @@ static cudnnStatus_t validate_reduction_node(
             return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
         if (output_extent != input_extent && output_extent != 1)
             return CUDNN_STATUS_BAD_PARAM_SHAPE_MISMATCH;
+        has_singleton_axis |= output_extent == 1;
         if (output_elements > max_elements / (uint64_t)output_extent)
             return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
         output_elements *= (uint64_t)output_extent;
         if (output_extent == 1 && input_extent > 1) {
-            has_reduced_axis = true;
             if (reduction_elements > max_elements / (uint64_t)input_extent)
                 return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
             reduction_elements *= (uint64_t)input_extent;
         }
     }
-    if (!has_reduced_axis)
+    /* A singleton output dimension is a reduction axis even when the
+     * corresponding input extent is also one. In that case the operation
+     * still reduces one value; keep the ordinary kernel path and operation
+     * semantics rather than treating it as an unsupported no-op. */
+    if (!has_singleton_axis)
         return CUDNN_STATUS_BAD_PARAM;
     return CUDNN_STATUS_SUCCESS;
 }
@@ -4442,7 +4446,7 @@ static bool candidate_is_last_axis_row_reduction(
         y->view.rank != x->view.rank ||
         x->view.data_type != CUDNN_DATA_FLOAT ||
         y->view.data_type != CUDNN_DATA_FLOAT ||
-        x->view.dimensions[x->view.rank - 1] <= 1 ||
+        x->view.dimensions[x->view.rank - 1] < 1 ||
         y->view.dimensions[y->view.rank - 1] != 1)
         return false;
     for (int axis = 0; axis < x->view.rank - 1; ++axis)

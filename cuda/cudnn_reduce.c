@@ -127,26 +127,27 @@ static cudnnStatus_t reduce_problem_init(
 
   uint64_t output_elements = 1;
   uint64_t reduction_elements = 1;
-  bool has_reduced_axis = false;
+  bool has_singleton_axis = false;
   for (size_t axis = 0; axis < NVK_CUDNN_REDUCE_RANK; ++axis) {
     const uint32_t input_extent = (uint32_t)problem->input.dimensions[axis];
     const uint32_t output_extent = (uint32_t)problem->output.dimensions[axis];
+    const bool actual_axis = problem->input.rank == 5 || axis != 2;
     if (output_extent != input_extent && output_extent != 1)
       return CUDNN_STATUS_BAD_PARAM_SHAPE_MISMATCH;
+    has_singleton_axis |= actual_axis && output_extent == 1;
     if (output_elements > CUDNN_REDUCE_MAX_ELEMENTS / output_extent)
       return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
     output_elements *= output_extent;
     problem->reduction_dimensions[axis] =
         output_extent == 1 && input_extent > 1 ? input_extent : 1;
     if (problem->reduction_dimensions[axis] > 1) {
-      has_reduced_axis = true;
       if (reduction_elements >
           CUDNN_REDUCE_MAX_ELEMENTS / problem->reduction_dimensions[axis])
         return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
       reduction_elements *= problem->reduction_dimensions[axis];
     }
   }
-  if (!has_reduced_axis)
+  if (!has_singleton_axis)
     return CUDNN_STATUS_BAD_PARAM;
   problem->output_elements = output_elements;
   problem->reduction_elements = reduction_elements;
@@ -335,7 +336,7 @@ cudnnStatus_t nvk_cudnn_reduce_graph_launch(
   memset(&params, 0, sizeof(params));
   uint64_t output_elements = 1;
   uint64_t reduction_elements = 1;
-  bool has_reduced_axis = false;
+  bool has_singleton_axis = false;
   for (size_t axis = 0; axis < NVK_CUDNN_REDUCE_RANK; ++axis) {
     const bool present = axis < (size_t)rank;
     const uint32_t x_extent =
@@ -348,6 +349,7 @@ cudnnStatus_t nvk_cudnn_reduce_graph_launch(
         present ? (uint32_t)y_strides[axis] : 0u;
     if (x_extent != y_extent && y_extent != 1u)
       return CUDNN_STATUS_BAD_PARAM_SHAPE_MISMATCH;
+    has_singleton_axis |= present && y_extent == 1u;
     if (output_elements > CUDNN_REDUCE_MAX_ELEMENTS / y_extent)
       return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
     output_elements *= y_extent;
@@ -355,7 +357,6 @@ cudnnStatus_t nvk_cudnn_reduce_graph_launch(
                                         ? x_extent
                                         : 1u;
     if (reduced_extent > 1u) {
-      has_reduced_axis = true;
       if (reduction_elements >
           CUDNN_REDUCE_MAX_ELEMENTS / reduced_extent)
         return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
@@ -367,7 +368,10 @@ cudnnStatus_t nvk_cudnn_reduce_graph_launch(
     params.y_strides[axis] = y_stride;
     params.reduce_dimensions[axis] = reduced_extent;
   }
-  if (!has_reduced_axis)
+  /* A singleton output dimension is a reduction axis even when the input
+   * extent is also one. Keep this on the normal reduction kernel path with
+   * reduce_elements == 1 so the operation and NaN policies remain intact. */
+  if (!has_singleton_axis)
     return CUDNN_STATUS_BAD_PARAM;
 
   status = reduce_validate_device_pointer(x, x_span_bytes, x_element_bytes);

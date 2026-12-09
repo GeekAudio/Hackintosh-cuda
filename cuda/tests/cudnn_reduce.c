@@ -179,6 +179,153 @@ static int configure_reduce(cudnnReduceTensorDescriptor_t descriptor,
       CUDNN_REDUCE_TENSOR_NO_INDICES, CUDNN_32BIT_INDICES);
 }
 
+static int run_equal_shape_singleton_reduction(
+    cudnnHandle_t handle, cudnnTensorDescriptor_t input_desc,
+    cudnnTensorDescriptor_t output_desc,
+    cudnnReduceTensorDescriptor_t reduce_desc, float *device_input,
+    float *device_output) {
+  const int dimensions[4] = {1, 2, 1, 3};
+  const int input_strides[4] = {6, 3, 3, 1};
+  const int output_strides[4] = {8, 4, 4, 1};
+  const float input[6] = {-2.0f, 0.5f, 3.0f, -4.0f, 5.0f, -6.5f};
+  const cudnnReduceTensorOp_t operations[2] = {
+      CUDNN_REDUCE_TENSOR_ADD, CUDNN_REDUCE_TENSOR_NORM1};
+  const float alphas[2] = {0.5f, -0.75f};
+  const float betas[2] = {-0.25f, 0.375f};
+  float output[14];
+
+  CHECK_CUDNN(cudnnSetTensorNdDescriptor(input_desc, CUDNN_DATA_FLOAT, 4,
+                                        dimensions, input_strides));
+  CHECK_CUDNN(cudnnSetTensorNdDescriptor(output_desc, CUDNN_DATA_FLOAT, 4,
+                                         dimensions, output_strides));
+  CHECK_CUDA(cudaMemcpy(device_input, input, sizeof(input),
+                        cudaMemcpyHostToDevice));
+
+  for (size_t operation_index = 0; operation_index < 2; ++operation_index) {
+    const float alpha = alphas[operation_index];
+    const float beta = betas[operation_index];
+    CHECK_CUDNN(configure_reduce(reduce_desc, operations[operation_index],
+                                 CUDNN_NOT_PROPAGATE_NAN));
+    for (size_t index = 0; index < 14; ++index)
+      output[index] = 913.0f;
+    for (int channel = 0; channel < 2; ++channel)
+      for (int width = 0; width < 3; ++width)
+        output[channel * 4 + width] =
+            0.25f * (float)(1 + channel * 3 + width);
+    CHECK_CUDA(cudaMemcpy(device_output, output, sizeof(output),
+                          cudaMemcpyHostToDevice));
+    CHECK_CUDNN(cudnnReduceTensor(
+        handle, reduce_desc, NULL, 0, NULL, 0, &alpha, input_desc,
+        device_input, &beta, output_desc, device_output));
+    CHECK_CUDA(cudaDeviceSynchronize());
+    CHECK_CUDA(cudaMemcpy(output, device_output, sizeof(output),
+                          cudaMemcpyDeviceToHost));
+    for (int channel = 0; channel < 2; ++channel) {
+      for (int width = 0; width < 3; ++width) {
+        const int offset = channel * 4 + width;
+        const float value = input[channel * 3 + width];
+        const float reduced = operations[operation_index] ==
+                                      CUDNN_REDUCE_TENSOR_NORM1
+                                  ? fabsf(value)
+                                  : value;
+        const float prior = 0.25f * (float)(1 + channel * 3 + width);
+        const float expected = alpha * reduced + beta * prior;
+        REQUIRE(close_enough(output[offset], expected),
+                "equal-shape singleton op %d at (%d,%d): got %.9g, expected %.9g",
+                (int)operations[operation_index], channel, width,
+                output[offset], expected);
+      }
+    }
+    for (int index = 0; index < 14; ++index)
+      if (index != 0 && index != 1 && index != 2 && index != 4 && index != 5 &&
+          index != 6)
+        REQUIRE(output[index] == 913.0f,
+                "equal-shape singleton op %d overwrote output padding %d",
+                (int)operations[operation_index], index);
+  }
+
+  CHECK_CUDNN(configure_reduce(reduce_desc, CUDNN_REDUCE_TENSOR_MAX,
+                               CUDNN_PROPAGATE_NAN));
+  float nan_input[6];
+  memcpy(nan_input, input, sizeof(nan_input));
+  nan_input[4] = NAN;
+  for (size_t index = 0; index < 14; ++index)
+    output[index] = 913.0f;
+  CHECK_CUDA(cudaMemcpy(device_input, nan_input, sizeof(nan_input),
+                        cudaMemcpyHostToDevice));
+  CHECK_CUDA(cudaMemcpy(device_output, output, sizeof(output),
+                        cudaMemcpyHostToDevice));
+  const float alpha = 1.0f;
+  const float beta = 0.0f;
+  CHECK_CUDNN(cudnnReduceTensor(handle, reduce_desc, NULL, 0, NULL, 0,
+                                &alpha, input_desc, device_input, &beta,
+                                output_desc, device_output));
+  CHECK_CUDA(cudaDeviceSynchronize());
+  CHECK_CUDA(cudaMemcpy(output, device_output, sizeof(output),
+                        cudaMemcpyDeviceToHost));
+  REQUIRE(isnan(output[5]),
+          "equal-shape singleton MAX must propagate its NaN input");
+  for (int channel = 0; channel < 2; ++channel)
+    for (int width = 0; width < 3; ++width) {
+      const int offset = channel * 4 + width;
+      const float value = nan_input[channel * 3 + width];
+      if (!isnan(value))
+        REQUIRE(close_enough(output[offset], value),
+                "equal-shape singleton MAX at (%d,%d): got %.9g, expected %.9g",
+                channel, width, output[offset], value);
+    }
+  for (int index = 0; index < 14; ++index)
+    if (index != 0 && index != 1 && index != 2 && index != 4 && index != 5 &&
+        index != 6)
+      REQUIRE(output[index] == 913.0f,
+              "equal-shape singleton MAX overwrote output padding %d", index);
+
+  {
+    const int nonsingleton_dimensions[4] = {2, 2, 2, 2};
+    const int nonsingleton_strides[4] = {8, 4, 2, 1};
+    float nonsingleton_output[16];
+    float *device_nonsingleton_output = NULL;
+    size_t workspace_size = SIZE_MAX;
+    cudnnStatus_t status;
+    CHECK_CUDNN(cudnnSetTensorNdDescriptor(
+        input_desc, CUDNN_DATA_FLOAT, 4, nonsingleton_dimensions,
+        nonsingleton_strides));
+    CHECK_CUDNN(cudnnSetTensorNdDescriptor(
+        output_desc, CUDNN_DATA_FLOAT, 4, nonsingleton_dimensions,
+        nonsingleton_strides));
+    CHECK_CUDNN(configure_reduce(reduce_desc, CUDNN_REDUCE_TENSOR_ADD,
+                                 CUDNN_NOT_PROPAGATE_NAN));
+    status = cudnnGetReductionWorkspaceSize(handle, reduce_desc, input_desc,
+                                            output_desc, &workspace_size);
+    REQUIRE(status == CUDNN_STATUS_BAD_PARAM,
+            "same-shape non-singleton workspace query should reject, got %d",
+            (int)status);
+    for (size_t index = 0; index < 16; ++index)
+      nonsingleton_output[index] = 271.5f;
+    CHECK_CUDA(cudaMalloc((void **)&device_nonsingleton_output,
+                          sizeof(nonsingleton_output)));
+    CHECK_CUDA(cudaMemcpy(device_nonsingleton_output, nonsingleton_output,
+                          sizeof(nonsingleton_output), cudaMemcpyHostToDevice));
+    status = cudnnReduceTensor(handle, reduce_desc, NULL, 0, NULL, 0, &alpha,
+                               input_desc, device_input, &beta, output_desc,
+                               device_nonsingleton_output);
+    REQUIRE(status == CUDNN_STATUS_BAD_PARAM,
+            "same-shape non-singleton reduction should reject, got %d",
+            (int)status);
+    CHECK_CUDA(cudaDeviceSynchronize());
+    CHECK_CUDA(cudaMemcpy(nonsingleton_output, device_nonsingleton_output,
+                          sizeof(nonsingleton_output), cudaMemcpyDeviceToHost));
+    for (size_t index = 0; index < 16; ++index)
+      REQUIRE(nonsingleton_output[index] == 271.5f,
+              "rejected same-shape reduction changed output sentinel at %zu",
+              index);
+    CHECK_CUDA(cudaFree(device_nonsingleton_output));
+  }
+
+  puts("PASS cuDNN classic equal-shape singleton reduction: ADD/NORM1 alpha-beta, MAX NaN, padding, and no-singleton rejection");
+  return 0;
+}
+
 int main(void) {
   cudnnHandle_t handle = NULL;
   cudnnTensorDescriptor_t input_desc = NULL;
@@ -507,6 +654,13 @@ int main(void) {
       handle, reduce_desc, input_desc, output_desc, &indices_size);
   REQUIRE(no_indices_status == CUDNN_STATUS_SUCCESS && indices_size == 0,
           "NO_INDICES should require zero index bytes");
+
+  REQUIRE(!run_equal_shape_singleton_reduction(
+              handle, input_desc, output_desc, reduce_desc, device_input,
+              device_output),
+          "equal-shape singleton reduction regression failed");
+  CHECK_CUDNN(configure_reduce(reduce_desc, CUDNN_REDUCE_TENSOR_MIN,
+                               CUDNN_NOT_PROPAGATE_NAN));
 
   cudnnReduceTensorOp_t got_operation;
   cudnnDataType_t got_compute_type;
