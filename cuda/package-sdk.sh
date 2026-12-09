@@ -534,6 +534,7 @@ required_build_files=(
     fft_double
     fft_plan_many
     fft_xt_workarea
+    cufft_xt_low_precision
     cufft_library_metadata
     cufft_plan_many64_abi
     cufft_plan_many64_gpu
@@ -1025,7 +1026,7 @@ for file in README.md CMakeLists.txt link_probe.cpp vector_add.cu stage-toolkit.
     pytorch-v2.8.0-nvk-sm86-only.patch pytorch-v2.8.0-nvk-bf16-batchnorm.patch \
     pytorch-v2.8.0-nvk-cudnn-seqlen1.patch pytorch-v2.8.0-nvk-fp8-sdpa.patch pytorch-v2.8.0-nvk-scaled-mm.patch \
     pytorch_scaled_mm_fp8.py pytorch_fp8_attention_block.py \
-    pytorch_qwen3_inference.py pytorch_qwen3_pretrained.py; do
+    pytorch_qwen3_inference.py pytorch_qwen3_pretrained.py pytorch_fft_inference.py; do
     copy_source "cuda/tests/pytorch-toolchain/$file" "tests/pytorch-toolchain/$file"
 done
 copy_source cuda/tests/pytorch-toolchain/run-probe.sh tests/pytorch-toolchain/run-probe.sh 755
@@ -1090,6 +1091,7 @@ copy_source cuda/tests/fft.c tests/fft.c
 copy_source cuda/tests/fft_double.c tests/fft_double.c
 copy_source cuda/tests/fft_plan_many.c tests/fft_plan_many.c
 copy_source cuda/tests/fft_xt_workarea.c tests/fft_xt_workarea.c
+copy_source cuda/tests/cufft_xt_low_precision.cpp tests/cufft_xt_low_precision.cpp
 copy_source cuda/tests/cufft_library_metadata.c tests/cufft_library_metadata.c
 copy_source cuda/cufft_rank3_internal.c cuda/cufft_rank3_internal.c
 copy_source cuda/cufft_rank3_internal.h cuda/cufft_rank3_internal.h
@@ -1609,7 +1611,7 @@ for file in curand_philox.cu curand_philox.ptx curand_philox.sm_86.cubin curand_
     copy_source "cuda/kernels/curand/$file" "cuda/kernels/curand/$file"
 done
 copy_source cuda/kernels/curand/rebuild.sh cuda/kernels/curand/rebuild.sh 755
-for fft_file in fft32_abi.h fft64_abi.h fft_embedded_abi.h fft_kernels.cu fft_kernels.ptx fft_kernels.sm_86.cubin README.md; do
+for fft_file in fft32_abi.h fft64_abi.h fft_embedded_abi.h fft_lowp_abi.h fft_kernels.cu fft_kernels.ptx fft_kernels.sm_86.cubin README.md; do
     copy_source "cuda/kernels/cufft/$fft_file" "cuda/kernels/cufft/$fft_file"
 done
 for fft_script in build_cubin.sh build_ptx.sh; do
@@ -3241,15 +3243,22 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cufft_copy_embedded --parameter-size 72 \
     --ptx "$fft_fixture.ptx" --cubin "$fft_fixture.sm_86.cubin" ||
     fail 'cuFFT embedded transfer PTX/cubin ABI verification failed'
+for entry in nvk_cufft_gather_lowp nvk_cufft_scatter_lowp; do
+    python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+        --entry "$entry" --parameter-size 128 \
+        --ptx "$fft_fixture.ptx" --cubin "$fft_fixture.sm_86.cubin" ||
+        fail 'cuFFT low-precision transfer PTX/cubin ABI verification failed'
+done
 for entry in nvk_cufft_bluestein nvk_cufft_bluestein_z; do
     python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
         --entry "$entry" --scalar-widths 8,8,8,4,4,4,4,4 \
         --ptx "$fft_fixture.ptx" --cubin "$fft_fixture.sm_86.cubin" ||
         fail 'cuFFT Bluestein PTX/cubin ABI verification failed'
 done
-verify_sha256 "$fft_fixture.cu" caaa172b036bd9f757035d4192cb847f22526aa5258dd1d54441a06a1f3fc0cf
-verify_sha256 "$fft_fixture.ptx" cf35f595b005177a100a448234c86b846200155157e6859241cf840cb909bdb0
-verify_sha256 "$fft_fixture.sm_86.cubin" 1f5ebc7b35984625e5c3452b78e2cfc6c5975eeb43ca56ab06284741d2af10eb
+verify_sha256 "$REPO_ROOT/cuda/kernels/cufft/fft_lowp_abi.h" 288d656f62de613bcb07379680f20e2117e5d34b1618156d8faae6a6a0ec4e0c
+verify_sha256 "$fft_fixture.cu" 30820ba43faf9cdb7b0dd8a3e1ebc33faa39df01ad01b09f008972ed32fb6eff
+verify_sha256 "$fft_fixture.ptx" 77a1d04750d14ce3811d7f8edd9b2b66e5ec9eda532358aa4a2840d378e8a0eb
+verify_sha256 "$fft_fixture.sm_86.cubin" 0ba575c62bee12bbed1bc72a0311376e782efcb956647ccf9f1ba3fa221fef15
 op_tensor_fixture="$REPO_ROOT/cuda/kernels/cudnn/op_tensor_f32"
 verify_nvptx_fixture "$op_tensor_fixture.ptx" nvk_cudnn_op_tensor_f32
 verify_sha256 "$op_tensor_fixture.ptx" 9a8128187ed6c1dd7d170ba598f2db2c7875749cf8f5876aecbac3e37e76e567
@@ -4513,6 +4522,7 @@ for relative_file in \
     bin/fft_double \
     bin/fft_plan_many \
     bin/fft_xt_workarea \
+    bin/cufft_xt_low_precision \
     bin/cufft_library_metadata \
     bin/cufft_plan_many64_abi \
     bin/cufft_plan_many64_gpu \
@@ -4530,6 +4540,7 @@ for relative_file in \
     tests/fft_double.c \
     tests/fft_plan_many.c \
     tests/fft_xt_workarea.c \
+    tests/cufft_xt_low_precision.cpp \
     tests/cufft_library_metadata.c \
     cuda/cufft_rank3_internal.c \
     cuda/cufft_rank3_internal.h \
@@ -4552,6 +4563,7 @@ for relative_file in \
     include/cufftXt.h \
     cuda/kernels/cufft/fft64_abi.h \
     cuda/kernels/cufft/fft_embedded_abi.h \
+    cuda/kernels/cufft/fft_lowp_abi.h \
     bin/cudnn_op_tensor \
     bin/cudnn_tensor_utilities \
     tests/cudnn_op_tensor.c \
@@ -4610,6 +4622,7 @@ for relative_file in \
     cuda/renderer/nvk-large-cubin-sections.patch \
     cuda/renderer/README.md \
     tests/pytorch-toolchain/pytorch_qwen3_inference.py \
+    tests/pytorch-toolchain/pytorch_fft_inference.py \
     tests/pytorch-toolchain/pytorch_qwen3_pretrained.py \
     tests/pytorch-toolchain/pytorch_scaled_mm_fp8.py \
     tests/pytorch-toolchain/pytorch_cublas_batched.py \

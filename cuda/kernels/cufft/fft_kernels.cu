@@ -1,6 +1,7 @@
 #include "fft32_abi.h"
 #include "fft64_abi.h"
 #include "fft_embedded_abi.h"
+#include "fft_lowp_abi.h"
 
 #include <stdint.h>
 
@@ -695,6 +696,175 @@ extern "C" __global__ void nvk_cufft_copy_embedded(
             break;
         dense_element += step;
     }
+}
+
+static __device__ float nvk_cufft_half_to_float(uint16_t value)
+{
+    float converted;
+    asm("cvt.f32.f16 %0, %1;" : "=f"(converted) : "h"(value));
+    return converted;
+}
+
+static __device__ uint16_t nvk_cufft_float_to_half(float value)
+{
+    uint16_t converted;
+    asm("cvt.rn.f16.f32 %0, %1;" : "=h"(converted) : "f"(value));
+    return converted;
+}
+
+static __device__ float nvk_cufft_bfloat16_to_float(uint16_t value)
+{
+    union {
+        uint32_t bits;
+        float value;
+    } converted = {(uint32_t)value << 16};
+    return converted.value;
+}
+
+static __device__ uint16_t nvk_cufft_float_to_bfloat16(float value)
+{
+    union {
+        uint32_t bits;
+        float value;
+    } source = {0};
+    source.value = value;
+
+    const uint32_t exponent = source.bits & 0x7f800000u;
+    const uint32_t fraction = source.bits & 0x007fffffu;
+    if (exponent == 0x7f800000u && fraction != 0) {
+        uint32_t payload = source.bits >> 16;
+        payload |= 0x0040u;
+        return (uint16_t)payload;
+    }
+
+    const uint32_t round_to_even = 0x7fffu + ((source.bits >> 16) & 1u);
+    return (uint16_t)((source.bits + round_to_even) >> 16);
+}
+
+static __device__ float nvk_cufft_decode_lowp(uint16_t value,
+                                              uint32_t lowp_type)
+{
+    return lowp_type == NVK_CUFFT_LOWP_TYPE_FP16
+        ? nvk_cufft_half_to_float(value)
+        : nvk_cufft_bfloat16_to_float(value);
+}
+
+static __device__ uint16_t nvk_cufft_encode_lowp(float value,
+                                                 uint32_t lowp_type)
+{
+    return lowp_type == NVK_CUFFT_LOWP_TYPE_FP16
+        ? nvk_cufft_float_to_half(value)
+        : nvk_cufft_float_to_bfloat16(value);
+}
+
+static __device__ void nvk_cufft_lowp_copy(
+    const nvk_cufft_lowp_convert_params params, bool gather)
+{
+    if (params.src == 0 || params.dst == 0 || params.batch_count == 0 ||
+        params.src_nx == 0 || params.src_ny == 0 || params.src_nz == 0 ||
+        params.src_nx != params.dst_nx ||
+        params.src_ny != params.dst_ny ||
+        params.src_nz != params.dst_nz ||
+        (params.lowp_type != NVK_CUFFT_LOWP_TYPE_FP16 &&
+         params.lowp_type != NVK_CUFFT_LOWP_TYPE_BF16) ||
+        (params.src_components != 1 && params.src_components != 2) ||
+        params.src_components != params.dst_components ||
+        params.reserved[0] != 0 || params.reserved[1] != 0)
+        return;
+
+    uint64_t plane_size;
+    uint64_t volume;
+    uint64_t total;
+    if (!nvk_cufft_copy_mul_u64(params.src_ny, params.src_nz, &plane_size) ||
+        !nvk_cufft_copy_mul_u64(params.src_nx, plane_size, &volume) ||
+        !nvk_cufft_copy_mul_u64(params.batch_count, volume, &total))
+        return;
+
+    const uint64_t first = (uint64_t)blockIdx.x * (uint64_t)blockDim.x +
+                           (uint64_t)threadIdx.x;
+    const uint64_t step = (uint64_t)gridDim.x * (uint64_t)blockDim.x;
+    if (step == 0)
+        return;
+
+    const uint16_t *src_lowp = (const uint16_t *)(uintptr_t)params.src;
+    uint16_t *dst_lowp = (uint16_t *)(uintptr_t)params.dst;
+    const float *src_float = (const float *)(uintptr_t)params.src;
+    float *dst_float = (float *)(uintptr_t)params.dst;
+    const uint32_t components = params.src_components;
+
+    for (uint64_t element = first; element < total;) {
+        const uint64_t batch = element / volume;
+        const uint64_t local = element % volume;
+        const uint64_t x = local / plane_size;
+        const uint64_t y = (local / params.src_nz) % params.src_ny;
+        const uint64_t z = local % params.src_nz;
+
+        uint64_t src_element;
+        uint64_t dst_element;
+        uint64_t term;
+        if (!nvk_cufft_copy_mul_u64(batch, params.src_batch_distance,
+                                     &src_element) ||
+            !nvk_cufft_copy_mul_u64(x, params.src_x_stride, &term) ||
+            !nvk_cufft_copy_add_u64(src_element, term, &src_element) ||
+            !nvk_cufft_copy_mul_u64(y, params.src_y_stride, &term) ||
+            !nvk_cufft_copy_add_u64(src_element, term, &src_element) ||
+            !nvk_cufft_copy_mul_u64(z, params.src_z_stride, &term) ||
+            !nvk_cufft_copy_add_u64(src_element, term, &src_element) ||
+            !nvk_cufft_copy_mul_u64(batch, params.dst_batch_distance,
+                                     &dst_element) ||
+            !nvk_cufft_copy_mul_u64(x, params.dst_x_stride, &term) ||
+            !nvk_cufft_copy_add_u64(dst_element, term, &dst_element) ||
+            !nvk_cufft_copy_mul_u64(y, params.dst_y_stride, &term) ||
+            !nvk_cufft_copy_add_u64(dst_element, term, &dst_element) ||
+            !nvk_cufft_copy_mul_u64(z, params.dst_z_stride, &term) ||
+            !nvk_cufft_copy_add_u64(dst_element, term, &dst_element)) {
+            if (total - element <= step)
+                break;
+            element += step;
+            continue;
+        }
+
+        uint64_t src_component;
+        uint64_t dst_component;
+        if (!nvk_cufft_copy_mul_u64(src_element, components, &src_component) ||
+            !nvk_cufft_copy_mul_u64(dst_element, components, &dst_component)) {
+            if (total - element <= step)
+                break;
+            element += step;
+            continue;
+        }
+
+        for (uint32_t component = 0; component < components; ++component) {
+            uint64_t src_index;
+            uint64_t dst_index;
+            if (!nvk_cufft_copy_add_u64(src_component, component, &src_index) ||
+                !nvk_cufft_copy_add_u64(dst_component, component, &dst_index))
+                break;
+            if (gather) {
+                dst_float[dst_index] = nvk_cufft_decode_lowp(
+                    src_lowp[src_index], params.lowp_type);
+            } else {
+                dst_lowp[dst_index] = nvk_cufft_encode_lowp(
+                    src_float[src_index], params.lowp_type);
+            }
+        }
+
+        if (total - element <= step)
+            break;
+        element += step;
+    }
+}
+
+extern "C" __global__ void nvk_cufft_gather_lowp(
+    const nvk_cufft_lowp_convert_params params)
+{
+    nvk_cufft_lowp_copy(params, true);
+}
+
+extern "C" __global__ void nvk_cufft_scatter_lowp(
+    const nvk_cufft_lowp_convert_params params)
+{
+    nvk_cufft_lowp_copy(params, false);
 }
 
 // Bluestein's chirp tables are immutable across executions of a plan.

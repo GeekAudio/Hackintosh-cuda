@@ -22,6 +22,8 @@
 | `nvk_cufft_transpose` / `nvk_cufft_transpose_z` | 在二维变换的行、列运算之间交换每个矩阵的两轴。 |
 | `nvk_cufft_permute3d` / `nvk_cufft_permute3d_z` | 重排紧凑 FP32 或 FP64 三维复数数据，使下一个变换轴连续。 |
 | `nvk_cufft_copy_embedded` | 在计划使用的流中收集和分散带行距或交错的实数和复数数据。主机和 GPU 共用 `fft_embedded_abi.h` 中的 72 字节布局。 |
+| `nvk_cufft_gather_lowp` | 将 FP16 或 BF16 存储转换为现有 FFT 阶段使用的 FP32 输入布局。 |
+| `nvk_cufft_scatter_lowp` | 将 FP32 FFT 输出转换为 FP16 或 BF16 存储和指定的输出布局。 |
 
 无后缀入口处理相邻的 FP32 实部和虚部。`_z` 入口采用 `fft64_abi.h` 中的 FP64 布局。
 主机为每个计划生成精度匹配的单位根表。基 2 计划使用位反转和分阶段蝶形内核。
@@ -54,6 +56,55 @@ RTX 3080 测试覆盖 521 点 CPU DFT 数值对照、600 点变换、65,537 点�
 最大尺寸受卷积扩展后的 32 位索引、设备分配和网格上限约束。
 [一维测试](../tests/fft.c) · [多维实数测试](../tests/cufft_plan3d_padded_gpu.c)
 
+<a id="fp16-and-bf16-cufft-xt-constraints"></a>
+### FP16 和 BF16 cuFFT Xt 约束
+
+[CUDA 12.9.1 cuFFT API](https://docs.nvidia.com/cuda/archive/12.9.1/cufft/index.html#half-precision-cufft-transforms)
+规定低精度变换使用 `cufftXtMakePlanMany` 和 `cufftXtExec`。数据类型组合如下：
+
+| 变换 | 输入类型 | 输出类型 | 执行类型 |
+| --- | --- | --- | --- |
+| FP16 C2C | `CUDA_C_16F` | `CUDA_C_16F` | `CUDA_C_16F` |
+| FP16 R2C | `CUDA_R_16F` | `CUDA_C_16F` | `CUDA_C_16F` |
+| FP16 C2R | `CUDA_C_16F` | `CUDA_R_16F` | `CUDA_C_16F` |
+| BF16 C2C | `CUDA_C_16BF` | `CUDA_C_16BF` | `CUDA_C_16BF` |
+| BF16 R2C | `CUDA_R_16BF` | `CUDA_C_16BF` | `CUDA_C_16BF` |
+| BF16 C2R | `CUDA_C_16BF` | `CUDA_R_16BF` | `CUDA_C_16BF` |
+
+CUDA 12.9.1 规定 FP16 最低支持 SM_53、BF16 最低支持 SM_80。这些是 NVIDIA API
+要求，不代表 NVK 对所有架构的兼容承诺。NVK 低精度 Xt 路径目前只在一台 Intel
+x86-64 macOS 主机上的一张 RTX 3080（`sm_86`）完成硬件验证。该路径接受 FP16 或
+BF16 存储，将数据转换到现有 FP32 FFT 阶段和蝶形运算，再把结果转换回 FP16 或
+BF16；蝶形计算本身不是 FP16 或 BF16 算术。已验证路径为单设备，其他 GPU 架构
+尚无低精度测试结果。
+
+CUDA 12.9.1 的限制仍适用：每个变换轴的长度必须是 2 的幂；R2C 和 C2R 的实数
+数据一侧不能使用跨距；不支持多 GPU；单个变换不能超过 40 亿个元素。CUDA 12.9.1
+还注明，FP16 的 1 点变换不能使用大于 1 的 `istride` 或 `ostride`。
+
+RTX 3080 上的直接 cuFFT Xt 测试使用 SDK 自带头文件报告 41 项通过，使用官方
+cuFFT 11.4.1.4 头文件也报告 41 项通过。覆盖 FP16 和 BF16 的 rank 1–3 C2C、R2C、
+C2R，CPU DFT 对照、调用方工作区和指定流、未归一化逆变换、图捕获与回放，以及
+rank 1–3 填充布局的原地 R2C/C2R 和精确边界保护。还检查长度为 1 的变换、FP16
+size-1 跨距计划拒绝、同一计划句柄先拒绝非法尺寸再成功重试、调用方工作区过短
+时拒绝，以及拒绝非 2 的幂尺寸和实数侧跨距。旧版 `fft_xt_workarea` 回归也通过。
+
+PyTorch 2.8 CUDA 客户端的 13 个 FP16/complex32 用例通过，涵盖 rank 1–3、
+`torch.fft.fft/ifft/fftn/rfft/irfft/rfftn/irfftn` 和 16 kHz Hann 窗口的
+`torch.stft`。输入由一个非默认流产生，再经事件依赖交给另一个流执行；结果与
+CPU FP64 参考值比较。STFT 输出形状为 `[1, 257, 97]`，相对 FP64 参考值的最大
+绝对误差为 `0.0078222367`。此 PyTorch 结果不代表支持 BF16 FFT。
+
+在仓库根目录运行以下两条验收命令；第二条需使用链接到 NVK SDK 的 CUDA 版
+PyTorch 2.8 环境：
+
+```sh
+make -C cuda test-cufft-low-precision
+python3 cuda/tests/pytorch-toolchain/pytorch_fft_inference.py --device cuda:0
+```
+
+两条命令均可在已验证的 sm_86 环境中复测。第一条运行 FP16/BF16 Xt 直接测试，
+第二条运行 CUDA 版 PyTorch 2.8 客户端。
 <a id="rebuild"></a>
 
 ## 重新构建
@@ -72,9 +123,10 @@ FFT 为 sm_86 选择 PTX 7.1。生成 cubin 无需 GPU。
 
 SHA-256 校验值
 
-- CUDA 源码为 `caaa172b036bd9f757035d4192cb847f22526aa5258dd1d54441a06a1f3fc0cf`
-- 双精度复数 ABI 头文件为 `4d5951092977a02dd3e81c82be8eb5217492f21ce083cb8e6415a6fe8594c1a2`
-- PTX为 `cf35f595b005177a100a448234c86b846200155157e6859241cf840cb909bdb0`
-- sm_86 cubin为 `1f5ebc7b35984625e5c3452b78e2cfc6c5975eeb43ca56ab06284741d2af10eb`
-
-- 嵌入布局 ABI 头文件 `3859b103d13b14191286a2387840bf637614fbcc7d49d1367dfa1710bf14b78d`
+- CUDA 源码 `fft_kernels.cu`：`30820ba43faf9cdb7b0dd8a3e1ebc33faa39df01ad01b09f008972ed32fb6eff`
+- FP32 ABI 头文件 `fft32_abi.h`：`54a2a4fdfb68cd625904a721f38f12798d975e94c5cabe1a56945db7593fdffc`
+- 双精度复数 ABI 头文件 `fft64_abi.h`：`4d5951092977a02dd3e81c82be8eb5217492f21ce083cb8e6415a6fe8594c1a2`
+- 嵌入布局 ABI 头文件 `fft_embedded_abi.h`：`3859b103d13b14191286a2387840bf637614fbcc7d49d1367dfa1710bf14b78d`
+- 低精度 ABI 头文件 `fft_lowp_abi.h`：`288d656f62de613bcb07379680f20e2117e5d34b1618156d8faae6a6a0ec4e0c`
+- PTX `fft_kernels.ptx`：`77a1d04750d14ce3811d7f8edd9b2b66e5ec9eda532358aa4a2840d378e8a0eb`
+- sm_86 cubin：`0ba575c62bee12bbed1bc72a0311376e782efcb956647ccf9f1ba3fa221fef15`

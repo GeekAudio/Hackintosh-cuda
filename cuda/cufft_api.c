@@ -5,6 +5,7 @@
 #include "cufft_rank3_internal.h"
 #include "cufft_estimate_internal.h"
 #include "kernels/cufft/fft_embedded_abi.h"
+#include "kernels/cufft/fft_lowp_abi.h"
 
 #include <dlfcn.h>
 #include <limits.h>
@@ -92,6 +93,11 @@ cufftResult CUFFTAPI nvk_cufft_xt_make_plan_many_impl(
     long long int, cudaDataType, long long int, size_t *, cudaDataType);
 cufftResult CUFFTAPI nvk_cufft_xt_exec_impl(
     cufftHandle, void *, void *, int);
+static cufftResult execute_real_to_complex(cufftHandle, void *, void *, cufftType);
+static cufftResult execute_complex_to_real(cufftHandle, void *, void *, cufftType);
+static bool embedded_real_in_place(
+    const struct nvk_cufft_embedded_layout *,
+    const struct nvk_cufft_embedded_layout *, int);
 
 struct nvk_cufft_axis {
     CUdeviceptr roots;
@@ -114,6 +120,9 @@ struct nvk_cufft_plan {
     bool double_precision;
     bool advanced_layout;
     bool embedded_layout;
+    bool lowp_enabled;
+    bool lowp_internal_execution;
+    uint32_t lowp_type;
     struct nvk_cufft_embedded_layout embedded_input;
     struct nvk_cufft_embedded_layout embedded_output;
     int input_stride;
@@ -145,11 +154,15 @@ struct nvk_cufft_plan {
     CUfunction transpose_z;
     CUfunction permute3d;
     CUfunction copy_embedded;
+    CUfunction gather_lowp;
+    CUfunction scatter_lowp;
     CUfunction bluestein;
     struct nvk_cufft_axis axes[3];
     unsigned active_axis;
     CUdeviceptr scratch[3];
     CUdeviceptr real_scratch;
+    CUdeviceptr lowp_stage;
+    CUdeviceptr retired_lowp_stage;
     CUdeviceptr retired_scratch[3];
     CUdeviceptr retired_real_scratch;
     CUdeviceptr work_area;
@@ -159,6 +172,11 @@ struct nvk_cufft_plan {
     size_t complex_element_bytes;
     size_t real_element_bytes;
     size_t work_area_size;
+    size_t core_work_area_size;
+    size_t lowp_input_span_bytes;
+    size_t lowp_output_span_bytes;
+    size_t lowp_stage_bytes;
+    bool owns_lowp_stage;
     struct nvk_cufft_plan *next;
 };
 
@@ -476,30 +494,40 @@ static cufftResult calculate_work_area_size(struct nvk_cufft_plan *plan)
 
 static void free_owned_scratch(struct nvk_cufft_plan *plan)
 {
-    if (!plan->owns_scratch)
-        return;
-    for (size_t index = 0; index < 3; ++index) {
-        if (plan->scratch[index])
-            (void)cuMemFree_v2(plan->scratch[index]);
-        plan->scratch[index] = 0;
+    if (plan->owns_scratch) {
+        for (size_t index = 0; index < 3; ++index) {
+            if (plan->scratch[index])
+                (void)cuMemFree_v2(plan->scratch[index]);
+            plan->scratch[index] = 0;
+        }
+        if (plan->real_scratch)
+            (void)cuMemFree_v2(plan->real_scratch);
+        plan->real_scratch = 0;
+        plan->owns_scratch = false;
     }
-    if (plan->real_scratch)
-        (void)cuMemFree_v2(plan->real_scratch);
-    plan->real_scratch = 0;
-    plan->owns_scratch = false;
+    if (plan->owns_lowp_stage && plan->lowp_stage)
+        (void)cuMemFree_v2(plan->lowp_stage);
+    if (plan->owns_lowp_stage)
+        plan->lowp_stage = 0;
+    plan->owns_lowp_stage = false;
 }
 
 static void retire_owned_scratch(struct nvk_cufft_plan *plan)
 {
-    if (!plan->owns_scratch)
-        return;
-    for (size_t index = 0; index < 3; ++index) {
-        plan->retired_scratch[index] = plan->scratch[index];
-        plan->scratch[index] = 0;
+    if (plan->owns_scratch) {
+        for (size_t index = 0; index < 3; ++index) {
+            plan->retired_scratch[index] = plan->scratch[index];
+            plan->scratch[index] = 0;
+        }
+        plan->retired_real_scratch = plan->real_scratch;
+        plan->real_scratch = 0;
+        plan->owns_scratch = false;
     }
-    plan->retired_real_scratch = plan->real_scratch;
-    plan->real_scratch = 0;
-    plan->owns_scratch = false;
+    if (plan->owns_lowp_stage) {
+        plan->retired_lowp_stage = plan->lowp_stage;
+        plan->lowp_stage = 0;
+        plan->owns_lowp_stage = false;
+    }
 }
 
 static void free_retired_scratch(struct nvk_cufft_plan *plan)
@@ -512,6 +540,9 @@ static void free_retired_scratch(struct nvk_cufft_plan *plan)
     if (plan->retired_real_scratch)
         (void)cuMemFree_v2(plan->retired_real_scratch);
     plan->retired_real_scratch = 0;
+    if (plan->retired_lowp_stage)
+        (void)cuMemFree_v2(plan->retired_lowp_stage);
+    plan->retired_lowp_stage = 0;
 }
 
 static cufftResult bind_external_work_area(struct nvk_cufft_plan *plan,
@@ -560,6 +591,9 @@ static cufftResult bind_external_work_area(struct nvk_cufft_plan *plan,
     plan->real_scratch = real_transform_type(plan->type)
         ? after_fft_buffers + (plan->rank >= 2 ? plan->complex_bytes : 0)
         : 0;
+    plan->lowp_stage = plan->lowp_stage_bytes
+        ? base + plan->core_work_area_size : 0;
+    plan->owns_lowp_stage = false;
     plan->work_area = base;
     plan->external_work_area = true;
     plan->work_area_size = required;
@@ -569,7 +603,9 @@ static cufftResult bind_external_work_area(struct nvk_cufft_plan *plan,
 
 static cufftResult validate_work_area(const struct nvk_cufft_plan *plan)
 {
-    if (plan->work_area_size == 0 || plan->owns_scratch)
+    if (plan->work_area_size == 0 || plan->owns_scratch ||
+        (plan->lowp_stage_bytes && plan->owns_lowp_stage &&
+         plan->core_work_area_size == 0))
         return CUFFT_SUCCESS;
     if (!plan->external_work_area || !plan->work_area)
         return CUFFT_NO_WORKSPACE;
@@ -581,6 +617,11 @@ static cufftResult validate_external_work_area_overlap(
     const struct nvk_cufft_plan *plan, const void *input, size_t input_bytes,
     const void *output, size_t output_bytes)
 {
+    /* Low-precision Xt dispatch validates user ranges before converting into
+     * the plan's own workspace. Those internal buffers intentionally reside
+     * inside an externally supplied cuFFT work area. */
+    if (plan->lowp_internal_execution)
+        return CUFFT_SUCCESS;
     if (!plan->external_work_area || plan->work_area_size == 0)
         return CUFFT_SUCCESS;
     const void *area = (const void *)(uintptr_t)plan->work_area;
@@ -942,6 +983,10 @@ static cufftResult queue_copy(CUdeviceptr destination,
                               size_t bytes,
                               cudaStream_t stream)
 {
+    if (!destination || !source || bytes == 0)
+        return CUFFT_INVALID_VALUE;
+    if (destination == source)
+        return CUFFT_SUCCESS;
     return map_driver_error(cuMemcpyDtoDAsync_v2(destination, source, bytes,
                                                   (CUstream)stream));
 }
@@ -1984,10 +2029,12 @@ cufftResult CUFFTAPI cufftGetSize(cufftHandle id, size_t *work_size)
 static cufftResult xt_type_mapping(cudaDataType input_type,
                                    cudaDataType output_type,
                                    cudaDataType execution_type,
-                                   cufftType *type_out)
+                                   cufftType *type_out,
+                                   uint32_t *lowp_type_out)
 {
-    if (!type_out)
+    if (!type_out || !lowp_type_out)
         return CUFFT_INVALID_VALUE;
+    *lowp_type_out = UINT32_MAX;
     if (input_type == CUDA_C_32F && output_type == CUDA_C_32F &&
         execution_type == CUDA_C_32F) {
         *type_out = CUFFT_C2C;
@@ -2018,19 +2065,42 @@ static cufftResult xt_type_mapping(cudaDataType input_type,
         *type_out = CUFFT_Z2D;
         return CUFFT_SUCCESS;
     }
-    if ((input_type == CUDA_C_16F && output_type == CUDA_C_16F &&
-         execution_type == CUDA_C_16F) ||
-        (input_type == CUDA_R_16F && output_type == CUDA_C_16F &&
-         execution_type == CUDA_C_16F) ||
-        (input_type == CUDA_C_16F && output_type == CUDA_R_16F &&
-         execution_type == CUDA_C_16F) ||
-        (input_type == CUDA_C_16BF && output_type == CUDA_C_16BF &&
-         execution_type == CUDA_C_16BF) ||
-        (input_type == CUDA_R_16BF && output_type == CUDA_C_16BF &&
-         execution_type == CUDA_C_16BF) ||
-        (input_type == CUDA_C_16BF && output_type == CUDA_R_16BF &&
-         execution_type == CUDA_C_16BF))
-        return CUFFT_NOT_SUPPORTED;
+    if (input_type == CUDA_C_16F && output_type == CUDA_C_16F &&
+        execution_type == CUDA_C_16F) {
+        *type_out = CUFFT_C2C;
+        *lowp_type_out = NVK_CUFFT_LOWP_TYPE_FP16;
+        return CUFFT_SUCCESS;
+    }
+    if (input_type == CUDA_R_16F && output_type == CUDA_C_16F &&
+        execution_type == CUDA_C_16F) {
+        *type_out = CUFFT_R2C;
+        *lowp_type_out = NVK_CUFFT_LOWP_TYPE_FP16;
+        return CUFFT_SUCCESS;
+    }
+    if (input_type == CUDA_C_16F && output_type == CUDA_R_16F &&
+        execution_type == CUDA_C_16F) {
+        *type_out = CUFFT_C2R;
+        *lowp_type_out = NVK_CUFFT_LOWP_TYPE_FP16;
+        return CUFFT_SUCCESS;
+    }
+    if (input_type == CUDA_C_16BF && output_type == CUDA_C_16BF &&
+        execution_type == CUDA_C_16BF) {
+        *type_out = CUFFT_C2C;
+        *lowp_type_out = NVK_CUFFT_LOWP_TYPE_BF16;
+        return CUFFT_SUCCESS;
+    }
+    if (input_type == CUDA_R_16BF && output_type == CUDA_C_16BF &&
+        execution_type == CUDA_C_16BF) {
+        *type_out = CUFFT_R2C;
+        *lowp_type_out = NVK_CUFFT_LOWP_TYPE_BF16;
+        return CUFFT_SUCCESS;
+    }
+    if (input_type == CUDA_C_16BF && output_type == CUDA_R_16BF &&
+        execution_type == CUDA_C_16BF) {
+        *type_out = CUFFT_C2R;
+        *lowp_type_out = NVK_CUFFT_LOWP_TYPE_BF16;
+        return CUFFT_SUCCESS;
+    }
     return CUFFT_INVALID_TYPE;
 }
 
@@ -2215,6 +2285,562 @@ cufftResult CUFFTAPI cufftGetSizeMany64(
     return status;
 }
 
+static bool power_of_two_length(int value)
+{
+    return value > 0 && (((unsigned int)value &
+                          ((unsigned int)value - 1u)) == 0);
+}
+
+static size_t lowp_core_element_bytes(const struct nvk_cufft_plan *plan,
+                                     bool input)
+{
+    const bool real = input ? plan->type == CUFFT_R2C
+                            : plan->type == CUFFT_C2R;
+    return real ? plan->real_element_bytes : plan->complex_element_bytes;
+}
+
+static cufftResult lowp_convert_span(const struct nvk_cufft_plan *plan,
+                                     bool input, size_t *span_out)
+{
+    if (!plan || !span_out || !plan->lowp_enabled)
+        return CUFFT_INVALID_VALUE;
+    const size_t core_element_bytes = lowp_core_element_bytes(plan, input);
+    const size_t lowp_element_bytes = input
+        ? (plan->type == CUFFT_R2C ? 2u : 4u)
+        : (plan->type == CUFFT_C2R ? 2u : 4u);
+    const size_t core_span = plan->embedded_layout
+        ? (input ? plan->embedded_input.span_bytes
+                 : plan->embedded_output.span_bytes)
+        : (input ? plan->input_span_bytes : plan->output_span_bytes);
+    if (!core_element_bytes || core_span % core_element_bytes)
+        return CUFFT_INTERNAL_ERROR;
+    const size_t elements = core_span / core_element_bytes;
+    if (elements > SIZE_MAX / lowp_element_bytes)
+        return CUFFT_INVALID_SIZE;
+    *span_out = elements * lowp_element_bytes;
+    return CUFFT_SUCCESS;
+}
+
+static cufftResult dense_packed_complex_span(
+    const struct nvk_cufft_plan *plan, size_t *span_out)
+{
+    if (!plan || !span_out || plan->rank < 1 || plan->rank > 3)
+        return CUFFT_INVALID_VALUE;
+    const size_t last = (size_t)plan->dimensions[plan->rank - 1];
+    const size_t full_elements = plan->real_bytes / plan->real_element_bytes;
+    if (!last || full_elements % last)
+        return CUFFT_INTERNAL_ERROR;
+    const size_t rows = full_elements / last;
+    const size_t packed_per_row = last / 2u + 1u;
+    if (rows > SIZE_MAX / packed_per_row ||
+        rows * packed_per_row > SIZE_MAX / plan->complex_element_bytes)
+        return CUFFT_INVALID_SIZE;
+    *span_out = rows * packed_per_row * plan->complex_element_bytes;
+    return CUFFT_SUCCESS;
+}
+
+static cufftResult configure_lowp_plan(struct nvk_cufft_plan *plan,
+                                       uint32_t lowp_type)
+{
+    if (!plan || (lowp_type != NVK_CUFFT_LOWP_TYPE_FP16 &&
+                  lowp_type != NVK_CUFFT_LOWP_TYPE_BF16))
+        return CUFFT_INVALID_VALUE;
+    for (int axis = 0; axis < plan->rank; ++axis) {
+        const int length = plan->rank == 1
+            ? plan->length : plan->dimensions[axis];
+        if (!power_of_two_length(length))
+            return CUFFT_INVALID_SIZE;
+    }
+
+    CUresult result = cuModuleGetFunction(&plan->gather_lowp, plan->module,
+                                           "nvk_cufft_gather_lowp");
+    if (result == CUDA_SUCCESS)
+        result = cuModuleGetFunction(&plan->scatter_lowp, plan->module,
+                                     "nvk_cufft_scatter_lowp");
+    if (result == CUDA_SUCCESS && plan->embedded_layout &&
+        (!plan->embedded_input.packed || !plan->embedded_output.packed) &&
+        !plan->copy_embedded)
+        result = cuModuleGetFunction(&plan->copy_embedded, plan->module,
+                                     "nvk_cufft_copy_embedded");
+    if (result != CUDA_SUCCESS)
+        return result == CUDA_ERROR_NOT_FOUND
+            ? CUFFT_NOT_SUPPORTED : map_driver_error(result);
+
+    plan->lowp_type = lowp_type;
+    plan->lowp_enabled = true;
+    cufftResult status = lowp_convert_span(plan, true,
+                                           &plan->lowp_input_span_bytes);
+    if (status == CUFFT_SUCCESS)
+        status = lowp_convert_span(plan, false,
+                                   &plan->lowp_output_span_bytes);
+    if (status != CUFFT_SUCCESS)
+        return status;
+
+    plan->core_work_area_size = plan->work_area_size;
+    size_t stage_bytes = 0;
+    if (real_transform_type(plan->type) && plan->rank >= 2) {
+        status = dense_packed_complex_span(plan, &stage_bytes);
+        if (status != CUFFT_SUCCESS)
+            return status;
+    } else if (plan->type == CUFFT_C2C && plan->embedded_layout &&
+               plan->rank >= 2 && plan->complex_bytes == 0) {
+        return CUFFT_INTERNAL_ERROR;
+    } else if (plan->type == CUFFT_C2C && plan->embedded_layout &&
+               plan->rank >= 2 && plan->work_area_size == 0 &&
+               (!plan->embedded_input.packed ||
+                !plan->embedded_output.packed)) {
+        /* The unit transform is only a copy. Keep a lowp-sized dense bridge
+         * for non-packed embeddings without introducing an FFT workspace. */
+        if (plan->complex_bytes % plan->complex_element_bytes)
+            return CUFFT_INTERNAL_ERROR;
+        const size_t elements = plan->complex_bytes /
+                                plan->complex_element_bytes;
+        if (elements > SIZE_MAX / 4u)
+            return CUFFT_INVALID_SIZE;
+        stage_bytes = elements * 4u;
+    }
+    if (stage_bytes > SIZE_MAX - plan->core_work_area_size)
+        return CUFFT_INVALID_SIZE;
+    plan->lowp_stage_bytes = stage_bytes;
+    plan->work_area_size = plan->core_work_area_size + stage_bytes;
+
+    if (stage_bytes && plan->auto_allocate) {
+        result = allocate_device(&plan->lowp_stage, stage_bytes);
+        if (result != CUDA_SUCCESS)
+            return map_driver_error(result);
+        plan->owns_lowp_stage = true;
+    }
+    return CUFFT_SUCCESS;
+}
+
+struct nvk_cufft_lowp_layout {
+    uint32_t dimensions[3];
+    uint64_t strides[3];
+    uint64_t batch_distance;
+};
+
+static void lowp_contiguous_layout(const uint32_t dimensions[3],
+                                   struct nvk_cufft_lowp_layout *layout)
+{
+    layout->dimensions[0] = dimensions[0];
+    layout->dimensions[1] = dimensions[1];
+    layout->dimensions[2] = dimensions[2];
+    layout->strides[2] = 1;
+    layout->strides[1] = dimensions[2];
+    layout->strides[0] = (uint64_t)dimensions[1] * dimensions[2];
+    layout->batch_distance = layout->strides[0] * dimensions[0];
+}
+
+static cufftResult lowp_user_layout(const struct nvk_cufft_plan *plan,
+                                    bool input, bool in_place,
+                                    struct nvk_cufft_lowp_layout *layout)
+{
+    if (!plan || !layout)
+        return CUFFT_INVALID_VALUE;
+    uint32_t dimensions[3] = {1, 1, 1};
+    const bool real = input ? plan->type == CUFFT_R2C
+                            : plan->type == CUFFT_C2R;
+    if (plan->rank == 1) {
+        const int count = real ? plan->length
+            : ((plan->type == CUFFT_R2C || plan->type == CUFFT_C2R)
+                ? plan->length / 2 + 1 : plan->length);
+        dimensions[0] = (uint32_t)count;
+    } else if (plan->rank == 2) {
+        dimensions[1] = (uint32_t)plan->dimensions[0];
+        dimensions[2] = (uint32_t)plan->dimensions[1];
+        if (!real && (plan->type == CUFFT_R2C || plan->type == CUFFT_C2R))
+            dimensions[2] = (uint32_t)(plan->dimensions[1] / 2 + 1);
+    } else if (plan->rank == 3) {
+        dimensions[0] = (uint32_t)plan->dimensions[0];
+        dimensions[1] = (uint32_t)plan->dimensions[1];
+        dimensions[2] = (uint32_t)plan->dimensions[2];
+        if (!real && (plan->type == CUFFT_R2C || plan->type == CUFFT_C2R))
+            dimensions[2] = (uint32_t)(plan->dimensions[2] / 2 + 1);
+    } else {
+        return CUFFT_INTERNAL_ERROR;
+    }
+
+    if (plan->embedded_layout) {
+        const struct nvk_cufft_embedded_layout *embedded = input
+            ? &plan->embedded_input : &plan->embedded_output;
+        layout->dimensions[0] = embedded->nx;
+        layout->dimensions[1] = embedded->ny;
+        layout->dimensions[2] = embedded->nz;
+        layout->strides[0] = embedded->x_stride;
+        layout->strides[1] = embedded->y_stride;
+        layout->strides[2] = embedded->z_stride;
+        layout->batch_distance = embedded->batch_distance;
+        return CUFFT_SUCCESS;
+    }
+
+    lowp_contiguous_layout(dimensions, layout);
+    if (plan->rank == 1) {
+        layout->strides[0] = (uint64_t)(unsigned int)(input
+            ? plan->input_stride : plan->output_stride);
+        layout->strides[1] = 1;
+        layout->strides[2] = 1;
+        layout->batch_distance = (uint64_t)(unsigned int)(input
+            ? plan->input_distance : plan->output_distance);
+    }
+
+    if (in_place && real && plan->rank > 1) {
+        const uint64_t half =
+            (uint64_t)(unsigned int)plan->dimensions[plan->rank - 1] / 2u + 1u;
+        const uint64_t padded_real = half * 2u;
+        if (plan->rank == 2) {
+            layout->strides[0] = 0;
+            layout->strides[1] = padded_real;
+            layout->strides[2] = 1;
+            layout->batch_distance =
+                (uint64_t)(unsigned int)plan->dimensions[0] * padded_real;
+        } else {
+            layout->strides[0] =
+                (uint64_t)(unsigned int)plan->dimensions[1] * padded_real;
+            layout->strides[1] = padded_real;
+            layout->strides[2] = 1;
+            layout->batch_distance =
+                (uint64_t)(unsigned int)plan->dimensions[0] *
+                (uint64_t)(unsigned int)plan->dimensions[1] * padded_real;
+        }
+    } else if (in_place && real && plan->rank == 1 &&
+               !plan->advanced_layout) {
+        const uint64_t half = (uint64_t)(unsigned int)plan->length / 2u + 1u;
+        layout->batch_distance = half * 2u;
+    }
+    return CUFFT_SUCCESS;
+}
+
+static bool lowp_layouts_equal(const struct nvk_cufft_lowp_layout *left,
+                               const struct nvk_cufft_lowp_layout *right)
+{
+    return left->dimensions[0] == right->dimensions[0] &&
+           left->dimensions[1] == right->dimensions[1] &&
+           left->dimensions[2] == right->dimensions[2] &&
+           left->strides[0] == right->strides[0] &&
+           left->strides[1] == right->strides[1] &&
+           left->strides[2] == right->strides[2] &&
+           left->batch_distance == right->batch_distance;
+}
+
+static cufftResult validate_lowp_in_place(const struct nvk_cufft_plan *plan)
+{
+    struct nvk_cufft_lowp_layout input, output;
+    cufftResult status = lowp_user_layout(plan, true, true, &input);
+    if (status == CUFFT_SUCCESS)
+        status = lowp_user_layout(plan, false, true, &output);
+    if (status != CUFFT_SUCCESS)
+        return status;
+    if (plan->type == CUFFT_C2C)
+        return lowp_layouts_equal(&input, &output)
+            ? CUFFT_SUCCESS : CUFFT_NOT_SUPPORTED;
+
+    if (plan->embedded_layout) {
+        const struct nvk_cufft_embedded_layout *real =
+            plan->type == CUFFT_R2C ? &plan->embedded_input
+                                    : &plan->embedded_output;
+        const struct nvk_cufft_embedded_layout *packed =
+            plan->type == CUFFT_R2C ? &plan->embedded_output
+                                    : &plan->embedded_input;
+        return embedded_real_in_place(real, packed, plan->batch)
+            ? CUFFT_SUCCESS : CUFFT_NOT_SUPPORTED;
+    }
+    if (plan->rank == 1 && plan->advanced_layout) {
+        const uint64_t real_distance = plan->type == CUFFT_R2C
+            ? (uint64_t)(unsigned int)plan->input_distance
+            : (uint64_t)(unsigned int)plan->output_distance;
+        const uint64_t packed_distance = plan->type == CUFFT_R2C
+            ? (uint64_t)(unsigned int)plan->output_distance
+            : (uint64_t)(unsigned int)plan->input_distance;
+        if (plan->input_stride != 1 || plan->output_stride != 1 ||
+            packed_distance > UINT64_MAX / 2u ||
+            real_distance != packed_distance * 2u)
+            return CUFFT_NOT_SUPPORTED;
+    }
+    return CUFFT_SUCCESS;
+}
+
+static cufftResult launch_lowp_convert(
+    struct nvk_cufft_plan *plan, bool gather, CUdeviceptr source,
+    CUdeviceptr destination, const struct nvk_cufft_lowp_layout *external,
+    uint32_t components)
+{
+    if (!plan || !external || !source || !destination ||
+        (components != 1 && components != 2))
+        return CUFFT_INVALID_VALUE;
+    struct nvk_cufft_lowp_layout dense;
+    lowp_contiguous_layout(external->dimensions, &dense);
+    uint64_t total = (uint64_t)external->dimensions[0] *
+                     external->dimensions[1] * external->dimensions[2];
+    const uint64_t batch_count = (uint64_t)(unsigned int)plan->batch;
+    if (!total || !batch_count || total > UINT32_MAX ||
+        batch_count > UINT32_MAX / total ||
+        total * batch_count > g_max_kernel_elements)
+        return CUFFT_INVALID_SIZE;
+    nvk_cufft_lowp_convert_params params;
+    memset(&params, 0, sizeof(params));
+    params.src = source;
+    params.dst = destination;
+    const struct nvk_cufft_lowp_layout *src_layout = gather ? external : &dense;
+    const struct nvk_cufft_lowp_layout *dst_layout = gather ? &dense : external;
+    params.src_x_stride = src_layout->strides[0];
+    params.src_y_stride = src_layout->strides[1];
+    params.src_z_stride = src_layout->strides[2];
+    params.src_batch_distance = src_layout->batch_distance;
+    params.dst_x_stride = dst_layout->strides[0];
+    params.dst_y_stride = dst_layout->strides[1];
+    params.dst_z_stride = dst_layout->strides[2];
+    params.dst_batch_distance = dst_layout->batch_distance;
+    params.src_nx = external->dimensions[0];
+    params.src_ny = external->dimensions[1];
+    params.src_nz = external->dimensions[2];
+    params.dst_nx = params.src_nx;
+    params.dst_ny = params.src_ny;
+    params.dst_nz = params.src_nz;
+    params.batch_count = (uint32_t)plan->batch;
+    params.lowp_type = plan->lowp_type;
+    params.src_components = components;
+    params.dst_components = components;
+    CUfunction function = gather ? plan->gather_lowp : plan->scatter_lowp;
+    void *arguments[] = {&params};
+    return launch_kernel(plan, function,
+        (uint32_t)(total * (uint64_t)(unsigned int)plan->batch), arguments);
+}
+
+static bool lowp_user_side_complex(const struct nvk_cufft_plan *plan,
+                                   bool input)
+{
+    if (plan->type == CUFFT_C2C)
+        return true;
+    return input ? plan->type == CUFFT_C2R : plan->type == CUFFT_R2C;
+}
+
+static cufftResult execute_lowp_unit_complex(struct nvk_cufft_plan *plan,
+                                             void *input, void *output)
+{
+    if (input == output)
+        return CUFFT_SUCCESS;
+    const size_t element_bytes = 4u;
+    if (plan->embedded_layout) {
+        if (plan->embedded_input.packed && plan->embedded_output.packed)
+            return queue_copy((CUdeviceptr)(uintptr_t)output,
+                              (CUdeviceptr)(uintptr_t)input,
+                              plan->lowp_input_span_bytes, plan->stream);
+        if (!plan->lowp_stage)
+            return CUFFT_NO_WORKSPACE;
+        const size_t dense_bytes = plan->complex_bytes /
+                                   plan->complex_element_bytes * element_bytes;
+        cufftResult status = transfer_embedding(
+            plan, (CUdeviceptr)(uintptr_t)input, plan->lowp_stage,
+            &plan->embedded_input, dense_bytes, element_bytes, true);
+        if (status != CUFFT_SUCCESS)
+            return status;
+        return transfer_embedding(
+            plan, (CUdeviceptr)(uintptr_t)output, plan->lowp_stage,
+            &plan->embedded_output, dense_bytes, element_bytes, false);
+    }
+    if (plan->rank == 1 && plan->advanced_layout) {
+        const CUdeviceptr source = (CUdeviceptr)(uintptr_t)input;
+        const CUdeviceptr destination = (CUdeviceptr)(uintptr_t)output;
+        for (int batch = 0; batch < plan->batch; ++batch) {
+            cufftResult status = queue_copy(
+                destination + (CUdeviceptr)batch *
+                    (CUdeviceptr)plan->output_distance * element_bytes,
+                source + (CUdeviceptr)batch *
+                    (CUdeviceptr)plan->input_distance * element_bytes,
+                element_bytes, plan->stream);
+            if (status != CUFFT_SUCCESS)
+                return status;
+        }
+        return CUFFT_SUCCESS;
+    }
+    return queue_copy((CUdeviceptr)(uintptr_t)output,
+                      (CUdeviceptr)(uintptr_t)input,
+                      plan->lowp_input_span_bytes, plan->stream);
+}
+
+static cufftResult execute_lowp(cufftHandle id, struct nvk_cufft_plan *plan,
+                                void *input, void *output, int direction)
+{
+    if (!plan->lowp_enabled)
+        return CUFFT_INVALID_TYPE;
+    if (!input || !output)
+        return CUFFT_INVALID_VALUE;
+    if (direction != CUFFT_FORWARD && direction != CUFFT_INVERSE)
+        return CUFFT_INVALID_VALUE;
+    cufftResult status = validate_work_area(plan);
+    if (status != CUFFT_SUCCESS)
+        return status;
+    if (plan->lowp_stage_bytes && !plan->lowp_stage)
+        return CUFFT_NO_WORKSPACE;
+
+    const bool in_place = input == output;
+    if (in_place) {
+        status = validate_lowp_in_place(plan);
+        if (status != CUFFT_SUCCESS)
+            return status;
+    }
+    const bool input_complex = lowp_user_side_complex(plan, true);
+    const bool output_complex = lowp_user_side_complex(plan, false);
+    if (((uintptr_t)input % (input_complex ? 4u : 2u)) != 0 ||
+        ((uintptr_t)output % (output_complex ? 4u : 2u)) != 0)
+        return CUFFT_INVALID_VALUE;
+    status = check_device_span(input, plan->lowp_input_span_bytes);
+    if (status == CUFFT_SUCCESS)
+        status = check_device_span(output, plan->lowp_output_span_bytes);
+    if (status != CUFFT_SUCCESS)
+        return status;
+    status = validate_external_work_area_overlap(
+        plan, input, plan->lowp_input_span_bytes,
+        output, plan->lowp_output_span_bytes);
+    if (status != CUFFT_SUCCESS)
+        return status;
+    if (!in_place && ranges_overlap(input, plan->lowp_input_span_bytes,
+                                    output, plan->lowp_output_span_bytes))
+        return CUFFT_INVALID_VALUE;
+
+    if (plan->type == CUFFT_C2C &&
+        ((plan->rank == 1 && plan->advanced_layout) ||
+         plan->embedded_layout)) {
+        struct nvk_cufft_lowp_layout input_layout, output_layout;
+        status = lowp_user_layout(plan, true, false, &input_layout);
+        if (status == CUFFT_SUCCESS)
+            status = lowp_user_layout(plan, false, false, &output_layout);
+        if (status != CUFFT_SUCCESS)
+            return status;
+        if (in_place && !lowp_layouts_equal(&input_layout, &output_layout))
+            return CUFFT_NOT_SUPPORTED;
+    }
+
+    if (plan->type == CUFFT_C2C &&
+        ((plan->rank == 1 && plan->length == 1) ||
+         (plan->rank == 2 && plan->dimensions[0] == 1 &&
+          plan->dimensions[1] == 1) ||
+         (plan->rank == 3 && plan->dimensions[0] == 1 &&
+          plan->dimensions[1] == 1 && plan->dimensions[2] == 1)))
+        return execute_lowp_unit_complex(plan, input, output);
+
+    struct nvk_cufft_lowp_layout input_layout, output_layout;
+    status = lowp_user_layout(plan, true, in_place, &input_layout);
+    if (status == CUFFT_SUCCESS)
+        status = lowp_user_layout(plan, false, in_place, &output_layout);
+    if (status != CUFFT_SUCCESS)
+        return status;
+
+    CUdeviceptr result = 0;
+    if (plan->type == CUFFT_C2C) {
+        status = launch_lowp_convert(plan, true,
+            (CUdeviceptr)(uintptr_t)input, plan->scratch[0],
+            &input_layout, 2u);
+        if (status != CUFFT_SUCCESS)
+            return status;
+        if (plan->rank == 1)
+            status = transform_full_spectrum(plan,
+                direction == CUFFT_INVERSE ? 1u : 0u, &result);
+        else if (plan->rank == 2)
+            status = transform_2d_dense(plan,
+                direction == CUFFT_INVERSE ? 1u : 0u, &result);
+        else
+            status = transform_3d_dense(plan,
+                direction == CUFFT_INVERSE ? 1u : 0u, &result);
+        if (status != CUFFT_SUCCESS)
+            return status;
+        return launch_lowp_convert(plan, false, result,
+            (CUdeviceptr)(uintptr_t)output, &output_layout, 2u);
+    }
+
+    if (plan->type == CUFFT_R2C) {
+        status = launch_lowp_convert(plan, true,
+            (CUdeviceptr)(uintptr_t)input, plan->real_scratch,
+            &input_layout, 1u);
+        if (status != CUFFT_SUCCESS)
+            return status;
+        if (plan->rank == 1) {
+            status = launch_expand_real(plan, plan->real_scratch,
+                                        plan->scratch[0]);
+            if (status == CUFFT_SUCCESS)
+                status = transform_full_spectrum(plan, 0u, &result);
+            if (status != CUFFT_SUCCESS)
+                return status;
+            CUdeviceptr packed = result == plan->scratch[0]
+                ? plan->scratch[1] : plan->scratch[0];
+            status = launch_pack_hermitian(plan, result, packed);
+            if (status != CUFFT_SUCCESS)
+                return status;
+            return launch_lowp_convert(plan, false, packed,
+                (CUdeviceptr)(uintptr_t)output, &output_layout, 2u);
+        }
+        const bool saved_advanced = plan->advanced_layout;
+        const bool saved_embedded = plan->embedded_layout;
+        const size_t saved_input_span = plan->input_span_bytes;
+        const size_t saved_output_span = plan->output_span_bytes;
+        size_t dense_packed_bytes = 0;
+        status = dense_packed_complex_span(plan, &dense_packed_bytes);
+        if (status != CUFFT_SUCCESS)
+            return status;
+        plan->advanced_layout = false;
+        plan->embedded_layout = false;
+        plan->input_span_bytes = plan->real_bytes;
+        plan->output_span_bytes = dense_packed_bytes;
+        plan->lowp_internal_execution = true;
+        status = execute_real_to_complex(id,
+                                          (void *)(uintptr_t)plan->real_scratch,
+                                          (void *)(uintptr_t)plan->lowp_stage,
+                                          CUFFT_R2C);
+        plan->lowp_internal_execution = false;
+        plan->advanced_layout = saved_advanced;
+        plan->embedded_layout = saved_embedded;
+        plan->input_span_bytes = saved_input_span;
+        plan->output_span_bytes = saved_output_span;
+        if (status != CUFFT_SUCCESS)
+            return status;
+        return launch_lowp_convert(plan, false, plan->lowp_stage,
+            (CUdeviceptr)(uintptr_t)output, &output_layout, 2u);
+    }
+
+    if (plan->type == CUFFT_C2R) {
+        const CUdeviceptr packed = plan->rank == 1
+            ? plan->scratch[1] : plan->lowp_stage;
+        status = launch_lowp_convert(plan, true,
+            (CUdeviceptr)(uintptr_t)input, packed, &input_layout, 2u);
+        if (status != CUFFT_SUCCESS)
+            return status;
+        if (plan->rank == 1) {
+            status = launch_expand_hermitian(plan, packed, plan->scratch[0]);
+            if (status == CUFFT_SUCCESS)
+                status = transform_full_spectrum(plan, 1u, &result);
+            if (status == CUFFT_SUCCESS)
+                status = launch_extract_real(plan, result, plan->real_scratch);
+        } else {
+            const bool saved_advanced = plan->advanced_layout;
+            const bool saved_embedded = plan->embedded_layout;
+            const size_t saved_input_span = plan->input_span_bytes;
+            const size_t saved_output_span = plan->output_span_bytes;
+            size_t dense_packed_bytes = 0;
+            status = dense_packed_complex_span(plan, &dense_packed_bytes);
+            if (status != CUFFT_SUCCESS)
+                return status;
+            plan->advanced_layout = false;
+            plan->embedded_layout = false;
+            plan->input_span_bytes = dense_packed_bytes;
+            plan->output_span_bytes = plan->real_bytes;
+            plan->lowp_internal_execution = true;
+            status = execute_complex_to_real(id,
+                (void *)(uintptr_t)packed,
+                (void *)(uintptr_t)plan->real_scratch, CUFFT_C2R);
+            plan->lowp_internal_execution = false;
+            plan->advanced_layout = saved_advanced;
+            plan->embedded_layout = saved_embedded;
+            plan->input_span_bytes = saved_input_span;
+            plan->output_span_bytes = saved_output_span;
+        }
+        if (status != CUFFT_SUCCESS)
+            return status;
+        return launch_lowp_convert(plan, false, plan->real_scratch,
+            (CUdeviceptr)(uintptr_t)output, &output_layout, 1u);
+    }
+    return CUFFT_INVALID_TYPE;
+}
+
 cufftResult CUFFTAPI cufftXtMakePlanMany(
     cufftHandle id, int rank, long long int *n, long long int *inembed,
     long long int istride, long long int idist, cudaDataType input_type,
@@ -2233,8 +2859,9 @@ cufftResult CUFFTAPI cufftXtMakePlanMany(
         return CUFFT_INVALID_VALUE;
 
     cufftType type;
+    uint32_t lowp_type;
     cufftResult status = xt_type_mapping(input_type, output_type,
-                                         execution_type, &type);
+                                         execution_type, &type, &lowp_type);
     if (status != CUFFT_SUCCESS)
         return status;
 
@@ -2244,6 +2871,11 @@ cufftResult CUFFTAPI cufftXtMakePlanMany(
     for (int axis = 0; axis < rank; ++axis)
         if (!long_long_to_int(n[axis], &dimensions[axis]))
             return CUFFT_INVALID_SIZE;
+    if (lowp_type != UINT32_MAX)
+        for (int axis = 0; axis < rank; ++axis) {
+            if (!power_of_two_length(dimensions[axis]))
+                return CUFFT_INVALID_SIZE;
+        }
 
     const bool advanced_layout = inembed && onembed;
     if (advanced_layout) {
@@ -2266,12 +2898,47 @@ cufftResult CUFFTAPI cufftXtMakePlanMany(
          !long_long_to_int(ostride, &output_stride) ||
          !long_long_to_int(odist, &output_distance)))
         return CUFFT_INVALID_SIZE;
+    bool unit_transform = true;
+    for (int axis = 0; axis < rank; ++axis)
+        unit_transform = unit_transform && dimensions[axis] == 1;
+    if (lowp_type == NVK_CUFFT_LOWP_TYPE_FP16 && advanced_layout &&
+        unit_transform && (input_stride > 1 || output_stride > 1))
+        return CUFFT_NOT_SUPPORTED;
+    if (lowp_type != UINT32_MAX && advanced_layout &&
+        ((type == CUFFT_R2C && input_stride != 1) ||
+         (type == CUFFT_C2R && output_stride != 1)))
+        return CUFFT_NOT_SUPPORTED;
 
-    return cufftMakePlanMany(
+    struct nvk_cufft_plan *record = NULL;
+    status = validate_plan_record(id, &record);
+    if (status != CUFFT_SUCCESS)
+        return status;
+    if (record->configured)
+        return CUFFT_INVALID_PLAN;
+    const struct nvk_cufft_plan original = *record;
+
+    status = nvk_cufft_make_plan_many_impl(
         id, rank, dimensions, advanced_layout ? input_embed : NULL,
         input_stride, input_distance,
         advanced_layout ? output_embed : NULL, output_stride, output_distance,
         type, int_batch, work_size);
+    if (status != CUFFT_SUCCESS || lowp_type == UINT32_MAX)
+        return status;
+
+    record = find_plan(id);
+    if (!record) {
+        *work_size = 0;
+        return CUFFT_INTERNAL_ERROR;
+    }
+    status = configure_lowp_plan(record, lowp_type);
+    if (status != CUFFT_SUCCESS) {
+        release_plan_resources(record);
+        *record = original;
+        *work_size = 0;
+        return status;
+    }
+    *work_size = record->work_area_size;
+    return CUFFT_SUCCESS;
 }
 
 cufftResult CUFFTAPI cufftXtExec(cufftHandle id, void *input, void *output,
@@ -2281,6 +2948,8 @@ cufftResult CUFFTAPI cufftXtExec(cufftHandle id, void *input, void *output,
     cufftResult status = validate_plan(id, &plan);
     if (status != CUFFT_SUCCESS)
         return status;
+    if (plan->lowp_enabled)
+        return execute_lowp(id, plan, input, output, direction);
     switch (plan->type) {
     case CUFFT_C2C:
         return cufftExecC2C(id, (cufftComplex *)input,
@@ -2329,6 +2998,8 @@ static cufftResult execute_complex(cufftHandle id,
     cufftResult status = validate_plan(id, &plan);
     if (status != CUFFT_SUCCESS)
         return status;
+    if (plan->lowp_enabled && !plan->lowp_internal_execution)
+        return CUFFT_INVALID_TYPE;
     if (plan->type != expected_type)
         return CUFFT_INVALID_TYPE;
     if (direction != CUFFT_FORWARD && direction != CUFFT_INVERSE)
@@ -2778,6 +3449,8 @@ static cufftResult execute_real_to_complex(cufftHandle id,
     cufftResult status = validate_plan(id, &plan);
     if (status != CUFFT_SUCCESS)
         return status;
+    if (plan->lowp_enabled && !plan->lowp_internal_execution)
+        return CUFFT_INVALID_TYPE;
     if (plan->type != expected_type)
         return CUFFT_INVALID_TYPE;
     if (!input || !output)
@@ -3047,6 +3720,8 @@ static cufftResult execute_complex_to_real(cufftHandle id,
     cufftResult status = validate_plan(id, &plan);
     if (status != CUFFT_SUCCESS)
         return status;
+    if (plan->lowp_enabled && !plan->lowp_internal_execution)
+        return CUFFT_INVALID_TYPE;
     if (plan->type != expected_type)
         return CUFFT_INVALID_TYPE;
     if (!input || !output)

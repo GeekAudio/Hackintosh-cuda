@@ -466,33 +466,10 @@ cleanup:
     return passed;
 }
 
-static int run_unsupported_types(void)
-{
-    cufftHandle plan = 0;
-    long long int length = 8;
-    size_t work_size = SIZE_MAX;
-    int passed = 0;
-    CHECK_CUFFT(cufftCreate(&plan));
-    CHECK_CUFFT(cufftSetAutoAllocation(plan, 0));
-    REQUIRE(cufftXtMakePlanMany(plan, 1, &length, NULL, 1, 1, CUDA_R_16F,
-                                NULL, 1, 1, CUDA_C_16F, 1, &work_size,
-                                CUDA_C_16F) == CUFFT_NOT_SUPPORTED,
-            "valid half-precision Xt type tuple must be explicitly unsupported");
-    REQUIRE(work_size == 0,
-            "rejected half plan should not leave a workspace size");
-    passed = 1;
-
-cleanup:
-    if (plan)
-        (void)cufftDestroy(plan);
-    return passed;
-}
-
 int main(void)
 {
     if (!run_unit_complex() || !run_manual_c2c() || !run_manual_real() ||
-        !run_manual_c2c_double() || !run_capture_workspace_rebind() ||
-        !run_unsupported_types())
+        !run_manual_c2c_double() || !run_capture_workspace_rebind())
         return 1;
     puts("PASS cuFFT Xt work areas, FP32/FP64 transforms, and graph capture");
     return 0;

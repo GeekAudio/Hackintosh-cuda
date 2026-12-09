@@ -252,7 +252,7 @@ all: $(OUT)/stream_capture_dependencies_cpu $(OUT)/stream_capture_to_graph_cpu $
 all: $(OUT)/driver_copy2d $(OUT)/driver_copy2d_ptds $(OUT)/cusolver_potri $(OUT)/cublas_reductions_double $(OUT)/nvrtc_pch_artifact $(OUT)/cusolver_ormqr $(OUT)/driver_copy3d $(OUT)/driver_copy3d_ptds $(OUT)/cublas_vectors_double $(OUT)/cusparse_spsv $(OUT)/cusparse_spgemm $(OUT)/fft_plan_many $(OUT)/cudnn_tensor_utilities $(OUT)/cublas_reductions $(OUT)/cusolver_orgqr $(OUT)/cublas_vectors $(OUT)/cusparse_coo $(OUT)/fft_double $(OUT)/cudnn_op_tensor $(OUT)/cusolver_qr $(OUT)/nvrtc_extended_abi $(OUT)/pitched_copy3d $(OUT)/pitched_copy3d_ptds $(OUT)/curand_philox
 all: $(OUT)/cusolver_gesvd_gpu
 all: $(OUT)/cusolver_complex_gesvd_gpu
-all: $(OUT)/driver_vmm $(OUT)/runtime_graph_dependencies $(OUT)/graph_dot $(OUT)/fft_xt_workarea
+all: $(OUT)/driver_vmm $(OUT)/runtime_graph_dependencies $(OUT)/graph_dot $(OUT)/fft_xt_workarea $(OUT)/cufft_xt_low_precision
 all: $(DNN_LEGACY_TESTS)
 all: $(OUT)/cudnn_folded_conv_backward_data_probe $(OUT)/cudnn_conv2d_backward_fft_gpu
 all: $(OUT)/cusparse_legacy_gpu $(OUT)/cusparse_sddmm_gpu $(OUT)/cusparse_legacy_sort_gpu
@@ -366,7 +366,7 @@ $(DNN): $(FFT) $(DNN_BACKWARD_FFT_KERNEL) $(DNN_OBJECTS) $(BLAS) $(RUNTIME) $(LI
 	    -Wl,-install_name,@rpath/libcudnn_nvk.dylib '-Wl,-exported_symbol,_cudnn*' \
 	    $(DNN_OBJECTS) $(LOCAL_LINK) -lcufft_nvk -lcublas_nvk -lnvrtc_nvk -lcudart_nvk -lcuda_nvk $(LDFLAGS) -o "$@"
 
-$(FFT): Makefile cufft_api.c cufft_rank3_internal.c cufft_rank3_internal.h cufft_estimate_internal.c cufft_estimate_internal.h kernels/cufft/fft32_abi.h kernels/cufft/fft64_abi.h kernels/cufft/fft_embedded_abi.h include/cufft.h include/cufftXt.h include/cuda_runtime_api.h cuda_subset.h $(RUNTIME) $(LIB)
+$(FFT): Makefile cufft_api.c cufft_rank3_internal.c cufft_rank3_internal.h cufft_estimate_internal.c cufft_estimate_internal.h kernels/cufft/fft32_abi.h kernels/cufft/fft64_abi.h kernels/cufft/fft_embedded_abi.h kernels/cufft/fft_lowp_abi.h include/cufft.h include/cufftXt.h include/cuda_runtime_api.h cuda_subset.h $(RUNTIME) $(LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) -dynamiclib \
 	    -Wl,-install_name,@rpath/libcufft_nvk.dylib '-Wl,-exported_symbol,_cufft*' \
 	    cufft_api.c cufft_rank3_internal.c cufft_estimate_internal.c $(LOCAL_LINK) -lcudart_nvk -lcuda_nvk $(LDFLAGS) -o "$@"
@@ -990,6 +990,14 @@ test-cufft-rank3-real64-gpu: $(OUT)/cufft_plan3d_real64_gpu
 
 test-cufft-estimate-cpu: $(OUT)/cufft_estimate_cpu
 	"$(OUT)/cufft_estimate_cpu"
+
+$(OUT)/cufft_xt_low_precision: tests/cufft_xt_low_precision.cpp include/cufft.h include/cufftXt.h include/cuda_runtime_api.h include/cuda.h $(OUT)/libcufft.dylib $(OUT)/libcudart.dylib $(OUT)/libcuda.dylib
+	$(CXX) $(CPPFLAGS) $(CFLAGS) -std=c++17 $(WARNINGS) -Iinclude "$<" \
+	    $(LOCAL_LINK) -lcufft -lcudart -lcuda $(LDFLAGS) -o "$@"
+
+.PHONY: test-cufft-low-precision
+test-cufft-low-precision: $(OUT)/cufft_xt_low_precision
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$<"
 
 $(OUT)/fft_plan_many $(OUT)/fft_xt_workarea $(OUT)/cufft_plan_many64_gpu $(OUT)/cufft_plan3d_c2c_gpu $(OUT)/cufft_plan3d_z2z_gpu $(OUT)/cufft_plan3d_real_gpu $(OUT)/cufft_plan3d_real64_gpu $(OUT)/cufft_plan3d_padded_gpu $(OUT)/cufft_embedded_complex_gpu: $(OUT)/%: tests/%.c include/cufft.h include/cufftXt.h include/cuda_runtime_api.h include/cuda.h cuda_subset.h $(OUT)/libcufft.dylib $(OUT)/libcudart.dylib $(OUT)/libcuda.dylib
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
@@ -1840,6 +1848,7 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/fft_double"
 	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/fft_plan_many"
 	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/fft_xt_workarea"
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_xt_low_precision"
 	"$(OUT)/cufft_library_metadata"
 	"$(OUT)/cufft_plan_many64_abi"
 	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_plan_many64_gpu"

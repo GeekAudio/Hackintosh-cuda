@@ -24,6 +24,8 @@ contiguous-batch kernels.
 | `nvk_cufft_transpose` / `nvk_cufft_transpose_z` | Swap each matrix's two axes between the row and column passes of a rank-2 transform. |
 | `nvk_cufft_permute3d` / `nvk_cufft_permute3d_z` | Reorder a packed FP32 / FP64 complex volume so the next transform axis is contiguous. |
 | `nvk_cufft_copy_embedded` | Gather and scatter pitched or interleaved real and complex data in the plan stream. The host and GPU share the 72-byte layout in `fft_embedded_abi.h`. |
+| `nvk_cufft_gather_lowp` | Convert FP16 or BF16 storage to the FP32 input layout used by the existing FFT stages. |
+| `nvk_cufft_scatter_lowp` | Convert FP32 FFT output to FP16 or BF16 storage and the requested output layout. |
 
 The unsuffixed transform entries operate on adjacent FP32 real/imaginary values. The
 `_z` entries use the FP64 layout in `fft64_abi.h`. The host builds matching
@@ -71,6 +73,67 @@ FP32 and FP64 real transforms with guards and CUDA Graph replay. Sizes are
 bounded by padded 32-bit indexing, device allocations and dispatch limits.
 [1D tests](../tests/fft.c) · [Multidimensional real tests](../tests/cufft_plan3d_padded_gpu.c)
 
+<a id="fp16-and-bf16-cufft-xt-constraints"></a>
+### FP16 and BF16 cuFFT Xt constraints
+
+The [CUDA 12.9.1 cuFFT API](https://docs.nvidia.com/cuda/archive/12.9.1/cufft/index.html#half-precision-cufft-transforms)
+defines low-precision transforms through `cufftXtMakePlanMany` and
+`cufftXtExec`. The type combinations are:
+
+| Transform | Input | Output | Execution type |
+| --- | --- | --- | --- |
+| FP16 C2C | `CUDA_C_16F` | `CUDA_C_16F` | `CUDA_C_16F` |
+| FP16 R2C | `CUDA_R_16F` | `CUDA_C_16F` | `CUDA_C_16F` |
+| FP16 C2R | `CUDA_C_16F` | `CUDA_R_16F` | `CUDA_C_16F` |
+| BF16 C2C | `CUDA_C_16BF` | `CUDA_C_16BF` | `CUDA_C_16BF` |
+| BF16 R2C | `CUDA_R_16BF` | `CUDA_C_16BF` | `CUDA_C_16BF` |
+| BF16 C2R | `CUDA_C_16BF` | `CUDA_R_16BF` | `CUDA_C_16BF` |
+
+CUDA 12.9.1 specifies FP16 support from SM_53 and BF16 support from SM_80.
+Those are NVIDIA API requirements, not NVK architecture claims. The NVK
+low-precision Xt path has been verified on one Intel x86-64 macOS system with
+one RTX 3080 (`sm_86`) only. It accepts low-precision storage and converts
+values to the existing FP32 FFT stages and butterflies, then converts results
+back to FP16 or BF16; it does not perform FP16 or BF16 butterfly arithmetic.
+This tested path is single-device. Other GPU architectures have no low-precision
+result recorded.
+
+The CUDA 12.9.1 constraints still apply: each transformed axis must have a
+power-of-two length; R2C and C2R cannot stride their real-data side; multi-GPU
+transforms are unsupported; and a transform cannot span more than four billion
+elements. CUDA 12.9.1 also documents that a size-1 FP16 transform cannot use
+`istride > 1` or `ostride > 1`.
+
+On the RTX 3080, the direct cuFFT Xt fixture reported 41 passing cases with
+the bundled SDK headers and 41 with official cuFFT 11.4.1.4 headers. Coverage
+includes FP16 and BF16 C2C, R2C and C2R at ranks 1–3, CPU DFT comparisons,
+caller-owned work areas and selected streams, unnormalized inverse behavior,
+capture and replay, and padded in-place R2C/C2R at ranks 1–3 with exact-boundary
+guards. It also checks unit-length transforms, FP16 size-1 strided-plan
+rejection, retrying a valid plan after an invalid shape on the same handle,
+short caller-workspace rejection, and rejection of non-power-of-two sizes and
+real-side strides. The legacy `fft_xt_workarea` regression also passes.
+
+The PyTorch 2.8 CUDA client passes 13 FP16/complex32 cases across ranks 1–3,
+including `torch.fft.fft/ifft/fftn/rfft/irfft/rfftn/irfftn` and a 16 kHz
+Hann-window `torch.stft`. Its inputs are produced on one non-default stream and
+consumed on another through an event dependency, and results are compared with
+CPU FP64 references. The STFT output shape is `[1, 257, 97]`; its maximum
+absolute error against the FP64 oracle is `0.0078222367`. This PyTorch result
+does not claim BF16 FFT support.
+
+Run both acceptance checks from the repository root, using the CUDA-enabled
+PyTorch 2.8 environment linked to the NVK SDK for the second command:
+
+```sh
+make -C cuda test-cufft-low-precision
+python3 cuda/tests/pytorch-toolchain/pytorch_fft_inference.py --device cuda:0
+```
+
+Both commands are repeatable hardware acceptance checks for the verified
+sm_86 setup. The first runs the direct FP16/BF16 Xt fixture; the second runs
+the CUDA-enabled PyTorch 2.8 client.
+
 ## Rebuild
 
 The CUDA C source can be compiled to PTX with the repository's LLVM NVPTX
@@ -88,9 +151,10 @@ The FFT build selects PTX 7.1 for sm_86. Cubin generation does not use the GPU.
 
 SHA-256:
 
-- CUDA source: `caaa172b036bd9f757035d4192cb847f22526aa5258dd1d54441a06a1f3fc0cf`
-- double-complex ABI header: `4d5951092977a02dd3e81c82be8eb5217492f21ce083cb8e6415a6fe8594c1a2`
-- PTX: `cf35f595b005177a100a448234c86b846200155157e6859241cf840cb909bdb0`
-- sm_86 cubin: `1f5ebc7b35984625e5c3452b78e2cfc6c5975eeb43ca56ab06284741d2af10eb`
-
-- Embedded layout ABI header `3859b103d13b14191286a2387840bf637614fbcc7d49d1367dfa1710bf14b78d`
+- CUDA source `fft_kernels.cu`: `30820ba43faf9cdb7b0dd8a3e1ebc33faa39df01ad01b09f008972ed32fb6eff`
+- FP32 ABI header `fft32_abi.h`: `54a2a4fdfb68cd625904a721f38f12798d975e94c5cabe1a56945db7593fdffc`
+- double-complex ABI header `fft64_abi.h`: `4d5951092977a02dd3e81c82be8eb5217492f21ce083cb8e6415a6fe8594c1a2`
+- embedded layout ABI header `fft_embedded_abi.h`: `3859b103d13b14191286a2387840bf637614fbcc7d49d1367dfa1710bf14b78d`
+- low-precision ABI header `fft_lowp_abi.h`: `288d656f62de613bcb07379680f20e2117e5d34b1618156d8faae6a6a0ec4e0c`
+- PTX `fft_kernels.ptx`: `77a1d04750d14ce3811d7f8edd9b2b66e5ec9eda532358aa4a2840d378e8a0eb`
+- sm_86 cubin: `0ba575c62bee12bbed1bc72a0311376e782efcb956647ccf9f1ba3fa221fef15`

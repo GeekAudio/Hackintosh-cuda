@@ -34,7 +34,7 @@ NVIDIA 以 CUDA 10.2 作为最后支持 macOS 目标的 CUDA Toolkit 版本。�
 | cuBLAS 兼容库（`libcublas_nvk.dylib`） | 直接、步长分批和指针表分批 GEMM 接受主机或设备标量，提供标准和 64 位入口。分组 GEMM 使用主机缩放系数数组。FP32 分批三角求解使用设备指针表，支持左侧或右侧、上三角或下三角、N/T/C 和单位或非单位对角线。 | 下方各 GEMM 小节列出已验证的数据类型、运算精度和显卡。 |
 | cuBLASLt 兼容库（`libcublasLt_nvk.dylib`） | 句柄、矩阵布局、运算描述符、启发式算法选择和矩阵乘法。 | RTX 3080 上已验证 FP32、FP16、BF16 和逐张量缩放 FP8 矩阵乘法。FP8 回归使用 SDK 自带头文件及 NVIDIA CUDA 12.9 头文件均通过；每种头文件配置覆盖 18 组默认 epilogue 和 18 组 BIAS，每组均直接执行并重放两次 CUDA Graph。BIAS 仅支持下文列出的格式组合；需设 `FAST_ACCUM=0`。 |
 | cuDNN - 兼容的库(`libcudnn_nvk.dylib`) | 遗产 cuDNN 9 C子集用于 FP32 / FP16 / BF16 向前、向后数据、向后过滤和向后偏移， v7 算法查询和计时 FindEx ; FP32 / FP16 / BF16 Softmax forward/backward ; FP32 / FP16 / BF16 rank-4 启动 FP32 / FP16 / BF16 2D 和 3D 集合 forward/backward ,并 FP32 批次正常化推理、 训练及后退。 有限的后端 C 图形路径支持 Convolution, matmul, pointwise ADD , SUB , MUL , DIV , EXP , LOG , ABS , NEG , IDENTITY , SQRT , RSQRT , RECIPROCAL , MIN , MAX 和 ReLU , 2D 和 3D 重新标本的集合、批次正常化推理和训练 forward/backward , LayerNorm 和 RMSNorm 前向和后向，并统一 SDPA 前向和后向。 rank-4 或 rank-5 数据具有积极的不重叠的步进和打包 OIHW / OHWI 或 OIDHW / ODHWI 过滤器。 遗留描述符使用对称地划。 后端计划支持区分 pre/post 从 ARW 形状中绘制和推断组。 Matmul 支持 FP32 , FP16 或 BF16 带有匹配输入类型的存储， FP32 计算和匹配或 FP32 输出。它支持列 2 – 4, 行或列主控最后矩阵轴，有积极的不重叠步进和可选投法，并播放前导批次轴。 rank-3 通过 rank-5 产出，不重叠的长步、广播投入和独立 FP32 , FP16 或 BF16 存储。 二进制操作接受 FP32 主机卡路里。 后端 ADD , MIN ,并 MAX 接受削减 FP32 , FP16 ,并 BF16 输入 FP32 计算和输出。 虚拟减少输出使用图形工作区。 Heuristic A/INSTANT 和引擎索引 0 生成虚拟中间体、对齐工作区和变体包的计划。 | 后端 C 硬件检查覆盖了一个打碎的螺旋+bias + ReLU 图( 90 输出)、 独立的后向数据 ( 32 )、 后向过滤器 ( 54 )、 rank-2 matmul ( 4 )、 rank-3 broadcast/transposed/pitched matmul ( 8)、 rank-3 间断输出批次 ( 12 ) 和 rank-4 双轴广播 matmul+bias + ReLU ( 24 )。错误的 shapes/types、非零交织板、尺寸过低、别名、指针差错和对齐输出批次被拒绝。 NCHW/ NHWC 长步的RTX 3080 ReLU forward/backward测试通过了传统激活，alpha/beta、NAN政策、签署的零、零比塔纳恩目标、准确的内置别名和预写拒绝；CPU-参考值完全吻合。Sigmoid、tanh、剪辑的ReLU、ELU和Swish在下面传递了前向输出和梯度。 剩余激活 IDENTITY 和正轴 rank-4子集外的布局仍然打开。 Matmul 使用有文件记录的布局和零板进行 FP32 计算；没有执行或建立动态形状、 仅运行的中间体、 其他引擎索引和完整的 cuDNN 训练生态系统。 |
-| cuFFT 兼容库（`libcufft_nvk.dylib`） | 支持 cuFFT 11.4.1 ABI 的 FP32 和 FP64 一维、二维和三维实数及复数变换，包括 C2C/R2C/C2R 和 Z2Z/D2Z/Z2D。 | 支持紧凑、带跨距和批次交错的布局，以及匹配布局的原地变换。RTX 3080 测试覆盖奇偶长度、用户工作区和 CUDA Graph 重放。非 2 的幂长度不超过 512 时使用直接 DFT，更长的轴使用 Bluestein 算法。 |
+| cuFFT 兼容库（`libcufft_nvk.dylib`） | 支持 cuFFT 11.4.1 ABI 的 FP32 和 FP64 一维、二维和三维实数及复数变换，包括 C2C/R2C/C2R 和 Z2Z/D2Z/Z2D。 | 支持紧凑、带跨距和批次交错的布局，以及匹配布局的原地变换。RTX 3080 测试覆盖奇偶长度、用户工作区和 CUDA Graph 重放。非 2 的幂长度不超过 512 时使用直接 DFT，更长的轴使用 Bluestein 算法。FP16/BF16 Xt 存储变换也已在一张 RTX 3080（`sm_86`）上验证，运算使用 FP32 阶段和蝶形；其他架构尚无低精度结果。 |
 | cuSOLVER - 兼容的库(`libcusolver_nvk.dylib`) | RTX 3080测试涵盖实数和复数的Cholesky、LU、QR、对称和Hermitian eigenpairs、遗留的S/D/C/Z `gesvd`, 以及被划过的`gesvda`。 | 遗留的 `gesvd` 支持 `0 <= n <= m`、 `m <= 32` 和 `n <= 16`。 它的 Jacobi 非聚合性诊断报告在 `rwork` 中存在 Gram 残留物。 Batched Clolesky 解答处理每个矩阵的右侧。 |
 | cuSPARSE - 兼容的库(`libcusparse_nvk.dylib`) | 通用 FP32 和 FP64 CSR 和 CSC SpMV 和 SpMM。 每一个索引阵列都可以使用有符号的 32- 或 64-bit 存储。 支持零和一基指数、 主机端和设备端标量、 转换( 包括实际同质转换) 和零外部工作区。 SpMM 接受密集的行和列主操作，并使用可选的挂接、 平铺 CSR 和密密批次以及单吨输入广播。SpGEMM级将实际FP32/FP64 CSR输入到 CSR 输出中，并配有调用员提供的工作区。 | 原生 macOS 客户 NVIDIA cuSPARSE 12.5.10.65 和 CUDA 12.9 头 RTX 3080 测试包括数字结果、输出保护、拒绝的短输出或重叠输出以及事件定序的设备端标量。 散射使用原子，允许浮动点顺序变换。 |
 
@@ -198,9 +198,49 @@ FP32 和 FP64 实数及复数计划在 GPU 上执行长尺寸 Bluestein 卷积�
 逆变换保持未归一化。
 [内核说明和测试](CUFFT.zh-CN.md)
 
-`cufftXtMakePlanMany`0和`cufftXtExec`单设备使用现有的 FP32 / FP64 复合体和真实的 FFT 内核。 `cufftSetAutoAllocation(plan, 0)` 在规划前让调用方分配规划或`cufftGetSize` 所报告的所需工作领域。 `cufftSetWorkArea` 验证对齐和可用设备范围，并在不同步流的情况下绑定缓冲。 保持计划和通过图形执行所抓取的每一个缓冲进行变换。当替换 SDK - 拥有的抓痕时，该计划保留旧的配置，直到销毁已经捕捉到的内核保存住他们的地址。 FP16 / BF16 Xt 执行和多个 GPUs 仍然开放。
+`cufftXtMakePlanMany` 和 `cufftXtExec` 的单设备路径使用现有 FP32/FP64 复数及实数 FFT 内核。规划前调用 `cufftSetAutoAllocation(plan, 0)`，调用方即可分配计划查询或 `cufftGetSize` 返回的工作区。`cufftSetWorkArea` 会验证对齐和设备地址范围，并在不等待流的情况下绑定缓冲区。图执行期间，计划及捕获变换所用的所有缓冲区都必须保持有效。替换 SDK 管理的临时区时，计划会保留旧分配直到销毁，以确保已捕获的内核继续使用原来的地址。低精度 Xt 路径已在一张 RTX 3080（`sm_86`）上验证，使用 FP16/BF16 存储和 FP32 FFT 阶段及蝶形运算；此 SDK 的 cuFFT 路径为单设备。
 
-RTX 3080 检查，由CUDA 12.9头文件覆盖分配、 FP32 复杂和真实变换、 FP64 复杂变换、 图捕获期间重新绑定、 以及无效的工作区域编成。 3 × 5 rank-2 Xt 案件根据 CPU DFT 校验两个批次。 [工作领域回归](../tests/fft_xt_workarea.c) - [PlanMany 回归](../tests/fft_plan_many.c)
+RTX 3080 上使用 CUDA 12.9 头文件的测试覆盖了调用方分配、FP32 复数和实数变换、FP64 复数变换、捕获期间重新绑定，以及无效工作区。紧凑的 3×5 rank-2 Xt 用例将两个批次都与 CPU DFT 对照。[工作区回归](../tests/fft_xt_workarea.c) · [PlanMany 回归](../tests/fft_plan_many.c)
+
+<a id="cufft-low-precision-and-pytorch-fft"></a>
+### cuFFT 低精度与 PyTorch FFT
+
+[CUDA 12.9.1 cuFFT API](https://docs.nvidia.com/cuda/archive/12.9.1/cufft/index.html#half-precision-cufft-transforms)
+定义了 FP16 和 BF16 Xt 数据类型组合。NVIDIA 规定 FP16 最低架构为 SM_53、BF16
+最低架构为 SM_80；这是上游 API 要求，不代表 NVK 承诺兼容所有允许的架构。NVK
+低精度 Xt 路径目前只在一张 RTX 3080（`sm_86`）上完成硬件验证。该路径接受
+FP16/BF16 存储数据，通过现有 FP32 FFT 阶段和蝶形运算，再将结果转回低精度；
+不使用原生 FP16/BF16 蝶形算术。已测试路径为单设备。
+
+NVIDIA API 的限制仍适用：每个变换轴的长度必须是 2 的幂；R2C/C2R 的实数数据侧
+不支持跨距；不支持多 GPU；单个变换不能超过 40 亿个元素。CUDA 12.9.1 还注明，
+FP16 的 1 点变换不能使用大于 1 的 `istride` 或 `ostride`。
+
+RTX 3080 上的直接 cuFFT Xt 测试使用 SDK 自带头文件报告 41 项通过，使用官方
+cuFFT 11.4.1.4 头文件也报告 41 项通过。测试覆盖 FP16 和 BF16 的 rank 1–3 C2C、
+R2C、C2R，CPU DFT 对照、调用方工作区和指定流、未归一化逆变换、图捕获与回放，
+以及 rank 1–3 填充布局的原地 R2C/C2R 和精确边界保护。还检查长度为 1 的变换、
+FP16 size-1 跨距计划拒绝、同一计划先拒绝非法尺寸后成功重试、调用方工作区过短
+时拒绝，以及计划阶段拒绝非 2 的幂尺寸和实数侧跨距。旧版 `fft_xt_workarea`
+回归也通过。
+
+PyTorch 2.8 CUDA 客户端的 13 个 FP16/complex32 用例通过，涵盖 rank 1–3、
+`torch.fft.fft/ifft/fftn/rfft/irfft/rfftn/irfftn` 和 16 kHz Hann 窗口的
+`torch.stft`。输入生成和 FFT 执行分别在两个非默认 CUDA 流上进行，并通过事件
+建立依赖；结果与 CPU FP64 参考值比较。STFT 输出形状为 `[1, 257, 97]`，相对
+FP64 参考值的最大绝对误差为 `0.0078222367`。此 PyTorch 结果不代表支持 BF16 FFT。
+
+从仓库根目录运行以下命令；PyTorch 命令必须使用链接到 NVK SDK 的 CUDA 版
+PyTorch 2.8 环境：
+
+```sh
+make -C cuda test-cufft-low-precision
+python3 cuda/tests/pytorch-toolchain/pytorch_fft_inference.py --device cuda:0
+```
+
+内核实现、已验证硬件范围和 API 约束见
+[cuFFT 内核子集](CUFFT.zh-CN.md#fp16-and-bf16-cufft-xt-constraints)。
+
 
 同一主环境上的两条主机线运行独立的 FP32 复合变换，与 CPU DFT 匹配 48 RTX 结果。 主机回归操作在六个逻辑背景下同时进行计划创建和处置。
 

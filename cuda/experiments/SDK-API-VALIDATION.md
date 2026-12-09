@@ -29,7 +29,7 @@ NVIDIA identifies CUDA 10.2 as the final CUDA Toolkit release with macOS as a CU
 | cuBLAS-compatible library (`libcublas_nvk.dylib`) | Direct, strided and pointer-array GEMM accept host or device scalars and standard or 64-bit dimensions. Grouped GEMM accepts host scale arrays. Batched FP32 triangular solves support left/right, upper/lower, N/T/C and unit/non-unit diagonals with device pointer tables. | The GEMM sections below list the tested data types, arithmetic and hardware. |
 | cuBLASLt-compatible library (`libcublasLt_nvk.dylib`) | Handles, layouts, operation descriptors, heuristics and matrix multiplication. | FP32, FP16, BF16 and tensorwise-scaled FP8 matrix products have been tested on the RTX 3080. The FP8 regression passed with bundled and NVIDIA CUDA 12.9 headers: 18 default-epilogue and 18 BIAS cases per header set, each with direct execution and two graph replays. BIAS is restricted to the documented format pairs below; `FAST_ACCUM=0`. |
 | cuDNN-compatible library (`libcudnn_nvk.dylib`) | Legacy cuDNN 9 C subset for FP32/FP16/BF16 convolution forward, backward-data, backward-filter and backward-bias, with v7 algorithm queries and timed Find and FindEx; FP32/FP16/BF16 Softmax forward/backward; FP32/FP16/BF16 rank-4 activations, FP32/FP16/BF16 2D and 3D pooling forward/backward, and FP32 batch normalization inference, training and backward. A limited Backend C graph path supports convolution, matmul, pointwise ADD, SUB, MUL, DIV, EXP, LOG, ABS, NEG, IDENTITY, SQRT, RSQRT, RECIPROCAL, MIN, MAX and ReLU, 2D and 3D resample pooling, batch normalization inference and training forward/backward, LayerNorm and RMSNorm forward and backward, and unified SDPA forward and backward. Convolution uses rank-4 or rank-5 data with positive nonoverlapping strides and packed OIHW/OHWI or OIDHW/ODHWI filters. Legacy descriptors use symmetric padding. Backend plans support distinct pre/post padding and infer groups from tensor shapes. Matmul supports FP32, FP16 or BF16 storage with matching input types, FP32 compute and matching or FP32 output. It supports ranks 2–4, row- or column-major final matrix axes with positive nonoverlapping strides and optional pitch, and broadcast leading batch axes. Pointwise supports rank-3 through rank-5 outputs with nonoverlapping strides, broadcast inputs and independent FP32, FP16 or BF16 storage. Binary pointwise operations accept FP32 host scalars. Backend ADD, MIN, and MAX reductions accept FP32, FP16, and BF16 input with FP32 compute and output. Virtual reduction outputs use graph workspace. Heuristic A/INSTANT and engine index 0 produce plans with virtual intermediates, aligned workspace, and variant packs. | Backend C hardware checks covered a shuffled conv+bias+ReLU graph (90 outputs), standalone backward-data (32), backward-filter (54), rank-2 matmul (4), rank-3 broadcast/transposed/pitched matmul (8), rank-3 interleaved output batches (12), and rank-4 two-axis broadcast matmul+bias+ReLU (24). Mismatched shapes/types, nonzero matmul padding, undersized spans, aliasing, pointer-range errors, and colliding output batches were rejected. Legacy activation passed the RTX 3080 ReLU forward/backward tests for NCHW/NHWC strides, alpha/beta, NaN policies, signed zeros, zero-beta NaN targets, exact in-place aliases, and pre-write rejection; all CPU-reference values matched exactly. Sigmoid, tanh, clipped ReLU, ELU and Swish passed the forward and gradient cases below. The standalone activation tests cover positive-stride rank-4 layouts. For IDENTITY, cuDNN defines the fused convolution path described below. Matmul uses FP32 compute with the documented layouts and zero padding; dynamic shapes, run-only intermediates, other engine indices, and the full cuDNN training ecosystem are not implemented or established. |
-| cuFFT-compatible library (`libcufft_nvk.dylib`) | FP32/FP64 `cufftPlan1d`, `cufftPlan2d`, `cufftSetStream`, `cufftDestroy`, `cufftGetVersion`, and `cufftGetProperty` for the pinned cuFFT 11.4.1 ABI, and the C2C/R2C/C2R and Z2Z/D2Z/Z2D execution APIs. Supports contiguous batches, in-place and out-of-place transforms, radix-2 lengths, direct DFT for non-power-of-two lengths through 512, and Bluestein for larger non-power-of-two lengths. | Tested lengths include 1, 7, 15, 16, 511, and 65,536. Radix-2 plan sizes are bounded by device allocation, grid, and 32-bit kernel indexing limits. The FP64 RTX 3080 tests cover lengths 7, 8 and 16 and both in-place and out-of-place storage. Rank-1 PlanMany and MakePlanMany also use out-of-place strided batched layouts. Rank-2 complex and real transforms accept packed batches in PlanMany, MakePlanMany and Plan2d. The RTX 3080 tests cover odd and even axes, both precisions, and in-place FP32 real transforms with padded rows. Packed rank-3 C2C, Z2Z, and in-place and out-of-place FP32 and FP64 real transforms support caller workspace and CUDA Graph replay. Rank-2 and rank-3 C2C and Z2Z also support positive strides and embedded batches. Rank-2 and rank-3 real transforms also support pitched or interleaved batches with distinct real and frequency layouts. Non-power-of-two axes above 512 use Bluestein convolution, with RTX 3080 tests through 65,537 points. [Version metadata test](../tests/cufft_library_metadata.c) · [FP64 test](../tests/fft_double.c) · [PlanMany test](../tests/fft_plan_many.c) |
+| cuFFT-compatible library (`libcufft_nvk.dylib`) | FP32/FP64 `cufftPlan1d`, `cufftPlan2d`, `cufftSetStream`, `cufftDestroy`, `cufftGetVersion`, and `cufftGetProperty` for the pinned cuFFT 11.4.1 ABI, and the C2C/R2C/C2R and Z2Z/D2Z/Z2D execution APIs. Supports contiguous batches, in-place and out-of-place transforms, radix-2 lengths, direct DFT for non-power-of-two lengths through 512, and Bluestein for larger non-power-of-two lengths. | Tested lengths include 1, 7, 15, 16, 511, and 65,536. Radix-2 plan sizes are bounded by device allocation, grid, and 32-bit kernel indexing limits. The FP64 RTX 3080 tests cover lengths 7, 8 and 16 and both in-place and out-of-place storage. Rank-1 PlanMany and MakePlanMany also use out-of-place strided batched layouts. Rank-2 complex and real transforms accept packed batches in PlanMany, MakePlanMany and Plan2d. The RTX 3080 tests cover odd and even axes, both precisions, and in-place FP32 real transforms with padded rows. Packed rank-3 C2C, Z2Z, and in-place and out-of-place FP32 and FP64 real transforms support caller workspace and CUDA Graph replay. Rank-2 and rank-3 C2C and Z2Z also support positive strides and embedded batches. Rank-2 and rank-3 real transforms also support pitched or interleaved batches with distinct real and frequency layouts. Non-power-of-two axes above 512 use Bluestein convolution, with RTX 3080 tests through 65,537 points. [Version metadata test](../tests/cufft_library_metadata.c) · [FP64 test](../tests/fft_double.c) · [PlanMany test](../tests/fft_plan_many.c). FP16/BF16 Xt storage transforms are hardware-verified on one RTX 3080 (`sm_86`) using FP32 FFT stages and butterflies; no low-precision result is recorded for other architectures. |
 | cuSOLVER-compatible library (`libcusolver_nvk.dylib`) | RTX 3080 tests cover real and complex Cholesky, LU, QR, symmetric and Hermitian eigenpairs, legacy S/D/C/Z `gesvd`, and strided-batched `gesvda`. | Legacy `gesvd` supports `0 <= n <= m`, `m <= 32`, and `n <= 16`. Its Jacobi non-convergence diagnostics report Gram residuals in `rwork`. Batched Cholesky solve handles one right-hand side per matrix. |
 | cuSPARSE-compatible library (`libcusparse_nvk.dylib`) | Generic FP32 and FP64 CSR and CSC SpMV and SpMM. Each index array can use signed 32- or 64-bit storage. Supports zero- and one-based indices, host and device scalars, transpose (including real conjugate-transpose), and zero external workspace. SpMM accepts dense row- and column-major operands with optional padding, strided CSR and dense batches, and singleton input broadcast. Staged SpGEMM multiplies real FP32/FP64 CSR inputs into CSR output with caller-provided workspaces. | Native macOS clients built against NVIDIA cuSPARSE 12.5.10.65 and CUDA 12.9 headers. RTX 3080 tests cover numeric results, output guards, rejected short or overlapping outputs, and event-ordered device scalars. Scatter uses atomics and permits floating-point order variation. |
 
@@ -227,12 +227,61 @@ the available device range and binds the buffer without synchronizing the
 stream. Keep the plan and every buffer used by captured transforms alive
 through graph execution. When replacing SDK-owned scratch, the plan retains
 the old allocation until destruction so already captured kernels keep their
-addresses. FP16/BF16 Xt execution and multiple GPUs remain open.
+addresses. The low-precision Xt path uses FP16/BF16 storage with FP32 FFT
+stages and butterflies; it is verified on one RTX 3080 (`sm_86`) only. This
+SDK's tested cuFFT path is single-device.
 
 RTX 3080 checks compiled with CUDA 12.9 headers cover caller allocation,
 FP32 complex and real transforms, FP64 complex transforms, rebinding during
 graph capture, and invalid work areas. A packed 3×5 rank-2 Xt case verifies
 both batches against a CPU DFT. [Work-area regression](../tests/fft_xt_workarea.c) · [PlanMany regression](../tests/fft_plan_many.c)
+
+<a id="cufft-low-precision-and-pytorch-fft"></a>
+### cuFFT low precision and PyTorch FFT
+
+The [CUDA 12.9.1 cuFFT API](https://docs.nvidia.com/cuda/archive/12.9.1/cufft/index.html#half-precision-cufft-transforms)
+defines FP16 and BF16 Xt type combinations. NVIDIA specifies minimum
+architectures SM_53 for FP16 and SM_80 for BF16; these are upstream API
+requirements, not a claim of NVK compatibility on every architecture. The
+NVK low-precision Xt path is hardware-verified on a single RTX 3080 (`sm_86`)
+only. It accepts FP16/BF16 storage, converts through the existing FP32 FFT
+stages and butterflies, and converts outputs back; it does not use native
+FP16/BF16 butterfly arithmetic. The tested path is single-device.
+
+The NVIDIA constraints apply: every transformed axis must have a power-of-two
+length; the real side of R2C/C2R cannot use a stride; multi-GPU transforms are
+unsupported; and a transform cannot span more than four billion elements.
+CUDA 12.9.1 also documents that an FP16 size-1 transform cannot use
+`istride > 1` or `ostride > 1`.
+
+On the RTX 3080, the direct cuFFT Xt fixture reports 41 passing cases with
+the bundled SDK headers and 41 with official cuFFT 11.4.1.4 headers. It covers
+FP16 and BF16 C2C/R2C/C2R at ranks 1–3, CPU DFT references, caller-owned work
+areas and selected streams, unnormalized inverse behavior, capture and replay,
+and padded in-place R2C/C2R at ranks 1–3 with exact-boundary guards. It also
+checks unit-length transforms, FP16 size-1 strided-plan rejection, retry after
+an invalid shape on the same plan, short caller-workspace rejection, and
+planning-time rejection of non-power-of-two sizes and real-side strides. The
+legacy `fft_xt_workarea` regression also passes.
+
+The PyTorch 2.8 CUDA client passes 13 FP16/complex32 cases across ranks 1–3.
+They exercise `torch.fft.fft/ifft/fftn/rfft/irfft/rfftn/irfftn` and a 16 kHz
+Hann-window `torch.stft`. Input production and FFT execution run on two
+non-default CUDA streams connected by an event, and results are compared with
+CPU FP64 references. The STFT output is `[1, 257, 97]`; maximum absolute error
+against the FP64 oracle is `0.0078222367`. This PyTorch result does not claim
+BF16 FFT support.
+
+Run from the repository root. The PyTorch command must use the CUDA-enabled
+PyTorch 2.8 environment linked to the NVK SDK:
+
+```sh
+make -C cuda test-cufft-low-precision
+python3 cuda/tests/pytorch-toolchain/pytorch_fft_inference.py --device cuda:0
+```
+
+See the [kernel subset, tested hardware scope and API constraints](CUFFT.md#fp16-and-bf16-cufft-xt-constraints).
+
 
 Two host threads on the same primary context ran independent FP32 complex
 transforms and matched 48 RTX results against a CPU DFT. The host regression
