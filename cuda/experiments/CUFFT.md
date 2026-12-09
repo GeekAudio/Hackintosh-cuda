@@ -74,6 +74,17 @@ bounded by padded 32-bit indexing, device allocations and dispatch limits.
 [1D tests](../tests/fft.c) · [Multidimensional real tests](../tests/cufft_plan3d_padded_gpu.c)
 
 <a id="fp16-and-bf16-cufft-xt-constraints"></a>
+### Workspace size queries
+
+`cufftXtGetSizeMany` returns the workspace bytes for all supported FP32,
+FP64, FP16 and BF16 Xt layouts, including the FP32 staging required by
+multidimensional low-precision real transforms. The query leaves a configured
+plan and its bound work area intact. The classic `cufftMakePlan1d`,
+`cufftMakePlan2d`, `cufftGetSize1d` and `cufftGetSize2d` APIs use the same
+planning and sizing rules. On RTX 3080, the SDK and NVIDIA cuFFT 11.4.1.4
+headers each passed 63 checks with exact-sized workspace and numerical
+execution tests. Run `make -C cuda test-cufft-plan-sizes` to reproduce.
+
 ### FP16 and BF16 cuFFT Xt constraints
 
 The [CUDA 12.9.1 cuFFT API](https://docs.nvidia.com/cuda/archive/12.9.1/cufft/index.html#half-precision-cufft-transforms)

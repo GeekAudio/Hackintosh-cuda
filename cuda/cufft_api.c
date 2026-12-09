@@ -46,6 +46,7 @@
 #define cufftExecD2Z nvk_cufft_exec_d2z_impl
 #define cufftExecZ2D nvk_cufft_exec_z2d_impl
 #define cufftXtMakePlanMany nvk_cufft_xt_make_plan_many_impl
+#define cufftXtGetSizeMany nvk_cufft_xt_get_size_many_impl
 #define cufftXtExec nvk_cufft_xt_exec_impl
 
 cufftResult CUFFTAPI nvk_cufft_plan1d_impl(cufftHandle *, int, cufftType, int);
@@ -88,6 +89,10 @@ cufftResult CUFFTAPI nvk_cufft_exec_d2z_impl(
 cufftResult CUFFTAPI nvk_cufft_exec_z2d_impl(
     cufftHandle, cufftDoubleComplex *, cufftDoubleReal *);
 cufftResult CUFFTAPI nvk_cufft_xt_make_plan_many_impl(
+    cufftHandle, int, long long int *, long long int *, long long int,
+    long long int, cudaDataType, long long int *, long long int,
+    long long int, cudaDataType, long long int, size_t *, cudaDataType);
+cufftResult CUFFTAPI nvk_cufft_xt_get_size_many_impl(
     cufftHandle, int, long long int *, long long int *, long long int,
     long long int, cudaDataType, long long int *, long long int,
     long long int, cudaDataType, long long int, size_t *, cudaDataType);
@@ -2257,38 +2262,92 @@ cufftResult CUFFTAPI cufftGetSizeMany64(
         &arguments);
     if (status != CUFFT_SUCCESS)
         return status;
-
-    /* Measure the same internal geometry with automatic work area allocation
-     * disabled. The query leaves the supplied plan unchanged. */
-    cufftHandle estimate_id = 0;
-    status = plan_many_internal(
-        &estimate_id, rank, arguments.dimensions,
+    return nvk_cufft_estimate_many(
+        rank, arguments.dimensions,
         arguments.advanced_layout ? arguments.input_embed : NULL,
         arguments.input_stride, arguments.input_distance,
         arguments.advanced_layout ? arguments.output_embed : NULL,
         arguments.output_stride, arguments.output_distance, type,
-        arguments.batch, false);
-    if (status != CUFFT_SUCCESS) {
-        if (estimate_id)
-            (void)nvk_cufft_destroy_impl(estimate_id);
-        return status;
-    }
-    struct nvk_cufft_plan *estimate = find_plan(estimate_id);
-    if (!estimate) {
-        (void)nvk_cufft_destroy_impl(estimate_id);
-        return CUFFT_INTERNAL_ERROR;
-    }
-    *work_size = estimate->work_area_size;
-    status = nvk_cufft_destroy_impl(estimate_id);
-    if (status != CUFFT_SUCCESS)
-        *work_size = 0;
-    return status;
+        arguments.batch, work_size);
 }
 
 static bool power_of_two_length(int value)
 {
     return value > 0 && (((unsigned int)value &
                           ((unsigned int)value - 1u)) == 0);
+}
+
+cufftResult CUFFTAPI cufftXtGetSizeMany(
+    cufftHandle id, int rank, long long int *n, long long int *inembed,
+    long long int istride, long long int idist, cudaDataType input_type,
+    long long int *onembed, long long int ostride, long long int odist,
+    cudaDataType output_type, long long int batch, size_t *work_size,
+    cudaDataType execution_type)
+{
+    if (!work_size)
+        return CUFFT_INVALID_VALUE;
+    *work_size = 0;
+
+    struct nvk_cufft_plan *plan = NULL;
+    cufftResult status = validate_plan_record(id, &plan);
+    if (status != CUFFT_SUCCESS)
+        return status;
+    (void)plan;
+
+    cufftType type;
+    uint32_t lowp_type;
+    status = xt_type_mapping(input_type, output_type, execution_type,
+                             &type, &lowp_type);
+    if (status != CUFFT_SUCCESS)
+        return status;
+
+    struct cufft_many_int_arguments arguments;
+    status = convert_plan_many64_arguments(
+        rank, n, inembed, istride, idist, onembed, ostride, odist, batch,
+        &arguments);
+    if (status != CUFFT_SUCCESS)
+        return status;
+
+    bool unit_transform = true;
+    for (int axis = 0; axis < rank; ++axis) {
+        if (lowp_type != UINT32_MAX &&
+            !power_of_two_length(arguments.dimensions[axis]))
+            return CUFFT_INVALID_SIZE;
+        unit_transform = unit_transform && arguments.dimensions[axis] == 1;
+    }
+    if (lowp_type == NVK_CUFFT_LOWP_TYPE_FP16 &&
+        arguments.advanced_layout && unit_transform &&
+        (arguments.input_stride > 1 || arguments.output_stride > 1))
+        return CUFFT_NOT_SUPPORTED;
+    if (lowp_type != UINT32_MAX && arguments.advanced_layout &&
+        ((type == CUFFT_R2C && arguments.input_stride != 1) ||
+         (type == CUFFT_C2R && arguments.output_stride != 1)))
+        return CUFFT_NOT_SUPPORTED;
+
+    const int *estimate_input_embed = arguments.advanced_layout
+        ? arguments.input_embed : NULL;
+    const int *estimate_output_embed = arguments.advanced_layout
+        ? arguments.output_embed : NULL;
+    status = nvk_cufft_estimate_many(
+        rank, arguments.dimensions, estimate_input_embed,
+        arguments.input_stride, arguments.input_distance,
+        estimate_output_embed, arguments.output_stride,
+        arguments.output_distance, type, arguments.batch, work_size);
+    if (status != CUFFT_SUCCESS || lowp_type == UINT32_MAX)
+        return status;
+
+    size_t stage_bytes = 0;
+    status = nvk_cufft_estimate_lowp_stage(
+        rank, arguments.dimensions, estimate_input_embed,
+        arguments.input_stride, arguments.input_distance,
+        estimate_output_embed, arguments.output_stride,
+        arguments.output_distance, type, arguments.batch, &stage_bytes);
+    if (status != CUFFT_SUCCESS || stage_bytes > SIZE_MAX - *work_size) {
+        *work_size = 0;
+        return status != CUFFT_SUCCESS ? status : CUFFT_INVALID_SIZE;
+    }
+    *work_size += stage_bytes;
+    return CUFFT_SUCCESS;
 }
 
 static size_t lowp_core_element_bytes(const struct nvk_cufft_plan *plan,
@@ -3892,6 +3951,7 @@ cufftResult CUFFTAPI cufftGetProperty(libraryPropertyType type, int *value)
 #undef cufftExecD2Z
 #undef cufftExecZ2D
 #undef cufftXtMakePlanMany
+#undef cufftXtGetSizeMany
 #undef cufftXtExec
 
 /* Internal calls above are renamed to *_impl, so a plain mutex protects the
@@ -3920,11 +3980,43 @@ CUFFT_LOCKED_API(cufftPlan3d, nvk_cufft_plan3d_impl,
                  (cufftHandle *plan_out, int nx, int ny, int nz,
                   cufftType type),
                  (plan_out, nx, ny, nz, type))
+cufftResult CUFFTAPI cufftMakePlan1d(cufftHandle id, int nx,
+                                    cufftType type, int batch, size_t *work_size)
+{
+    int dimensions[1] = {nx};
+    return cufftMakePlanMany(id, 1, dimensions, NULL, 1, 1, NULL, 1, 1,
+                             type, batch, work_size);
+}
+
+cufftResult CUFFTAPI cufftMakePlan2d(cufftHandle id, int nx, int ny,
+                                    cufftType type, size_t *work_size)
+{
+    int dimensions[2] = {nx, ny};
+    return cufftMakePlanMany(id, 2, dimensions, NULL, 1, 1, NULL, 1, 1,
+                             type, 1, work_size);
+}
+
 cufftResult CUFFTAPI cufftMakePlan3d(cufftHandle id, int nx, int ny, int nz,
                                      cufftType type, size_t *work_size)
 {
     int dimensions[3] = {nx, ny, nz};
     return cufftMakePlanMany(id, 3, dimensions, NULL, 1, 1, NULL, 1, 1,
+                             type, 1, work_size);
+}
+
+cufftResult CUFFTAPI cufftGetSize1d(cufftHandle id, int nx,
+                                    cufftType type, int batch, size_t *work_size)
+{
+    int dimensions[1] = {nx};
+    return cufftGetSizeMany(id, 1, dimensions, NULL, 1, 1, NULL, 1, 1,
+                             type, batch, work_size);
+}
+
+cufftResult CUFFTAPI cufftGetSize2d(cufftHandle id, int nx, int ny,
+                                    cufftType type, size_t *work_size)
+{
+    int dimensions[2] = {nx, ny};
+    return cufftGetSizeMany(id, 2, dimensions, NULL, 1, 1, NULL, 1, 1,
                              type, 1, work_size);
 }
 
@@ -3971,6 +4063,17 @@ CUFFT_LOCKED_API(cufftGetSizeMany64, nvk_cufft_get_size_many64_impl,
                  (id, rank, n, inembed, istride, idist, onembed, ostride,
                   odist, type, batch, work_size))
 CUFFT_LOCKED_API(cufftXtMakePlanMany, nvk_cufft_xt_make_plan_many_impl,
+                 (cufftHandle id, int rank, long long int *n,
+                  long long int *inembed, long long int istride,
+                  long long int idist, cudaDataType input_type,
+                  long long int *onembed, long long int ostride,
+                  long long int odist, cudaDataType output_type,
+                  long long int batch, size_t *work_size,
+                  cudaDataType execution_type),
+                 (id, rank, n, inembed, istride, idist, input_type, onembed,
+                  ostride, odist, output_type, batch, work_size,
+                  execution_type))
+CUFFT_LOCKED_API(cufftXtGetSizeMany, nvk_cufft_xt_get_size_many_impl,
                  (cufftHandle id, int rank, long long int *n,
                   long long int *inembed, long long int istride,
                   long long int idist, cudaDataType input_type,

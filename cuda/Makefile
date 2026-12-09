@@ -253,6 +253,7 @@ all: $(OUT)/driver_copy2d $(OUT)/driver_copy2d_ptds $(OUT)/cusolver_potri $(OUT)
 all: $(OUT)/cusolver_gesvd_gpu
 all: $(OUT)/cusolver_complex_gesvd_gpu
 all: $(OUT)/driver_vmm $(OUT)/runtime_graph_dependencies $(OUT)/graph_dot $(OUT)/fft_xt_workarea $(OUT)/cufft_xt_low_precision
+all: $(OUT)/cufft_xt_size_many
 all: $(DNN_LEGACY_TESTS)
 all: $(OUT)/cudnn_folded_conv_backward_data_probe $(OUT)/cudnn_conv2d_backward_fft_gpu
 all: $(OUT)/cusparse_legacy_gpu $(OUT)/cusparse_sddmm_gpu $(OUT)/cusparse_legacy_sort_gpu
@@ -991,9 +992,13 @@ test-cufft-rank3-real64-gpu: $(OUT)/cufft_plan3d_real64_gpu
 test-cufft-estimate-cpu: $(OUT)/cufft_estimate_cpu
 	"$(OUT)/cufft_estimate_cpu"
 
-$(OUT)/cufft_xt_low_precision: tests/cufft_xt_low_precision.cpp include/cufft.h include/cufftXt.h include/cuda_runtime_api.h include/cuda.h $(OUT)/libcufft.dylib $(OUT)/libcudart.dylib $(OUT)/libcuda.dylib
+$(OUT)/cufft_xt_low_precision $(OUT)/cufft_xt_size_many: $(OUT)/%: tests/%.cpp include/cufft.h include/cufftXt.h include/cuda_runtime_api.h include/cuda.h $(OUT)/libcufft.dylib $(OUT)/libcudart.dylib $(OUT)/libcuda.dylib
 	$(CXX) $(CPPFLAGS) $(CFLAGS) -std=c++17 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcufft -lcudart -lcuda $(LDFLAGS) -o "$@"
+
+.PHONY: test-cufft-plan-sizes
+test-cufft-plan-sizes: $(OUT)/cufft_xt_size_many
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_xt_size_many"
 
 .PHONY: test-cufft-low-precision
 test-cufft-low-precision: $(OUT)/cufft_xt_low_precision
@@ -1849,6 +1854,7 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/fft_plan_many"
 	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/fft_xt_workarea"
 	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_xt_low_precision"
+	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_xt_size_many"
 	"$(OUT)/cufft_library_metadata"
 	"$(OUT)/cufft_plan_many64_abi"
 	NVK_CUFFT_CUBIN="$(abspath kernels/cufft/fft_kernels.sm_$(KERNEL_CUBIN_SM).cubin)" "$(OUT)/cufft_plan_many64_gpu"

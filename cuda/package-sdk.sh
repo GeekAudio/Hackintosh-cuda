@@ -535,6 +535,7 @@ required_build_files=(
     fft_plan_many
     fft_xt_workarea
     cufft_xt_low_precision
+    cufft_xt_size_many
     cufft_library_metadata
     cufft_plan_many64_abi
     cufft_plan_many64_gpu
@@ -1092,6 +1093,7 @@ copy_source cuda/tests/fft_double.c tests/fft_double.c
 copy_source cuda/tests/fft_plan_many.c tests/fft_plan_many.c
 copy_source cuda/tests/fft_xt_workarea.c tests/fft_xt_workarea.c
 copy_source cuda/tests/cufft_xt_low_precision.cpp tests/cufft_xt_low_precision.cpp
+copy_source cuda/tests/cufft_xt_size_many.cpp tests/cufft_xt_size_many.cpp
 copy_source cuda/tests/cufft_library_metadata.c tests/cufft_library_metadata.c
 copy_source cuda/cufft_rank3_internal.c cuda/cufft_rank3_internal.c
 copy_source cuda/cufft_rank3_internal.h cuda/cufft_rank3_internal.h
@@ -4523,6 +4525,7 @@ for relative_file in \
     bin/fft_plan_many \
     bin/fft_xt_workarea \
     bin/cufft_xt_low_precision \
+    bin/cufft_xt_size_many \
     bin/cufft_library_metadata \
     bin/cufft_plan_many64_abi \
     bin/cufft_plan_many64_gpu \
@@ -4541,6 +4544,7 @@ for relative_file in \
     tests/fft_plan_many.c \
     tests/fft_xt_workarea.c \
     tests/cufft_xt_low_precision.cpp \
+    tests/cufft_xt_size_many.cpp \
     tests/cufft_library_metadata.c \
     cuda/cufft_rank3_internal.c \
     cuda/cufft_rank3_internal.h \

@@ -436,3 +436,76 @@ cufftResult nvk_cufft_estimate_many(
         rank, geometry.dimensions, type, geometry.complex_bytes,
         geometry.real_bytes, work_area_bytes, NULL);
 }
+
+cufftResult nvk_cufft_estimate_lowp_stage(
+    int rank, const int *dimensions, const int *input_embed,
+    int input_stride, int input_distance, const int *output_embed,
+    int output_stride, int output_distance, cufftType type, int batch,
+    size_t *stage_bytes)
+{
+    if (!stage_bytes)
+        return CUFFT_INVALID_VALUE;
+    *stage_bytes = 0;
+    if (rank <= 0)
+        return CUFFT_INVALID_VALUE;
+    if (rank > 3)
+        return CUFFT_NOT_SUPPORTED;
+    if (!dimensions)
+        return CUFFT_INVALID_VALUE;
+    if (!is_supported_type(type))
+        return CUFFT_INVALID_TYPE;
+    if (batch <= 0)
+        return CUFFT_INVALID_SIZE;
+
+    if (rank < 2)
+        return CUFFT_SUCCESS;
+
+    if (is_real_type(type)) {
+        size_t elements = (size_t)batch;
+        for (int axis = 0; axis < rank; ++axis) {
+            if (dimensions[axis] <= 0 ||
+                elements > SIZE_MAX / (size_t)dimensions[axis])
+                return CUFFT_INVALID_SIZE;
+            elements *= (size_t)dimensions[axis];
+        }
+        const size_t last = (size_t)dimensions[rank - 1];
+        const size_t packed_per_row = last / 2u + 1u;
+        if (!last || elements % last)
+            return CUFFT_INVALID_SIZE;
+        const size_t rows = elements / last;
+        if (rows > SIZE_MAX / packed_per_row ||
+            rows * packed_per_row > SIZE_MAX / sizeof(cufftComplex))
+            return CUFFT_INVALID_SIZE;
+        *stage_bytes = rows * packed_per_row * sizeof(cufftComplex);
+        return CUFFT_SUCCESS;
+    }
+
+    if (type != CUFFT_C2C || !input_embed || !output_embed)
+        return CUFFT_SUCCESS;
+
+    bool unit_transform = true;
+    size_t elements = (size_t)batch;
+    for (int axis = 0; axis < rank; ++axis) {
+        if (dimensions[axis] <= 0 ||
+            elements > SIZE_MAX / (size_t)dimensions[axis])
+            return CUFFT_INVALID_SIZE;
+        unit_transform = unit_transform && dimensions[axis] == 1;
+        elements *= (size_t)dimensions[axis];
+    }
+    if (!unit_transform)
+        return CUFFT_SUCCESS;
+
+    struct nvk_cufft_embedded_layout input, output;
+    cufftResult status = nvk_cufft_plan_embedded_layouts(
+        rank, dimensions, input_embed, input_stride, input_distance,
+        output_embed, output_stride, output_distance, type, batch,
+        &input, &output);
+    if (status != CUFFT_SUCCESS)
+        return status;
+    if (input.packed && output.packed)
+        return CUFFT_SUCCESS;
+    if (elements > SIZE_MAX / 4u)
+        return CUFFT_INVALID_SIZE;
+    *stage_bytes = elements * 4u;
+    return CUFFT_SUCCESS;
+}

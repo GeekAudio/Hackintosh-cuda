@@ -14,6 +14,13 @@ cufftResult CUFFTAPI cufftXtMakePlanMany(
     cudaDataType outputtype, long long int batch, size_t *workSize,
     cudaDataType executiontype);
 
+cufftResult CUFFTAPI cufftXtGetSizeMany(
+    cufftHandle plan, int rank, long long int *n, long long int *inembed,
+    long long int istride, long long int idist, cudaDataType inputtype,
+    long long int *onembed, long long int ostride, long long int odist,
+    cudaDataType outputtype, long long int batch, size_t *workSize,
+    cudaDataType executiontype);
+
 cufftResult CUFFTAPI cufftXtExec(cufftHandle plan, void *input, void *output,
                                  int direction);
 

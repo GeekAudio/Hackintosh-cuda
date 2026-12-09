@@ -95,8 +95,16 @@ cufftResult CUFFTAPI cufftPlan3d(cufftHandle *plan,
                                  int ny,
                                  int nz,
                                  cufftType type);
+cufftResult CUFFTAPI cufftMakePlan1d(cufftHandle plan, int nx,
+                                    cufftType type, int batch, size_t *workSize);
+cufftResult CUFFTAPI cufftMakePlan2d(cufftHandle plan, int nx, int ny,
+                                    cufftType type, size_t *workSize);
 cufftResult CUFFTAPI cufftMakePlan3d(cufftHandle plan, int nx, int ny, int nz,
                                      cufftType type, size_t *workSize);
+cufftResult CUFFTAPI cufftGetSize1d(cufftHandle plan, int nx,
+                                    cufftType type, int batch, size_t *workSize);
+cufftResult CUFFTAPI cufftGetSize2d(cufftHandle plan, int nx, int ny,
+                                    cufftType type, size_t *workSize);
 cufftResult CUFFTAPI cufftGetSize3d(cufftHandle plan, int nx, int ny, int nz,
                                     cufftType type, size_t *workSize);
 cufftResult CUFFTAPI cufftEstimate1d(int nx, cufftType type, int batch,

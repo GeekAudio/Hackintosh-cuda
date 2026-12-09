@@ -50,5 +50,10 @@ cufftResult nvk_cufft_estimate_many(
     int input_stride, int input_distance, const int *output_embed,
     int output_stride, int output_distance, cufftType type, int batch,
     size_t *work_area_bytes);
+cufftResult nvk_cufft_estimate_lowp_stage(
+    int rank, const int *dimensions, const int *input_embed,
+    int input_stride, int input_distance, const int *output_embed,
+    int output_stride, int output_distance, cufftType type, int batch,
+    size_t *stage_bytes);
 
 #endif

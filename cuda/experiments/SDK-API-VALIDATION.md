@@ -239,6 +239,15 @@ both batches against a CPU DFT. [Work-area regression](../tests/fft_xt_workarea.
 <a id="cufft-low-precision-and-pytorch-fft"></a>
 ### cuFFT low precision and PyTorch FFT
 
+`cufftXtGetSizeMany` returns the workspace bytes for all supported FP32,
+FP64, FP16 and BF16 Xt layouts, including the FP32 staging required by
+multidimensional low-precision real transforms. The query leaves a configured
+plan and its bound work area intact. The classic `cufftMakePlan1d`,
+`cufftMakePlan2d`, `cufftGetSize1d` and `cufftGetSize2d` APIs use the same
+planning and sizing rules. On RTX 3080, the SDK and NVIDIA cuFFT 11.4.1.4
+headers each passed 63 checks with exact-sized workspace and numerical
+execution tests. Run `make -C cuda test-cufft-plan-sizes` to reproduce.
+
 The [CUDA 12.9.1 cuFFT API](https://docs.nvidia.com/cuda/archive/12.9.1/cufft/index.html#half-precision-cufft-transforms)
 defines FP16 and BF16 Xt type combinations. NVIDIA specifies minimum
 architectures SM_53 for FP16 and SM_80 for BF16; these are upstream API

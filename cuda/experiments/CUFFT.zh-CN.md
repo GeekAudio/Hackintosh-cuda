@@ -57,6 +57,15 @@ RTX 3080 测试覆盖 521 点 CPU DFT 数值对照、600 点变换、65,537 点�
 [一维测试](../tests/fft.c) · [多维实数测试](../tests/cufft_plan3d_padded_gpu.c)
 
 <a id="fp16-and-bf16-cufft-xt-constraints"></a>
+### 工作区大小查询
+
+`cufftXtGetSizeMany` 返回受支持的 FP32、FP64、FP16 和 BF16 Xt 布局所需的工作区字节数，
+包括多维低精度实数变换需要的 FP32 暂存空间。可在已配置并绑定工作区的计划上查询其他形状或批大小。
+常规接口 `cufftMakePlan1d`、`cufftMakePlan2d`、`cufftGetSize1d` 和 `cufftGetSize2d`
+遵循相同的计划与工作区计算规则。RTX 3080 上，SDK 头文件和 NVIDIA cuFFT 11.4.1.4 头文件
+编译的客户端各通过 63 项检查，覆盖按查询值分配工作区以及 GPU 数值验证。
+运行 `make -C cuda test-cufft-plan-sizes` 可复测。
+
 ### FP16 和 BF16 cuFFT Xt 约束
 
 [CUDA 12.9.1 cuFFT API](https://docs.nvidia.com/cuda/archive/12.9.1/cufft/index.html#half-precision-cufft-transforms)

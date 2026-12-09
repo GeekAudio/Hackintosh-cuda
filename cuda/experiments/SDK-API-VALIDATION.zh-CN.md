@@ -205,6 +205,13 @@ RTX 3080 上使用 CUDA 12.9 头文件的测试覆盖了调用方分配、FP32 �
 <a id="cufft-low-precision-and-pytorch-fft"></a>
 ### cuFFT 低精度与 PyTorch FFT
 
+`cufftXtGetSizeMany` 返回受支持的 FP32、FP64、FP16 和 BF16 Xt 布局所需的工作区字节数，
+包括多维低精度实数变换需要的 FP32 暂存空间。可在已配置并绑定工作区的计划上查询其他形状或批大小。
+常规接口 `cufftMakePlan1d`、`cufftMakePlan2d`、`cufftGetSize1d` 和 `cufftGetSize2d`
+遵循相同的计划与工作区计算规则。RTX 3080 上，SDK 头文件和 NVIDIA cuFFT 11.4.1.4 头文件
+编译的客户端各通过 63 项检查，覆盖按查询值分配工作区以及 GPU 数值验证。
+运行 `make -C cuda test-cufft-plan-sizes` 可复测。
+
 [CUDA 12.9.1 cuFFT API](https://docs.nvidia.com/cuda/archive/12.9.1/cufft/index.html#half-precision-cufft-transforms)
 定义了 FP16 和 BF16 Xt 数据类型组合。NVIDIA 规定 FP16 最低架构为 SM_53、BF16
 最低架构为 SM_80；这是上游 API 要求，不代表 NVK 承诺兼容所有允许的架构。NVK
