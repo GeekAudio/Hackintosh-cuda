@@ -1,0 +1,46 @@
+diff --git a/aten/src/ATen/native/transformers/cuda/sdp_utils.cpp b/aten/src/ATen/native/transformers/cuda/sdp_utils.cpp
+--- a/aten/src/ATen/native/transformers/cuda/sdp_utils.cpp
++++ b/aten/src/ATen/native/transformers/cuda/sdp_utils.cpp
+@@ -453,8 +453,29 @@
+       return false;
+     }
+   }
+   if (s_q == 1 || s_k == 1) {
++#if defined(__APPLE__) && defined(USE_CUDA) && defined(TORCH_NVK_CUDA_SM86_ONLY)
++    // NVK cuDNN inference on sm_86 supports the hardware-verified singleton
++    // query/key shapes when K and V have equal sequence lengths. Keep all
++    // other shape, dtype, layout, mask, and hardware gates intact.
++    const bool nvk_singleton_sequence_inference =
++        params.value.sym_size(2) == s_k &&
++        has_only_dense_inputs(params) &&
++        params.query.device().type() == at::DeviceType::CUDA &&
++        params.key.device() == params.query.device() &&
++        params.value.device() == params.query.device() &&
++        params.dropout == 0.0 && !input_requires_grad(params) &&
++        (!params.attn_mask.has_value() ||
++         !params.attn_mask.value().requires_grad() ||
++         !at::GradMode::is_enabled());
++    if (nvk_singleton_sequence_inference) {
++      const auto* dprops = at::cuda::getCurrentDeviceProperties();
++      if (dprops->major == 8 && dprops->minor == 6) {
++        return true;
++      }
++    }
++#endif
+     if (debug) {
+       TORCH_WARN_ONCE("cudnn SDPA does not support sequence length 1.");
+     }
+     return false;
+diff --git a/cmake/Codegen.cmake b/cmake/Codegen.cmake
+--- a/cmake/Codegen.cmake
++++ b/cmake/Codegen.cmake
+@@ -129,3 +129,9 @@
+       add_compile_options(
+         "$<$<COMPILE_LANGUAGE:CUDA>:-DTORCH_NVK_CUDA_SM86_ONLY>")
++      if(APPLE)
++        set_property(
++          SOURCE "${CMAKE_CURRENT_LIST_DIR}/../aten/src/ATen/native/transformers/cuda/sdp_utils.cpp"
++          DIRECTORY "${PROJECT_SOURCE_DIR}/caffe2"
++          APPEND PROPERTY COMPILE_DEFINITIONS TORCH_NVK_CUDA_SM86_ONLY)
++      endif()
+     else()

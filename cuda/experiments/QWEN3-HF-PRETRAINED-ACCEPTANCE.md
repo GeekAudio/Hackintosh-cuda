@@ -6,9 +6,13 @@ This procedure checks local-only Qwen3-0.6B inference through standard Hugging F
 
 ## 1. Runtime, clients, and pinned dependencies / 运行环境、客户端与固定依赖
 
-Use x86_64 Python 3.12 and the project-built PyTorch 2.8.0a0+gitba56102 with its matching CUDA SDK. Do not use a CPU/MPS-only PyTorch wheel. See the source-tree [PyTorch toolchain guide](https://github.com/GeekAudio/Hackintosh-cuda/blob/codex/cuda-cudnn-acceptance/cuda/experiments/PYTORCH-TOOLCHAIN.md) for build/runtime setup.
+Use x86_64 Python 3.12 and the project-built PyTorch 2.8.0a0+gitba56102 with its matching CUDA SDK. Do not use a CPU/MPS-only PyTorch wheel. See the [PyTorch toolchain guide](https://github.com/GeekAudio/Hackintosh-cuda/blob/codex/cuda-cudnn-acceptance/cuda/experiments/PYTORCH-TOOLCHAIN.md#configure-the-native-pytorch-cuda-targets) for build/runtime setup.
 
 使用 x86_64 Python 3.12、项目构建的 PyTorch 2.8.0a0+gitba56102 及其匹配 CUDA SDK；不要使用仅支持 CPU/MPS 的 PyTorch wheel。
+
+To force cuDNN SDPA for the CUDA generation pass, build PyTorch with the optional `pytorch-v2.8.0-nvk-cudnn-seqlen1.patch`, `TORCH_CUDA_ARCH_LIST=8.6`, and `-DTORCH_NVK_CUDA_SM86_ONLY=ON`. The patch and build conditions are documented in the [PyTorch toolchain guide](https://github.com/GeekAudio/Hackintosh-cuda/blob/codex/cuda-cudnn-acceptance/cuda/experiments/PYTORCH-TOOLCHAIN.md#configure-the-native-pytorch-cuda-targets). The CPU FP32 reference remains unforced; `auto` remains the default.
+
+若要在 CUDA 生成阶段强制使用 cuDNN SDPA，构建 PyTorch 时应用可选补丁 `pytorch-v2.8.0-nvk-cudnn-seqlen1.patch`，并设置 `TORCH_CUDA_ARCH_LIST=8.6` 和 `-DTORCH_NVK_CUDA_SM86_ONLY=ON`。补丁与构建条件见[PyTorch 工具链指南](https://github.com/GeekAudio/Hackintosh-cuda/blob/codex/cuda-cudnn-acceptance/cuda/experiments/PYTORCH-TOOLCHAIN.zh-CN.md#配置本地-pytorch-cuda-目标)。CPU FP32 参考路径不受强制后端影响；`auto` 仍是默认值。
 
 Pin the HF dependencies below. Install them to a separate target so they do not replace PyTorch. Chat templates also require Jinja2.
 
@@ -129,15 +133,54 @@ env CUDA_VK_ICD_LIBRARY="$RENDERER" NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x100000
     --new-tokens 6 --require-new-tokens 6
 ~~~
 
+### Force cuDNN SDPA / 强制 cuDNN SDPA
+
+Run this only with the opt-in PyTorch build above. The client leaves the CPU FP32 reference on its normal path and wraps only CUDA generation in `sdpa_kernel([SDPBackend.CUDNN_ATTENTION])`; with no other backend enabled, a cuDNN selection failure stops the run instead of falling back to math attention. Natural EOS is unchanged. The six-token gate below makes the command fail if the model reaches EOS early, so it can verify multiple decode steps.
+
+仅使用上述 opt-in PyTorch 构建运行此命令。客户端的 CPU FP32 参考路径保持原样，只在 CUDA 生成阶段使用 `sdpa_kernel([SDPBackend.CUDNN_ATTENTION])`；未启用其他 backend，因此 cuDNN 选择失败时会直接报错，不会回退到 math attention。自然 EOS 行为不变。下面的六 token 门槛会在模型提前生成 EOS 时使命令失败，以便验证多个解码步骤。
+
+~~~sh
+env CUDA_VK_ICD_LIBRARY="$RENDERER" NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
+  HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+  python3.12 "$CLIENTS/pytorch_qwen3_pretrained.py" --model "$MODEL_DIR" \
+    --attention-backend cudnn \
+    --prompt '请用中文写一句完整的话，说明为什么天空看起来是蓝色的。' \
+    --new-tokens 6 --require-new-tokens 6
+~~~
+
+In forced cuDNN mode, a CPU-activity profiler with `record_shapes=True` records PyTorch ATen SDPA dispatch events and their Q/K/V shapes. The client requires the cuDNN fused operator for every attention layer: one prefill call at Q/KV lengths `prompt/prompt`, then one call per layer for each cached decode length, with Q length 1 and KV lengths from `prompt + 1` through `prompt + generated_tokens - 1`. It rejects math and other SDPA backend operators and prints the operator, phase call counts and KV lengths. CPU activity profiling identifies dispatch and shapes; it is not a CUDA kernel timing trace.
+
+强制 cuDNN 模式使用 `record_shapes=True` 的 CPU activity profiler，记录 PyTorch ATen SDPA 分派事件及 Q/K/V 形状。客户端要求每层 attention 都调用 cuDNN fused operator：prefill 的 Q/KV 长度均为 `prompt`；随后每个缓存解码长度每层调用一次，Q 长度为 1，KV 长度从 `prompt + 1` 增至 `prompt + generated_tokens - 1`。客户端会拒绝 math 或其他 SDPA backend，并打印算子、各阶段调用数及 KV 长度。CPU activity profiler 用于识别分派和形状，不提供 CUDA kernel 耗时轨迹。
+
 ## 5. Acceptance and RTX 3080 record / 验收标准与 RTX 3080 记录
 
 The pretrained client asserts the full pinned config and 596,049,920 parameters on each device. Every model parameter, buffer, input, output, and KV tensor must stay on the expected device. KV count is 2 × 28 = 56; each tensor must have shape (batch, 8, prompt_tokens + generated_tokens - 1, 128). CPU/GPU token IDs and decoded text must match; raw logits must be finite with relative RMSE ≤ 0.015 and cosine ≥ 0.9999 per generated step.
 
 预训练客户端会校验固定配置和每台设备上的 596,049,920 个参数。模型参数、buffer、输入、输出及 KV tensor 均须留在预期设备。KV 数量为 2 × 28 = 56，形状为 (batch, 8, prompt_tokens + generated_tokens - 1, 128)。CPU/GPU token ID 与文本须一致；每步原始 logits 有限，relative RMSE ≤ 0.015、cosine ≥ 0.9999。
 
-Recorded on RTX 3080 with the pinned stack: the default English factual prompt naturally returned Paris plus EOS (2 tokens), with exact IDs, maximum relative RMSE 0.00265738, and minimum cosine 0.99999649. The Chinese prompt above returned six matching IDs at its six-token limit, output 天空之所以看起来是蓝色的, maximum relative RMSE 0.001191. The seeded client's FP32 and FP16 modes also passed; it uses random weights and is a separate framework regression.
+### Forced cuDNN result / cuDNN 强制分派实测
 
-固定环境下 RTX 3080 实测：英文默认短答自然生成 Paris 与 EOS（2 个 token），ID 一致，最大 relative RMSE 0.00265738、最低 cosine 0.99999649。上述中文提示在 6 token 上限生成 6 个一致 ID，输出 天空之所以看起来是蓝色的，最大 relative RMSE 0.001191。seeded 客户端 FP32 与 FP16 均通过，但使用随机权重，仅代表独立框架回归。
+On the RTX 3080 (sm_86), the pinned Qwen3-0.6B forced-cuDNN runs matched CPU greedy token IDs. The profiler recorded `aten::_scaled_dot_product_cudnn_attention` for every attention call and no math or alternative SDPA backend:
+
+- English factual prompt, 25 prompt tokens: prefill Q/KV 25/25 × 28 calls; cached decode Q/KV 1/26 × 28 calls; 56 cuDNN calls total. Generated IDs `59604, 151645` matched CPU and decoded to `Paris`. Worst relative logit RMSE was 0.00275884; minimum cosine was 0.99999624.
+- Chinese prompt from the command above, 28 prompt tokens: prefill Q/KV 28/28 × 28 calls; cached decode Q=1 at KV lengths 29–33, 28 calls per length; 168 cuDNN calls total. All six generated IDs matched CPU. Worst relative logit RMSE was 0.00130528; minimum cosine was 0.99999947.
+
+Both runs kept all 596,049,920 model parameters and 56 KV tensors on CUDA.
+
+RTX 3080（sm_86）上的固定 Qwen3-0.6B 强制 cuDNN 运行与 CPU greedy token ID 一致。profiler 每次都记录到 `aten::_scaled_dot_product_cudnn_attention`，没有 math 或其他 SDPA backend：
+
+- 英文事实问答提示，输入 25 token：prefill Q/KV 25/25，共 28 次；缓存解码 Q/KV 1/26，共 28 次；cuDNN 调用总计 56 次。生成 ID `59604, 151645` 与 CPU 一致，解码文本为 `Paris`。最大 relative logit RMSE 为 0.00275884，最低 cosine 为 0.99999624。
+- 上述中文提示，输入 28 token：prefill Q/KV 28/28，共 28 次；缓存解码 Q=1、KV 长度 29–33，每个长度各 28 次；cuDNN 调用总计 168 次。生成的 6 个 ID 均与 CPU 一致。最大 relative logit RMSE 为 0.00130528，最低 cosine 为 0.99999947。
+
+两次运行中，596,049,920 个模型参数和 56 个 KV tensor 均留在 CUDA 设备上。profiler 未记录到 math 或其他 SDPA backend 回退。
+
+The existing RTX 3080 numerical record below used the default `auto` attention selection. It validates generated IDs and logits but does not identify which SDPA backend was selected. The seeded client's FP32 and FP16 modes also passed; it uses random weights and is a separate framework regression.
+
+以下 RTX 3080 数值记录使用默认的 `auto` attention 选择方式，可用于验收生成 ID 和 logits，但不能说明具体选择了哪个 SDPA backend。seeded 客户端 FP32 与 FP16 均通过，但使用随机权重，属于独立的框架回归。
+
+Recorded on RTX 3080 with the pinned stack: the default English factual prompt naturally returned Paris plus EOS (2 tokens), with exact IDs, maximum relative RMSE 0.00265738, and minimum cosine 0.99999649. The Chinese prompt above returned six matching IDs at its six-token limit, output 天空之所以看起来是蓝色的, maximum relative RMSE 0.001191.
+
+固定环境下 RTX 3080 实测：英文默认短答自然生成 Paris 与 EOS（2 个 token），ID 一致，最大 relative RMSE 0.00265738、最低 cosine 0.99999649。上述中文提示在 6 token 上限生成 6 个一致 ID，输出 天空之所以看起来是蓝色的，最大 relative RMSE 0.001191。
 
 This records the listed inference path on Intel macOS / RTX 3080 (sm_86); it does not establish a full Transformers/PyTorch port, arbitrary-model coverage, other GPU support, or training support. Keep logs, hashes, and python3.12 -m pip freeze --path "$HF_DEPS" with local test records.
 

@@ -65,7 +65,9 @@ x86_64Darwin上，有LLVMClang 21.1.8, NVPTX `sm_86`, CUDA 12.9头文件和CMake
 
 从打开的 SDK ,应用 CMake 和 PyTorch Darwin CUDA 补丁， CUTLASS 小模块的 libc++ 兼容补丁，并播放正式头文件和 libdevice。 CUTLASS 补丁目标 v2.8.0 启动子模块 `ad7b2f5e84fcfa124cb02b91d5bd26d238c0459e` ; 它使用 `size_t` 对工作区输出引用始终一致，并将代理引用特性移出 `std::is_reference` 。 `--include` 选项。
 
-对于仅针对 Ampere `sm_86` 的 NVK 建筑，也应用 `pytorch-v2.8.0-nvk-sm86-only.patch`, 设置 `TORCH_CUDA_ARCH_LIST=8.6`, 并配置 `-DTORCH_NVK_CUDA_SM86_ONLY=ON`。 这样可以保留 SM89 / SM90 - 仅 CUTLASS 内核的 PyTorch 现有不支持的装置分支。 默认关闭，所以通用 CUDA 和 Hopper 构建了上方每页的建筑标志。在此选择加入构建中，减让路径也保持了最大导线启动，只下调每 SM 提示的最小区块，并迫使 `ReduceOp` 设备- 帮助链内嵌。 这避免了 NVJITLINK PTX 注册上限失败的离线助手功能；普通 CUDA 和 Hopper 构建保留上游提示和内嵌行为。sm_86 专用补丁为 CUDA 源文件设置此编译宏。下文可选的缩放矩阵乘法补丁也为负责该算子分派的 C++ 源文件设置同一宏。
+对于仅针对 Ampere `sm_86` 的 NVK 构建，也应用 `pytorch-v2.8.0-nvk-sm86-only.patch`，设置 `TORCH_CUDA_ARCH_LIST=8.6`，并配置 `-DTORCH_NVK_CUDA_SM86_ONLY=ON`。这样可以保留 PyTorch 对仅支持 SM89 / SM90 的 CUTLASS 内核所设的不支持设备分支。该选项默认关闭，通用 CUDA 和 Hopper 构建保留上游按文件设置的架构标志。在此 opt-in 构建中，归约路径保留最大线程启动边界，只移除每 SM 的最小 block 提示，并强制内联 `ReduceOp` 设备 helper 链，以避免 NVJITLINK 对 out-of-line helper 的 PTX register 上限错误；普通 CUDA 和 Hopper 构建仍保留上游行为。sm_86 专用补丁为 CUDA 源文件设置此编译宏。下文可选的缩放矩阵乘法补丁也会为负责该算子分派的 C++ 源文件设置同一宏。
+
+若要对本地 Transformers Qwen3 强制验收 cuDNN attention，还需在构建 PyTorch 前应用 `pytorch-v2.8.0-nvk-cudnn-seqlen1.patch`。该补丁会将相同的 opt-in 编译宏传给 PyTorch SDPA 选择器。仅当使用 Apple CUDA 构建并启用 `TORCH_NVK_CUDA_SM86_ONLY=ON` 时，才允许查询或 K/V 序列长度为 1 的 cuDNN SDPA 调用；上游的稠密布局、同设备、K/V 长度一致、dropout 为零、无有效梯度及运行时 `sm_86` 检查仍然保留。Qwen3 的缓存解码场景是单 token 查询配合逐步增长的 KV 历史。未启用此 opt-in 补丁和构建选项时，PyTorch 仍使用上游选择器行为。
 
 ```sh
 probe_dir="$PWD/tests/pytorch-toolchain"
@@ -75,6 +77,8 @@ git -C "$PYTORCH_SOURCE/third_party/cutlass" apply \
   "$probe_dir/cutlass-ad7b2f5-darwin-libcxx.patch"
 # Apply this only for the sm_86-only PyTorch build described above.
 git -C "$PYTORCH_SOURCE" apply "$probe_dir/pytorch-v2.8.0-nvk-sm86-only.patch"
+# Optional: enable the guarded cuDNN singleton-sequence SDPA path.
+git -C "$PYTORCH_SOURCE" apply "$probe_dir/pytorch-v2.8.0-nvk-cudnn-seqlen1.patch"
 python3 "$probe_dir/stage-toolkit.py" "$BUILD_OUT/toolkit" --sdk "$CUDA_SDK" \
   --libdevice "$CUDA_LIBDEVICE" --include "$CUDA_RUNTIME_INCLUDE" \
   --include "$CUDA_CRT_INCLUDE" --include "$CCCL_INCLUDE" \
@@ -95,6 +99,8 @@ export NVK_CUDA_HOST_CXX="$(xcrun --find clang++)"
 "$CMAKE_BIN" --build "$BUILD_OUT/native-pytorch-probe"
 "$BUILD_OUT/native-pytorch-probe/pytorch_cuda_discovery_probe"
 ```
+
+构建 PyTorch 时设置 `TORCH_CUDA_ARCH_LIST=8.6` 并使用 `-DTORCH_NVK_CUDA_SM86_ONLY=ON`，才能启用该选择器例外。然后按[本地 Qwen3 预训练验收步骤](QWEN3-HF-PRETRAINED-ACCEPTANCE.md)运行 `--attention-backend cudnn`。该模式只在 CUDA 生成阶段使用 `torch.nn.attention.sdpa_kernel([SDPBackend.CUDNN_ATTENTION])`。CPU activity profiler 会记录 ATen SDPA 分派名称以及 Q/K/V 形状；客户端要求 prefill 和每个缓存解码步骤的所有层都调用 cuDNN fused operator，并拒绝 math 或其他 SDPA backend。该 profiler 记录分派和形状，不记录 CUDA kernel 耗时。
 
 此路径使用 Clang 的实际编译器标识和 CMake 本地 CUDA 对象规则。 PyTorch 模块导入 SDK 的 Mach-O 库并检查 CUDA 12.9 头文件。 探测器装入 cuDNN 9.28.1 并与 RTX 3080. 上的 513 向量加法输出匹配。 完整的 PyTorch 源也配置并生成了 `USE_CUDA`、 `USE_CUDNN`、 `USE_NVRTC` 和 `BUILD_PYTHON` 目标。本地的 `torch_cuda` 目标编辑了 Hardshrink 和 Softshrink CUDA 对象。 将这些对象连接到 [ATen 主机带](PYTORCH-ATEN.md) 中，传递了 1,025 毗连值和 129 平面值的前向和后向 Hardshrink 测试。 Darwin CUDA 链接规则使用 `-Wl,-no_fixup_chains` 来重新标定 Clang 的胖子包装指针。 对于完整的 `torch_cuda` 链接，也使用 Xcode 的 `-Wl,-ld_classic`。本地的 Python 3.12 扩展校验了 CUDA 初始化、 矢量算术、 跨流事件、 图重放、 SVD、 元素自动升级和 FP32 cuDNN 关于 RTX 3080. 的演化训练。 冒烟测试同时运行 cuDNN、 cuSOLVER 和经典 cuBLAS 两个主机线调用。 它检查了 FP32 矩阵产品和梯度，以及用于单矩阵和批次的实数和复数的 LU 解析和梯度。 [框架覆盖面](SDK-API-VALIDATION.md#pytorch-cuda-toolchain-on-intel-macos)
 

@@ -1023,7 +1023,7 @@ for file in README.md CMakeLists.txt link_probe.cpp vector_add.cu stage-toolkit.
     cmake-4.5.1-darwin-cuda.patch pytorch-v2.8.0-darwin-cuda.patch \
     pytorch_tensorbase_abi_probe.cu cutlass-ad7b2f5-darwin-libcxx.patch \
     pytorch-v2.8.0-nvk-sm86-only.patch pytorch-v2.8.0-nvk-bf16-batchnorm.patch \
-    pytorch-v2.8.0-nvk-fp8-sdpa.patch pytorch-v2.8.0-nvk-scaled-mm.patch \
+    pytorch-v2.8.0-nvk-cudnn-seqlen1.patch pytorch-v2.8.0-nvk-fp8-sdpa.patch pytorch-v2.8.0-nvk-scaled-mm.patch \
     pytorch_scaled_mm_fp8.py pytorch_fp8_attention_block.py \
     pytorch_qwen3_inference.py pytorch_qwen3_pretrained.py; do
     copy_source "cuda/tests/pytorch-toolchain/$file" "tests/pytorch-toolchain/$file"
@@ -4619,6 +4619,7 @@ for relative_file in \
     tests/pytorch-toolchain/cutlass-ad7b2f5-darwin-libcxx.patch \
     tests/pytorch-toolchain/pytorch-v2.8.0-nvk-sm86-only.patch \
     tests/pytorch-toolchain/pytorch-v2.8.0-nvk-scaled-mm.patch \
+    tests/pytorch-toolchain/pytorch-v2.8.0-nvk-cudnn-seqlen1.patch \
     tests/pytorch-toolchain/pytorch-v2.8.0-nvk-fp8-sdpa.patch \
     tests/pytorch-toolchain/pytorch-v2.8.0-nvk-bf16-batchnorm.patch \
     tests/pytorch-aten/lazy-nvrtc-darwin.patch \

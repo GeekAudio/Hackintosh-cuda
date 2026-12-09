@@ -7,6 +7,8 @@ does not install dependencies, download model files, or substitute test weights.
 
 import argparse
 import gc
+from contextlib import ExitStack
+from collections import Counter
 from pathlib import Path
 
 import torch
@@ -27,6 +29,20 @@ EXPECTED_MODEL_CONFIG = {
     "vocab_size": 151936,
 }
 EXPECTED_PARAMETER_COUNT = 596049920
+CUDNN_SDPA_OPERATOR = "aten::_scaled_dot_product_cudnn_attention"
+SDPA_BACKEND_OPERATORS = {
+    CUDNN_SDPA_OPERATOR,
+    "aten::_scaled_dot_product_attention_math",
+    "aten::_scaled_dot_product_attention_math_for_cpu",
+    "aten::_scaled_dot_product_cudnn_attention_backward",
+    "aten::_scaled_dot_product_efficient_attention",
+    "aten::_scaled_dot_product_efficient_attention_backward",
+    "aten::_scaled_dot_product_flash_attention",
+    "aten::_scaled_dot_product_flash_attention_backward",
+    "aten::_scaled_dot_product_flash_attention_for_cpu",
+    "aten::_scaled_dot_product_flash_attention_for_cpu_backward",
+    "aten::_scaled_dot_product_fused_attention_overrideable",
+}
 
 
 def require(condition, message):
@@ -111,7 +127,98 @@ def check_model_state_device(model, expected_device, expected_dtype):
     return parameter_count
 
 
-def run_device(tokenizer, model_path, config, encoded_prompt, device, dtype, token_limit):
+def verify_cudnn_attention_dispatch(profiler, config, prompt_length, generated_count):
+    """Require every Qwen3 attention call to use the fused cuDNN SDPA operator."""
+    dispatch_events = []
+    for event in profiler.events():
+        name = getattr(event, "key", None) or getattr(event, "name", "")
+        if name in SDPA_BACKEND_OPERATORS:
+            dispatch_events.append((name, event))
+
+    dispatch_names = sorted({name for name, _ in dispatch_events})
+    require(dispatch_events, "CUDA profiler recorded no backend-specific SDPA operator")
+    require(
+        dispatch_names == [CUDNN_SDPA_OPERATOR],
+        "forced cuDNN mode selected another SDPA backend or math fallback: "
+        f"{dispatch_names}",
+    )
+
+    layer_count = int(config.num_hidden_layers)
+    expected_decode_steps = max(generated_count - 1, 0)
+    expected_call_count = layer_count * (1 + expected_decode_steps)
+    cudnn_events = [event for name, event in dispatch_events if name == CUDNN_SDPA_OPERATOR]
+    require(
+        len(cudnn_events) == expected_call_count,
+        f"expected {expected_call_count} fused cuDNN calls across {layer_count} layers "
+        f"(one prefill plus {expected_decode_steps} decode step(s)), observed "
+        f"{len(cudnn_events)}",
+    )
+
+    prefill_calls = 0
+    decode_calls_by_kv_length = Counter()
+    for index, event in enumerate(cudnn_events):
+        shapes = getattr(event, "input_shapes", None)
+        require(
+            shapes is not None and len(shapes) >= 3,
+            f"profiler omitted Q/K/V input shapes for cuDNN call {index + 1}; "
+            "record_shapes is required to distinguish prefill from decode",
+        )
+        query_shape, key_shape, value_shape = shapes[:3]
+        require(
+            all(isinstance(shape, (tuple, list)) and len(shape) >= 4
+                for shape in (query_shape, key_shape, value_shape)),
+            f"unexpected Q/K/V shapes for cuDNN call {index + 1}: {shapes[:3]}",
+        )
+        require(
+            tuple(key_shape) == tuple(value_shape),
+            f"K/V shapes differ in cuDNN call {index + 1}: "
+            f"K={key_shape}, V={value_shape}",
+        )
+        query_length = int(query_shape[-2])
+        kv_length = int(key_shape[-2])
+        if query_length == prompt_length and kv_length == prompt_length:
+            prefill_calls += 1
+        elif (
+            query_length == 1
+            and prompt_length < kv_length <= prompt_length + generated_count - 1
+        ):
+            decode_calls_by_kv_length[kv_length] += 1
+        else:
+            raise RuntimeError(
+                f"unexpected Q/KV lengths in cuDNN call {index + 1}: "
+                f"Q={query_length}, KV={kv_length}, prompt={prompt_length}, "
+                f"generated={generated_count}"
+            )
+
+    require(
+        prefill_calls == layer_count,
+        f"expected {layer_count} cuDNN prefill calls, observed {prefill_calls}",
+    )
+    expected_decode_lengths = list(range(prompt_length + 1, prompt_length + generated_count))
+    actual_decode_lengths = sorted(decode_calls_by_kv_length)
+    require(
+        actual_decode_lengths == expected_decode_lengths,
+        f"expected cached decode KV lengths {expected_decode_lengths}, "
+        f"observed {actual_decode_lengths}",
+    )
+    require(
+        all(count == layer_count for count in decode_calls_by_kv_length.values()),
+        f"decode calls did not cover all {layer_count} layers: "
+        f"{dict(sorted(decode_calls_by_kv_length.items()))}",
+    )
+
+    return {
+        "operator": CUDNN_SDPA_OPERATOR,
+        "operator_calls": len(cudnn_events),
+        "layer_count": layer_count,
+        "prefill_calls": prefill_calls,
+        "decode_calls": sum(decode_calls_by_kv_length.values()),
+        "decode_kv_lengths": actual_decode_lengths,
+    }
+
+
+def run_device(tokenizer, model_path, config, encoded_prompt, device, dtype, token_limit,
+               attention_backend="auto"):
     model = AutoModelForCausalLM.from_pretrained(
         model_path,
         local_files_only=True,
@@ -137,17 +244,34 @@ def run_device(tokenizer, model_path, config, encoded_prompt, device, dtype, tok
         pad_token_id = tokenizer.eos_token_id
     require(pad_token_id is not None, "tokenizer has neither pad_token_id nor eos_token_id")
 
-    with torch.inference_mode():
-        result = model.generate(
-            **model_inputs,
-            do_sample=False,
-            use_cache=True,
-            max_new_tokens=token_limit,
-            output_scores=True,
-            output_logits=True,
-            return_dict_in_generate=True,
-            pad_token_id=pad_token_id,
-        )
+    generate_kwargs = {
+        **model_inputs,
+        "do_sample": False,
+        "use_cache": True,
+        "max_new_tokens": token_limit,
+        "output_scores": True,
+        "output_logits": True,
+        "return_dict_in_generate": True,
+        "pad_token_id": pad_token_id,
+    }
+    attention_profiler = None
+    with torch.inference_mode(), ExitStack() as contexts:
+        if device.type == "cuda" and attention_backend == "cudnn":
+            try:
+                from torch.nn.attention import SDPBackend, sdpa_kernel
+            except ImportError as error:
+                raise RuntimeError(
+                    "--attention-backend cudnn requires PyTorch 2.8 torch.nn.attention "
+                    "sdpa_kernel support"
+                ) from error
+            attention_profiler = contexts.enter_context(
+                torch.profiler.profile(
+                    activities=[torch.profiler.ProfilerActivity.CPU],
+                    record_shapes=True,
+                )
+            )
+            contexts.enter_context(sdpa_kernel([SDPBackend.CUDNN_ATTENTION]))
+        result = model.generate(**generate_kwargs)
 
     cache = getattr(result, "past_key_values", None)
     key_value_tensors = list(cache_tensors(cache))
@@ -164,6 +288,14 @@ def run_device(tokenizer, model_path, config, encoded_prompt, device, dtype, tok
     prompt_length = model_inputs["input_ids"].shape[1]
     generated_ids = result.sequences[:, prompt_length:].detach().to("cpu").clone()
     require(generated_ids.shape[1] >= 1, "generation returned no new tokens")
+    attention_summary = None
+    if attention_profiler is not None:
+        attention_summary = verify_cudnn_attention_dispatch(
+            attention_profiler,
+            config,
+            prompt_length,
+            int(generated_ids.shape[1]),
+        )
     expected_cache_length = prompt_length + generated_ids.shape[1] - 1
     expected_cache_shape = (
         int(model_inputs["input_ids"].shape[0]),
@@ -214,6 +346,7 @@ def run_device(tokenizer, model_path, config, encoded_prompt, device, dtype, tok
         "scores": score_tensors,
         "logits": raw_logit_tensors,
         "decoded": decoded,
+        "attention": attention_summary,
     }
 
     del result, model_inputs, model
@@ -283,6 +416,8 @@ def main():
                         help="post-run minimum token-count gate; natural EOS remains enabled")
     parser.add_argument("--device", default="cuda:0",
                         help="CUDA device for FP16 inference, such as cuda:0")
+    parser.add_argument("--attention-backend", choices=("auto", "cudnn"), default="auto",
+                        help="SDPA backend; cudnn forces CUDNN_ATTENTION on CUDA (default: auto)")
     parser.add_argument("--max-relative-logit-rmse", type=float, default=0.015)
     parser.add_argument("--min-logit-cosine", type=float, default=0.9999)
     args = parser.parse_args()
@@ -315,6 +450,8 @@ def main():
     require(cuda_device.type == "cuda", "--device must name a CUDA device")
     torch.cuda.set_device(cuda_device)
     cuda_device = torch.device("cuda", torch.cuda.current_device())
+    capability = torch.cuda.get_device_capability(cuda_device)
+    device_name = torch.cuda.get_device_name(cuda_device)
 
     tokenizer = AutoTokenizer.from_pretrained(
         args.model,
@@ -332,6 +469,10 @@ def main():
     print(f"INFO prompt={args.prompt!r}; prompt_tokens={encoded_prompt['input_ids'].shape[1]}")
     print("INFO chat template uses enable_thinking=False; CPU FP32 and CUDA FP16; greedy generation")
     print("INFO natural EOS is enabled; no min_new_tokens processor is applied")
+    print(
+        f"INFO CUDA device={device_name!r}; capability=sm_{capability[0]}{capability[1]}; "
+        f"requested attention backend={args.attention_backend}"
+    )
 
     cpu_result = run_device(
         tokenizer, args.model, config, encoded_prompt, torch.device("cpu"), torch.float32,
@@ -345,13 +486,25 @@ def main():
 
     cuda_result = run_device(
         tokenizer, args.model, config, encoded_prompt, cuda_device, torch.float16,
-        args.new_tokens,
+        args.new_tokens, args.attention_backend,
     )
     print(
         f"INFO CUDA device={cuda_device}; parameters={cuda_result['parameter_count']}; "
         f"KV tensors={cuda_result['cache_tensor_count']}; "
         f"KV seq={cuda_result['cache_sequence_length']}; shape={cuda_result['cache_shape']}"
     )
+    if cuda_result["attention"] is not None:
+        attention = cuda_result["attention"]
+        print(
+            f"PASS CUDA attention operator={attention['operator']}; "
+            f"layers={attention['layer_count']}; "
+            f"prefill Q/KV={encoded_prompt['input_ids'].shape[1]}/"
+            f"{encoded_prompt['input_ids'].shape[1]} "
+            f"calls={attention['prefill_calls']}; "
+            f"decode Q=1 KV lengths={attention['decode_kv_lengths']} "
+            f"calls={attention['decode_calls']}; "
+            f"total={attention['operator_calls']}; math/other SDPA fallback=none"
+        )
 
     require(
         torch.equal(cpu_result["generated_ids"], cuda_result["generated_ids"]),

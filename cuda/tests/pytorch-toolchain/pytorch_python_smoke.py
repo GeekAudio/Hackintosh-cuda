@@ -1,4 +1,5 @@
 import argparse
+import math
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 import pathlib
@@ -203,6 +204,58 @@ def check_sdpa(backend, dtype, causal, training):
     value_count = sum(result.numel() for result in actual)
     print(f"PASS PyTorch {backend.name} SDPA {dtype_name} {causal_name} {operation_name}, "
           f"CPU FP32 reference, {value_count} RTX values")
+
+
+def check_cudnn_sdpa_singleton_decode():
+    batch, heads, depth = 1, 16, 128
+
+    def make_input(tokens):
+        count = batch * heads * tokens * depth
+        values = torch.arange(count, dtype=torch.float32)
+        return values.remainder_(13).div_(16).reshape(batch, heads, tokens, depth).half()
+
+    failed = False
+    for query_tokens, kv_tokens in ((1, 1), (1, 26), (25, 1)):
+        try:
+            query_cpu = make_input(query_tokens)
+            key_cpu = make_input(kv_tokens)
+            value_cpu = make_input(kv_tokens).roll(kv_tokens + 3, dims=-1)
+            reference_query = query_cpu.double()
+            reference_key = key_cpu.double()
+            reference_value = value_cpu.double()
+            scores = torch.matmul(reference_query, reference_key.transpose(-2, -1))
+            scores = scores / math.sqrt(depth)
+            expected = torch.matmul(torch.softmax(scores, dim=-1), reference_value)
+
+            query, key, value = (tensor.cuda() for tensor in
+                                 (query_cpu, key_cpu, value_cpu))
+            with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
+                actual = scaled_dot_product_attention(
+                    query, key, value, is_causal=False, dropout_p=0.0
+                )
+            torch.cuda.synchronize()
+            expected_shape = (batch, heads, query_tokens, depth)
+            if (not actual.is_cuda or tuple(actual.shape) != expected_shape or
+                    actual.dtype != value.dtype):
+                raise RuntimeError(
+                    f"output contract was {actual.device}, {actual.shape}, {actual.dtype}"
+                )
+            if kv_tokens == 1 and not torch.equal(actual, value.expand_as(actual)):
+                raise RuntimeError("single-key output did not equal expanded V exactly")
+            torch.testing.assert_close(
+                actual.cpu().double(), expected, rtol=2e-3, atol=2e-3
+            )
+            print(f"PASS PyTorch cuDNN Frontend FP16 SDPA singleton decode "
+                  f"B=1 H=16 SQ={query_tokens} SK={kv_tokens} D=128, FP64 CPU oracle, "
+                  f"{actual.numel()} CUDA outputs"
+                  + (", output equals expanded V exactly" if kv_tokens == 1 else ""))
+        except Exception as error:
+            failed = True
+            print(f"FAIL PyTorch cuDNN Frontend FP16 SDPA singleton decode "
+                  f"B=1 H=16 SQ={query_tokens} SK={kv_tokens} D=128: "
+                  f"{type(error).__name__}: {error}")
+    if failed:
+        raise RuntimeError("One or more singleton-decode attention cases failed")
 
 
 def stable_masked_softmax(scores, valid):
@@ -615,6 +668,7 @@ def main():
         "cudnn-workers": check_cudnn_workers,
         "classic-blas-workers": check_classic_blas_workers,
         "int8-matmul": check_int8_matmul,
+        "cudnn-sdpa-singleton-decode": check_cudnn_sdpa_singleton_decode,
     }
     sdpa_cases = (
         ("cudnn-sdpa-fp16", torch.float16, False, False),
@@ -671,7 +725,8 @@ def main():
     check_runtime(args.torch_prefix, args.cudnn_version)
     default_cases = ("vectors", "streams", "svd", "svd-workers", "cudnn-forward",
                      "autograd", "cudnn-convolution", "cudnn-workers", "classic-blas-workers",
-                     "int8-matmul", "solve", "cudnn-sdpa-fp16", "cudnn-sdpa-bf16", "cudnn-sdpa-fp16-training",
+                     "int8-matmul", "solve",
+                     "cudnn-sdpa-fp16", "cudnn-sdpa-bf16", "cudnn-sdpa-fp16-training",
                      "cudnn-sdpa-bf16-training", "cudnn-sdpa-fp16-causal", "cudnn-sdpa-bf16-causal",
                      "cudnn-sdpa-fp16-training-causal", "cudnn-sdpa-bf16-training-causal",
                      "cudnn-sdpa-fp16-dropout", "cudnn-sdpa-bf16-dropout",

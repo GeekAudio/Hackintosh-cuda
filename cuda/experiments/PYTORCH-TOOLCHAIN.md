@@ -134,6 +134,16 @@ The sm_86-only patch sets the opt-in define on CUDA-language sources. The
 optional scaled matrix multiplication patch below also sets it on the C++
 source that dispatches that operator.
 
+For the forced cuDNN attention acceptance of local Transformers Qwen3, also
+apply `pytorch-v2.8.0-nvk-cudnn-seqlen1.patch` before building. It exposes the
+same opt-in define to PyTorch's SDPA selector. With the Apple CUDA build and
+`TORCH_NVK_CUDA_SM86_ONLY=ON`, the exception allows cuDNN SDPA when either the
+query or key/value sequence length is one. It keeps the upstream dense-layout,
+same-device, matching K/V length, zero-dropout, no-effective-gradient and
+runtime `sm_86` checks. In cached Qwen3 decoding this covers a one-token query
+against its growing KV history. Without this opt-in patch/configuration,
+PyTorch retains its upstream selector behavior.
+
 ```sh
 probe_dir="$PWD/tests/pytorch-toolchain"
 git -C "$CMAKE_MODULE_ROOT" apply "$probe_dir/cmake-4.5.1-darwin-cuda.patch"
@@ -142,6 +152,8 @@ git -C "$PYTORCH_SOURCE/third_party/cutlass" apply \
   "$probe_dir/cutlass-ad7b2f5-darwin-libcxx.patch"
 # Apply this only for the sm_86-only PyTorch build described above.
 git -C "$PYTORCH_SOURCE" apply "$probe_dir/pytorch-v2.8.0-nvk-sm86-only.patch"
+# Optional: enable the guarded cuDNN singleton-sequence SDPA path.
+git -C "$PYTORCH_SOURCE" apply "$probe_dir/pytorch-v2.8.0-nvk-cudnn-seqlen1.patch"
 python3 "$probe_dir/stage-toolkit.py" "$BUILD_OUT/toolkit" --sdk "$CUDA_SDK" \
   --libdevice "$CUDA_LIBDEVICE" --include "$CUDA_RUNTIME_INCLUDE" \
   --include "$CUDA_CRT_INCLUDE" --include "$CCCL_INCLUDE" \
@@ -162,6 +174,16 @@ export NVK_CUDA_HOST_CXX="$(xcrun --find clang++)"
 "$CMAKE_BIN" --build "$BUILD_OUT/native-pytorch-probe"
 "$BUILD_OUT/native-pytorch-probe/pytorch_cuda_discovery_probe"
 ```
+
+Build PyTorch with `TORCH_CUDA_ARCH_LIST=8.6` and
+`-DTORCH_NVK_CUDA_SM86_ONLY=ON` to activate the selector exception. Then run
+the local-only [Qwen3 pretrained acceptance procedure](QWEN3-HF-PRETRAINED-ACCEPTANCE.md)
+with `--attention-backend cudnn`. That mode forces
+`torch.nn.attention.sdpa_kernel([SDPBackend.CUDNN_ATTENTION])` only around CUDA
+generation. A CPU-activity profiler records ATen SDPA dispatch names and Q/K/V
+shapes; the client requires the cuDNN fused operator for every layer during
+prefill and each cached decode step, and rejects math or another SDPA backend.
+The profiler records dispatch and shapes, not CUDA kernel timings.
 
 This path uses Clang's actual compiler identification and CMake's native
 CUDA object rules. The PyTorch module imports the SDK's Mach-O libraries
