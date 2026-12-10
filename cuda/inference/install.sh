@@ -62,6 +62,15 @@ verify_files() (
     else
         binaries+=(bin/vector_add renderer/libvulkan_nouveau.dylib)
     fi
+    if grep -qxF 'flash_attention_profiles=sm_86,sm_89,sm_120' VERSION; then
+        [[ -x tools/check-flash-attention.sh && -x tools/ggml_flash_attn_preflight ]] ||
+            fail 'The GPU Flash Attention test tools are incomplete.'
+        for sm in sm_86 sm_89 sm_120; do
+            [[ -f targets/$sm/bin/libggml-cuda-fa.so ]] ||
+                fail "The GPU Flash Attention backend is missing for $sm."
+        done
+        binaries+=(tools/ggml_flash_attn_preflight)
+    fi
     for binary in "${binaries[@]}"; do
         [[ -L $binary ]] || /usr/bin/codesign --verify --strict "$binary"
     done

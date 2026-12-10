@@ -45,12 +45,34 @@ run `bash ./install.sh --rollback vX.Y.Z` with its actual version. The ZIP
 contains the installer, the payload's checksum manifest, and
 `tools/extract-cubin.py` for GPU compatibility diagnostics.
 
-## GPU Flash Attention on RTX 3080
+## GPU Flash Attention
 
-Use `-fa on -ctk f16 -ctv f16` with `llama-infer` or `llama-infer-fast` to
-select the packaged sm_86 Flash Attention backend. The verified Qwen3-8B
-IQ4_XS and Q4_K_L models use 128-wide heads and FP16 K/V. Use `-fa auto`
-for ordinary inference when testing a model with other attention shapes.
+The multi-GPU Flash Attention test package uses the same arguments on every
+card. The launcher probes the GPU and selects its bundled NVK renderer and
+CUDA backend. For 128-wide heads with padded FP16 K/V, the backend selects
+the native vector kernel for prefill and decode.
+
+| GPU | Profile | Verification |
+| --- | --- | --- |
+| RTX 3080 | `sm_86` | GPU operation and Qwen3-8B inference tested |
+| RTX 4060 Ti | `sm_89` | Native backend built, hardware test pending |
+| RTX 5060 and RTX 5080 | `sm_120` | Shared native backend built, hardware test pending on each card |
+
+From the extracted test package, run the GPU numerical check and then the
+same Qwen3-8B inference command on each card:
+
+```sh
+bash ./tools/check-flash-attention.sh
+./llama-infer -m "$QWEN_GGUF" -ngl 37 -c 2048 -b 128 -ub 64 \
+    -fa on -ctk f16 -ctv f16 --temp 0 --seed 42 -n 64 --no-conversation \
+    -p 'Explain why the phases of the Moon change.'
+```
+
+Set `QWEN_GGUF` to a local Qwen3-8B IQ4_XS or Q4_K_L GGUF. The first command
+prints the selected GPU and compares 9 GPU results with a CPU reference.
+For the model test, check for `offloaded 37/37 layers to GPU`, enabled
+Flash Attention and a graph with two splits. The same Flash Attention
+arguments work with `llama-infer-fast`.
 
 ## Fast inference and model downloads
 
@@ -167,12 +189,31 @@ runner="$HOME/Library/Application Support/GeekAudio/Hackintosh-cuda-Inference/cu
 用 `bash ./install.sh --rollback vX.Y.Z` 可以激活已安装的旧版本，需填写实际版本号。
 ZIP 包内包含安装脚本、文件校验清单和用于显卡兼容检查的 `tools/extract-cubin.py`。
 
-### RTX 3080 的 GPU Flash Attention
+### GPU Flash Attention
 
-给 `llama-infer` 或 `llama-infer-fast` 传入 `-fa on -ctk f16 -ctv f16`，
-即可选择随包的 sm_86 Flash Attention 后端。已验证的 Qwen3-8B IQ4_XS 和
-Q4_K_L 使用 128 维注意力头与 FP16 K/V。测试其他注意力形状的模型时，普通推理可使用
-`-fa auto`。
+多显卡 Flash Attention 测试包在各显卡上使用相同参数。启动器探测显卡并选择随包
+NVK 渲染库与 CUDA 后端。对 128 维注意力头和已填充对齐的 FP16 K/V，后端在预填充和
+生成阶段使用对应架构的原生 VEC 内核。
+
+| 显卡 | 配置 | 验证状态 |
+| --- | --- | --- |
+| RTX 3080 | `sm_86` | 已验证 GPU 算子和 Qwen3-8B 推理 |
+| RTX 4060 Ti | `sm_89` | 原生后端已构建，待真机测试 |
+| RTX 5060、RTX 5080 | `sm_120` | 共用原生后端已构建，待两张卡分别真机测试 |
+
+在解压后的测试包目录运行 GPU 数值检查，再用同一条命令测试 Qwen3-8B：
+
+```sh
+bash ./tools/check-flash-attention.sh
+./llama-infer -m "$QWEN_GGUF" -ngl 37 -c 2048 -b 128 -ub 64 \
+    -fa on -ctk f16 -ctv f16 --temp 0 --seed 42 -n 64 --no-conversation \
+    -p 'Explain why the phases of the Moon change.'
+```
+
+把 `QWEN_GGUF` 设为本地的 Qwen3-8B IQ4_XS 或 Q4_K_L GGUF 路径。第一条命令
+会输出选中的 GPU，并将 9 组 GPU 结果与 CPU 参考值对照。模型测试应显示
+`offloaded 37/37 layers to GPU`、Flash Attention 已启用、计算图分成 2 段。
+`llama-infer-fast` 使用相同的 Flash Attention 参数。
 
 ### 快速推理与模型下载
 
