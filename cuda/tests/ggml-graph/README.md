@@ -97,7 +97,18 @@ For the inference package's DSpark plugin, configure with
 `-DGGML_CUDA_FA=ON -DNVK_CUDA_FA_COMPAT_TILE=ON` and select the target SM with
 `NVK_CUDA_GPU_ARCH`. The option applies the source-pinned
 [`fattn.cu` patch](fa-compat-tile-fallback.patch) for the supported 128-wide
-FP16 attention shape. Package this plugin alongside the ordinary backend.
+FP16 attention shape. GA10x selects the vector kernel for padded K/V
+during prefill and decode. Package this plugin alongside the ordinary backend.
+
+The Flash Attention preflight executes the fused op directly on CUDA0 and
+compares masked 128-wide grouped-query attention to a CPU reference. It
+covers 1, 21 and 64 queries and 256, 1024 and 2048 FP16 key/value rows.
+
+```sh
+cmake --build full-build --target ggml_flash_attn_preflight
+GGML_CUDA_PDL=0 CUDA_VK_ICD_LIBRARY="$NVK_CUDA_RENDERER" \
+  full-build/ggml_flash_attn_preflight full-build/libggml-cuda.dylib
+```
 
 The RTX 5060 v3 test build also uses `-DNVK_CUDA_SM120_SOFTMAX_SHARED_LIMIT=ON`.
 The pinned Softmax source then checks the selected kernel's static shared

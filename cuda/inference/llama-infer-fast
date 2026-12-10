@@ -45,6 +45,9 @@ for argument in "$@"; do
         -fa|--flash-attn)
             previous=--flash-attn
             ;;
+        --flash-attn=*)
+            flash_attention=${argument#*=}
+            ;;
         -md|--model-draft|--spec-draft-model)
             has_draft_model=1
             ;;
@@ -79,6 +82,10 @@ if [[ -d $root/targets ]]; then
     export CUDA_VK_ICD_LIBRARY="$INFERENCE_RENDERER"
     export DYLD_LIBRARY_PATH="$INFERENCE_PROFILE/bin:$root/bin/speculative:$root/bin"
     export GGML_BACKEND_PATH="$INFERENCE_PROFILE/bin/libggml-cuda.so"
+    if [[ $dspark_requested == 0 && $flash_attention == on &&
+          -f $INFERENCE_PROFILE/bin/libggml-cuda-fa.so ]]; then
+        export GGML_BACKEND_PATH="$INFERENCE_PROFILE/bin/libggml-cuda-fa.so"
+    fi
     if [[ $dspark_requested == 1 ]]; then
         dspark_backend="$INFERENCE_PROFILE/bin/libggml-cuda-dspark.so"
         if [[ ! -f $dspark_backend ]]; then
@@ -110,6 +117,7 @@ if (($#)); then
     for argument in "$@"; do
         case "$argument" in
             --spec-type=*) normalized_args+=(--spec-type "${argument#*=}") ;;
+            --flash-attn=*) normalized_args+=(--flash-attn "${argument#*=}") ;;
             *) normalized_args+=("$argument") ;;
         esac
     done

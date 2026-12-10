@@ -1,6 +1,6 @@
 --- a/src/ggml-cuda/fattn.cu
 +++ b/src/ggml-cuda/fattn.cu
-@@ -815,6 +815,19 @@
+@@ -815,6 +815,24 @@
                  return BEST_FATTN_KERNEL_VEC;
              }
          }
@@ -14,6 +14,11 @@
 +                K->type == GGML_TYPE_F16 && V->type == GGML_TYPE_F16 && kv_rows == nullptr &&
 +                !ggml_flash_attn_ext_has_bias(dst) && max_bias == 0.0f && logit_softcap == 0.0f &&
 +                (!mask || mask->ne[2] == 1)) {
++            // The TILE path can fault on GA10x during F16 Qwen3 prefill.
++            // The vector implementation supports padded KV and both query batch sizes.
++            if (cc == GGML_CUDA_CC_AMPERE_GA10X && can_use_vector_kernel) {
++                return BEST_FATTN_KERNEL_VEC;
++            }
 +            return BEST_FATTN_KERNEL_TILE;
 +        }
 +

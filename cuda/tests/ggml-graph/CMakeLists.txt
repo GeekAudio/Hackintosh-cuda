@@ -30,6 +30,12 @@ target_link_libraries(ggml_q4k_preflight PRIVATE ggml_base ${CMAKE_DL_LIBS})
 set_target_properties(ggml_q4k_preflight PROPERTIES
     BUILD_RPATH "${GGML_BASE_LIBRARY_DIR}")
 
+add_executable(ggml_flash_attn_preflight ggml_flash_attn_preflight.cpp)
+target_compile_features(ggml_flash_attn_preflight PRIVATE cxx_std_17)
+target_link_libraries(ggml_flash_attn_preflight PRIVATE ggml_base ${CMAKE_DL_LIBS})
+set_target_properties(ggml_flash_attn_preflight PROPERTIES
+    BUILD_RPATH "${GGML_BASE_LIBRARY_DIR}")
+
 option(BUILD_GGML_CUDA_PLUGIN "Compile and strictly link the pinned upstream CUDA backend" OFF)
 if(BUILD_GGML_CUDA_PLUGIN)
     include(build-backend.cmake)

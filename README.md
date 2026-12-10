@@ -17,7 +17,7 @@ inference, GPU compatibility, and performance.
 
 | GPU | PCI ID | CUDA target | Inference support |
 | --- | --- | --- | --- |
-| GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | Supported in the release. On x86-64 macOS 26.7.4, llama.cpp b12921 ran Qwen3-8B Q4_K_M with all 37 layers on the GPU. [NullMoth v3.2 NVK comparison](cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-renderer) |
+| GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | Supported in the release. On x86-64 macOS 26.7.4, llama.cpp b12921 ran Qwen3-8B IQ4_XS and Q4_K_L with all 37 layers and FP16 Flash Attention on the GPU. [NullMoth v3.2 NVK comparison](cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-renderer) |
 | GeForce RTX 4060 Ti 8 GB | `10de:2803` | `sm_89` | Supported with bundled NVK. An earlier community build passed 97 diagnostics and ran all 37 Qwen3-8B Q4_K_M layers on the GPU at `-ub 1/2/8/64`. The updated v0.2.8 Ada libraries await a hardware rerun. [Hardware results](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) · [Address-space validation](https://github.com/GeekAudio/Hackintosh-cuda/issues/3#issuecomment-7430003506) |
 | GeForce RTX 4060 Laptop 8 GB (AD107) | `10de:28a0` | `sm_89` | Inference preview in v0.2.8. A community build passed vector checks and Qwen3-8B inference. The packaged build awaits a hardware rerun. [Build and test guide](cuda/GPU-PORTING.md#example-rtx-4060-laptop-sm_89-10de28a0) |
 | GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | Blackwell preview with the CUDA renderer patch for NullMoth v3.2. The community reported vector, matrix and model inference passes on earlier builds. [Compatibility details](cuda/INFERENCE-COMPATIBILITY.md) |
@@ -30,8 +30,8 @@ separate CUDA backend validation. See the [compatibility details](cuda/INFERENCE
 ## Install and run
 
 With the [NVIDIA macOS driver](https://github.com/GeekAudio/nvidia-macos-driver)
-working, download [Hackintosh-cuda v0.2.8](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.8/Hackintosh-cuda-v0.2.8.zip).
-Verify the ZIP against the SHA-256 in the [v0.2.8 release notes](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.8),
+working, download [Hackintosh-cuda v0.2.9](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.9/Hackintosh-cuda-v0.2.9.zip).
+Verify the ZIP against the SHA-256 in the [v0.2.9 release notes](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.9),
 extract it, and run `bash ./install.sh`. The installer
 selects the CUDA profile for the detected GPU. Bring your own GGUF model. The
 [installation guide](cuda/inference/README.md) includes the full commands,
@@ -90,7 +90,7 @@ GGUF 模型推理、显卡兼容和推理性能。
 
 | 显卡 | PCI ID | CUDA 目标 | 推理支持 |
 | --- | --- | --- | --- |
-| GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | 正式支持。x86-64 macOS 26.7.4 上，llama.cpp b12921 运行 Qwen3-8B Q4_K_M，37 层全部卸载到 GPU。[NullMoth v3.2 原版 NVK 对照](cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-原版渲染库) |
+| GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | 正式支持。x86-64 macOS 26.7.4 上，llama.cpp b12921 运行 Qwen3-8B IQ4_XS 和 Q4_K_L，37 层与 FP16 Flash Attention 均在 GPU 上。[NullMoth v3.2 原版 NVK 对照](cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-原版渲染库) |
 | GeForce RTX 4060 Ti 8 GB | `10de:2803` | `sm_89` | 使用随包 NVK。社区早期构建通过 97 项真机检查，在 `-ub 1/2/8/64` 下完成 Qwen3-8B Q4_K_M 推理，37 层全部在 GPU 上。v0.2.8 更新后的 Ada 库待真机复测。[真机结果](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) · [地址空间实测](https://github.com/GeekAudio/Hackintosh-cuda/issues/3#issuecomment-7430003506) |
 | GeForce RTX 4060 Laptop 8 GB（AD107） | `10de:28a0` | `sm_89` | v0.2.8 推理预览。社区源码构建通过向量检查和 Qwen3-8B 推理，发布整包待真机复测。[构建与测试](cuda/GPU-PORTING.md#示例rtx-4060-laptopsm_8910de28a0) |
 | GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | Blackwell 预览，随包提供带 CUDA 补丁的 NullMoth v3.2 NVK。社区报告早期构建通过向量、矩阵和模型推理测试。[兼容详情](cuda/INFERENCE-COMPATIBILITY.md#简体中文) |
@@ -102,8 +102,8 @@ Ollama 需要单独验证 CUDA 后端。详见[兼容性说明](cuda/INFERENCE-C
 ### 安装与运行
 
 确认已有工作的 [NVIDIA macOS 驱动](https://github.com/GeekAudio/nvidia-macos-driver)，
-并按[显卡支持表](#显卡支持)核对显卡。下载 [Hackintosh-cuda v0.2.8](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.8/Hackintosh-cuda-v0.2.8.zip)，
-对照[v0.2.8 发布说明](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.8)核对 SHA-256，解压后运行 `bash ./install.sh`。
+并按[显卡支持表](#显卡支持)核对显卡。下载 [Hackintosh-cuda v0.2.9](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.9/Hackintosh-cuda-v0.2.9.zip)，
+对照[v0.2.9 发布说明](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.9)核对 SHA-256，解压后运行 `bash ./install.sh`。
 安装器会自动选择显卡对应的 CUDA 配置。准备自己的
 GGUF 模型。[安装指南](cuda/inference/README.md)提供完整命令、显卡检查和回滚方法。
 各配置使用同一套 DSpark 和 n-gram 快速推理入口，随包提供带校验的模型下载工具。

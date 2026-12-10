@@ -45,6 +45,13 @@ run `bash ./install.sh --rollback vX.Y.Z` with its actual version. The ZIP
 contains the installer, the payload's checksum manifest, and
 `tools/extract-cubin.py` for GPU compatibility diagnostics.
 
+## GPU Flash Attention on RTX 3080
+
+Use `-fa on -ctk f16 -ctv f16` with `llama-infer` or `llama-infer-fast` to
+select the packaged sm_86 Flash Attention backend. The verified Qwen3-8B
+IQ4_XS and Q4_K_L models use 128-wide heads and FP16 K/V. Use `-fa auto`
+for ordinary inference when testing a model with other attention shapes.
+
 ## Fast inference and model downloads
 
 All packaged GPUs use the same launch command and default settings. The
@@ -159,6 +166,13 @@ runner="$HOME/Library/Application Support/GeekAudio/Hackintosh-cuda-Inference/cu
 查看日志中的 `CUDA0` 和 GPU 卸载层数。用 `bash ./install.sh --check` 可以复查当前版本，
 用 `bash ./install.sh --rollback vX.Y.Z` 可以激活已安装的旧版本，需填写实际版本号。
 ZIP 包内包含安装脚本、文件校验清单和用于显卡兼容检查的 `tools/extract-cubin.py`。
+
+### RTX 3080 的 GPU Flash Attention
+
+给 `llama-infer` 或 `llama-infer-fast` 传入 `-fa on -ctk f16 -ctv f16`，
+即可选择随包的 sm_86 Flash Attention 后端。已验证的 Qwen3-8B IQ4_XS 和
+Q4_K_L 使用 128 维注意力头与 FP16 K/V。测试其他注意力形状的模型时，普通推理可使用
+`-fa auto`。
 
 ### 快速推理与模型下载
 
