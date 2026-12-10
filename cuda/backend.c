@@ -2008,6 +2008,11 @@ cuda_vk_context_create(CudaVkContext **out,
     context->wait_mode = CUDA_VK_WAIT_BLOCKING;
 
     const char *va_guard_spec = getenv("NVK_CUDA_VA_GUARD_RANGE");
+#ifdef NVK_CUDA_VA_GUARD_DEFAULT
+    /* A consumer may package an SDK with a guard suited to its GPU mappings. */
+    if (!va_guard_spec || !va_guard_spec[0])
+        va_guard_spec = NVK_CUDA_VA_GUARD_DEFAULT;
+#endif
     if (va_guard_spec) {
         uint64_t base = 0;
         uint64_t size = 0;

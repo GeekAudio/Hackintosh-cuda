@@ -163,25 +163,25 @@ static cudaError_t map_driver_error(CUresult result)
 
 void **__cudaRegisterFatBinary(void *fat_binary_wrapper)
 {
-    struct nvk_fatbin_module_image selected = {0};
+    struct nvk_fatbin_module_image snapshot = {0};
     CudaRegistration *registration;
-    CUresult result = nvkCuSelectFatbinImage(fat_binary_wrapper, &selected);
+    CUresult result = nvkCuSnapshotFatbin(fat_binary_wrapper, &snapshot);
 
     if (result != CUDA_SUCCESS) {
-        free(selected.storage);
+        free(snapshot.storage);
         nvkCudaRuntimeSetLastError(map_driver_error(result));
         return NULL;
     }
 
     registration = calloc(1, sizeof(*registration));
     if (!registration) {
-        free(selected.storage);
+        free(snapshot.storage);
         nvkCudaRuntimeSetLastError(cudaErrorMemoryAllocation);
         return NULL;
     }
 
     /* The compiler wrapper can disappear when its host module is unloaded. */
-    registration->image = selected;
+    registration->image = snapshot;
     registration->handle = (void **)registration;
 
     pthread_mutex_lock(&g_registration_lock);

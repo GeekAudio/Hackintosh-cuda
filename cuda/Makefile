@@ -13,6 +13,11 @@ $(error KERNEL_SM must be 86, 89 or 120)
 endif
 CPPFLAGS += -DNVK_CUDA_BUNDLED_SM=$(KERNEL_SM)
 
+# An application-specific SDK may supply the same VA reservation as its launcher.
+ifneq ($(NVK_CUDA_VA_GUARD_DEFAULT),)
+CPPFLAGS += -DNVK_CUDA_VA_GUARD_DEFAULT='"$(NVK_CUDA_VA_GUARD_DEFAULT)"'
+endif
+
 # Select the physical SM of the cubin fixtures used by GPU diagnostics.
 KERNEL_CUBIN_SM ?= $(KERNEL_SM)
 ifneq ($(words $(KERNEL_CUBIN_SM)),1)
@@ -306,6 +311,7 @@ $(LIB): Makefile h2d_trace.h $(DRIVER_SOURCES) $(ZSTD_SOURCES) $(ZSTD_HEADERS) d
 	    -dynamiclib -Wl,-install_name,@rpath/libcuda_nvk.dylib \
 	    '-Wl,-exported_symbol,_cu[A-Z]*' '-Wl,-exported_symbol,_nvkCuModuleLoadCubin' \
 	    '-Wl,-exported_symbol,_nvkCuModuleLoadFileWithDigest' \
+	    '-Wl,-exported_symbol,_nvkCuSnapshotFatbin' \
 	    '-Wl,-exported_symbol,_nvkCuSelectFatbinImage' \
 	    '-Wl,-exported_symbol,_nvkCuModuleLoadFatbinImage' \
 	    '-Wl,-exported_symbol,_nvkCuMemsetPitched' \

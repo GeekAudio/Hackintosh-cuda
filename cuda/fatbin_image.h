@@ -21,6 +21,7 @@ enum {
 enum nvk_fatbin_module_kind {
     NVK_FATBIN_MODULE_CUBIN,
     NVK_FATBIN_MODULE_PTX,
+    NVK_FATBIN_MODULE_CONTAINER,
 };
 
 struct nvk_fatbin_module_image {

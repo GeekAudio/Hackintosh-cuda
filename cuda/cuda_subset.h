@@ -1094,6 +1094,7 @@ CUresult nvkCuModuleLoadCubin(CUmodule *module, const void *image, size_t image_
 #define NVK_CUDA_MODULE_SHA256_SIZE 32u
 CUresult nvkCuModuleLoadFileWithDigest(
     CUmodule *module, const char *path, unsigned char digest[NVK_CUDA_MODULE_SHA256_SIZE]);
+CUresult nvkCuSnapshotFatbin(const void *wrapper, struct nvk_fatbin_module_image *image);
 CUresult nvkCuSelectFatbinImage(const void *wrapper, struct nvk_fatbin_module_image *image);
 CUresult nvkCuModuleLoadFatbinImage(CUmodule *module,
                                     const struct nvk_fatbin_module_image *image);
