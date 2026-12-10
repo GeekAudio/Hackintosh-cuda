@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE 1
 #include "backend.h"
+#include "h2d_trace.h"
 #include "calibrated_clock.h"
 #include "kernel_trace_queue.h"
 #include "trace_correlation.h"
@@ -3573,22 +3574,25 @@ cuda_vk_buffer_upload(CudaVkBuffer *buffer,
                       size_t error_capacity)
 {
     if (!buffer_range_valid(buffer, offset, size) || (!source && size != 0))
-        return set_error(error, error_capacity, "upload range is outside the Vulkan buffer");
+        return h2d_trace("upload", "vulkan-buffer-range", size,
+                         set_error(error, error_capacity, "upload range is outside the Vulkan buffer"));
     if (buffer->context->poisoned || buffer->context->destroy_requested)
-        return context_unavailable_error(buffer->context, error, error_capacity);
-
+        return h2d_trace("upload", "context-unavailable", size,
+                         context_unavailable_error(buffer->context, error, error_capacity));
 
     if (buffer->sparse_memory_types || buffer->borrowed) {
         uint64_t serial;
         int result = cuda_vk_buffer_upload_async(buffer, offset, source, size, &serial,
                                                 error, error_capacity);
-        return result == 0 ? cuda_vk_wait_serial(buffer->context, serial, error, error_capacity)
-                           : result;
+        if (result != 0)
+            return h2d_trace("upload", "staging-submit", size, result);
+        result = cuda_vk_wait_serial(buffer->context, serial, error, error_capacity);
+        return h2d_trace("upload", "staging-wait", size, result);
     }
 
     if (size != 0 &&
         cuda_vk_synchronize(buffer->context, error, error_capacity) != 0)
-        return -1;
+        return h2d_trace("upload", "synchronize", size, -1);
     if (size != 0)
         memcpy((uint8_t *)buffer->mapped + offset, source, size);
     if ((buffer->memory_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
@@ -3600,10 +3604,12 @@ cuda_vk_buffer_upload(CudaVkBuffer *buffer,
         };
         VkResult result = buffer->context->vk.FlushMappedMemoryRanges(
             buffer->context->device, 1, &range);
-        if (result != VK_SUCCESS)
+        if (result != VK_SUCCESS) {
+            h2d_trace("upload", "flush-mapped-memory", size, result);
             return vk_error(error, error_capacity, "vkFlushMappedMemoryRanges", result);
+        }
     }
-    return 0;
+    return h2d_trace("upload", "mapped-write", size, 0);
 }
 
 /* A CPU read of BAR1-mapped VRAM is write-combined and uncached: 50-80 MB/s

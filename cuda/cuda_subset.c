@@ -1,4 +1,5 @@
 #include "cuda_subset.h"
+#include "h2d_trace.h"
 #include "cuda_launch_params_internal.h"
 #include "driver_state_lock.h"
 #include "cupti_activity_bridge.h"
@@ -5017,33 +5018,33 @@ CUresult cuMemcpyHtoD_v2(CUdeviceptr destination, const void *source, size_t byt
     char error[512] = {0};
     CUresult init_result = require_initialized();
     if (init_result != CUDA_SUCCESS)
-        return init_result;
+        return h2d_trace("driver", "driver-init", bytes, init_result);
     CUresult result = current_context(&context);
     if (result != CUDA_SUCCESS)
-        return result;
+        return h2d_trace("driver", "context", bytes, result);
     result = nvk_graph_check_context(context->handle, false);
     if (result != CUDA_SUCCESS)
-        return result;
+        return h2d_trace("driver", "capture-context", bytes, result);
     result = nvk_graph_check_stream(context->handle, CU_STREAM_LEGACY);
     if (result != CUDA_SUCCESS)
-        return result;
+        return h2d_trace("driver", "capture-stream", bytes, result);
     if (!source || !destination)
-        return CUDA_ERROR_INVALID_VALUE;
+        return h2d_trace("driver", "null-endpoint", bytes, CUDA_ERROR_INVALID_VALUE);
     host_allocation = find_host_range(source, bytes, &host_intersects);
     if (host_intersects && !host_allocation)
-        return CUDA_ERROR_INVALID_VALUE;
+        return h2d_trace("driver", "host-range", bytes, CUDA_ERROR_INVALID_VALUE);
     if (host_allocation && host_allocation->registered) {
         if (!host_allocation_context_matches(host_allocation, context))
-            return CUDA_ERROR_INVALID_CONTEXT;
+            return h2d_trace("driver", "registered-host-context", bytes, CUDA_ERROR_INVALID_CONTEXT);
         if (!host_range_has_protection(source, bytes, VM_PROT_READ))
-            return CUDA_ERROR_INVALID_VALUE;
+            return h2d_trace("driver", "registered-host-protection", bytes, CUDA_ERROR_INVALID_VALUE);
     }
     result = find_buffer_range(context, destination, bytes, &allocation, &offset);
     if (result != CUDA_SUCCESS)
-        return result;
+        return h2d_trace("driver", "device-range", bytes, result);
     if (cuda_vk_buffer_upload(allocation->vk, offset, source, bytes, error, sizeof(error)) != 0)
-        return CUDA_ERROR_UNKNOWN;
-    return CUDA_SUCCESS;
+        return h2d_trace("driver", "upload-return", bytes, CUDA_ERROR_UNKNOWN);
+    return h2d_trace("driver", "upload-return", bytes, CUDA_SUCCESS);
 }
 
 CUresult cuMemcpyDtoH_v2(void *destination, CUdeviceptr source, size_t bytes)

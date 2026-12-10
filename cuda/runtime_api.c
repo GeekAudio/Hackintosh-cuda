@@ -4,6 +4,7 @@
 #include "include/cuda_profiler_api.h"
 
 #include "cuda_subset.h"
+#include "h2d_trace.h"
 #include "runtime_internal.h"
 
 #include <mach/mach.h>
@@ -721,14 +722,18 @@ static cudaError_t memcpy_default_stream(void *destination,
                                          cudaMemcpyKind kind,
                                          bool per_thread)
 {
+    const bool trace_h2d = kind == cudaMemcpyHostToDevice && !per_thread;
     RuntimeCopyPointerInfo destination_info;
     RuntimeCopyPointerInfo source_info;
     if (kind < cudaMemcpyHostToHost || kind > cudaMemcpyDefault)
         return remember_error(cudaErrorInvalidMemcpyDirection);
     if (bytes == 0)
         return cudaSuccess;
-    if (!destination || !source)
+    if (!destination || !source) {
+        if (trace_h2d)
+            h2d_trace("runtime", "null-endpoint", bytes, cudaErrorInvalidValue);
         return remember_error(cudaErrorInvalidValue);
+    }
 
     /* Before CUDA initialization no pinned allocations or streams exist.
      * An explicit CPU copy need not open the GPU driver. */
@@ -747,19 +752,30 @@ static cudaError_t memcpy_default_stream(void *destination,
         }
     }
     cudaError_t error = cuda_runtime_ensure_context();
-    if (error != cudaSuccess)
+    if (error != cudaSuccess) {
+        if (trace_h2d)
+            h2d_trace("runtime", "context", bytes, error);
         return error;
+    }
     error = nvkRuntimeClassifyCopyPointer(destination, &destination_info);
+    if (trace_h2d)
+        h2d_trace("runtime", "destination-type", bytes, error);
     if (error != cudaSuccess)
         return remember_error(error);
     error = nvkRuntimeClassifyCopyPointer(source, &source_info);
+    if (trace_h2d)
+        h2d_trace("runtime", "source-type", bytes, error);
     if (error != cudaSuccess)
         return remember_error(error);
     error = nvkRuntimeResolveCopyKind(&destination_info, &source_info, &kind);
+    if (trace_h2d)
+        h2d_trace("runtime", "copy-direction", bytes, error);
     if (error != cudaSuccess)
         return remember_error(error);
     error = validate_memcpy_host_endpoints(destination, source, bytes, kind,
                                            &destination_info, &source_info);
+    if (trace_h2d)
+        h2d_trace("runtime", "host-range", bytes, error);
     if (error != cudaSuccess)
         return remember_error(error);
 
@@ -793,7 +809,10 @@ static cudaError_t memcpy_default_stream(void *destination,
         return remember_error(cudaErrorInvalidMemcpyDirection);
     }
 
-    return remember_error(from_device_pointer_result(result));
+    error = from_device_pointer_result(result);
+    if (trace_h2d)
+        h2d_trace("runtime", "driver-return", bytes, error);
+    return remember_error(error);
 }
 
 cudaError_t CUDARTAPI cudaMemcpy(void *destination, const void *source,

@@ -1,0 +1,5 @@
+97e6cbb62810595d97ba238f8f0561593c3ddb8476a52f654eedff91a67145e4  lib/libvulkan_nouveau.dylib
+6940beac7caafcbe571c683a29ddf892d8be7998e789a4848d34ab926c62e1a1  bin/strata-nvk
+c33d0210c0ef794a0324ed11aeacea100edfd772697f6a5f70fbcb2c0fbcc8e7  bin/strata-nvk-device
+348747b20485a05db3db3a1a14943871f6e41d0023f5a09bf254a07590c0aad8  bin/strata-q4-lite-sm_86
+0a1c96e186b313c1b71e75fad5d9a4892093dbd2567d7e6a880745fa43d7212b  bin/strata-q4-lite-sm_120

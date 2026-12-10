@@ -301,7 +301,7 @@ all: $(ALIASES) $(VECTOR) $(GEMM) $(OUT)/function_resources $(OUT)/runtime_matmu
 $(OUT):
 	mkdir -p "$@"
 
-$(LIB): Makefile $(DRIVER_SOURCES) $(ZSTD_SOURCES) $(ZSTD_HEADERS) driver_state_lock.h backend.h kernel_trace_record.h calibrated_clock.h kernel_trace_queue.h trace_correlation.h cupti_activity_bridge.h cupti_activity_scope_abi.h va_guard.h context_thread_state.h stream_metadata_ids.h cuda_subset.h device_target.h cuda_launch_params_internal.h cuda_user_object.h cuda_graph_internal.h stream_capture_dependencies_internal.h driver_link_internal.h driver_library_internal.h cubin_elf.h cubin_entries.h ptx_loader.h fatbin_image.h module_image_internal.h runtime_internal.h init_coordinator.h include/cuda_runtime_api.h | $(OUT)
+$(LIB): Makefile h2d_trace.h $(DRIVER_SOURCES) $(ZSTD_SOURCES) $(ZSTD_HEADERS) driver_state_lock.h backend.h kernel_trace_record.h calibrated_clock.h kernel_trace_queue.h trace_correlation.h cupti_activity_bridge.h cupti_activity_scope_abi.h va_guard.h context_thread_state.h stream_metadata_ids.h cuda_subset.h device_target.h cuda_launch_params_internal.h cuda_user_object.h cuda_graph_internal.h stream_capture_dependencies_internal.h driver_link_internal.h driver_library_internal.h cubin_elf.h cubin_entries.h ptx_loader.h fatbin_image.h module_image_internal.h runtime_internal.h init_coordinator.h include/cuda_runtime_api.h | $(OUT)
 	$(CC) $(CPPFLAGS) -I"$(VULKAN_HEADERS)" $(CFLAGS) -std=c11 $(WARNINGS) -DZSTD_DISABLE_ASM \
 	    -dynamiclib -Wl,-install_name,@rpath/libcuda_nvk.dylib \
 	    '-Wl,-exported_symbol,_cu[A-Z]*' '-Wl,-exported_symbol,_nvkCuModuleLoadCubin' \
@@ -336,7 +336,7 @@ $(OUT)/context_local_storage_cpu: tests/context_local_storage_cpu.c context_loca
 test-context-local-storage: $(OUT)/context_local_storage_cpu
 	"$(OUT)/context_local_storage_cpu"
 
-$(RUNTIME): Makefile $(RUNTIME_SOURCES) runtime_internal.h fatbin_image.h include/cuda_runtime_api.h include/cuda_runtime.h include/cuda_profiler_api.h cuda_subset.h cupti_activity_bridge.h cupti_activity_scope_abi.h $(LIB)
+$(RUNTIME): Makefile h2d_trace.h $(RUNTIME_SOURCES) runtime_internal.h fatbin_image.h include/cuda_runtime_api.h include/cuda_runtime.h include/cuda_profiler_api.h cuda_subset.h cupti_activity_bridge.h cupti_activity_scope_abi.h $(LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) -dynamiclib \
 	    -Wl,-install_name,@rpath/libcudart_nvk.dylib \
 	    '-Wl,-exported_symbol,_cuda[A-Z]*' '-Wl,-exported_symbol,___cuda*' \
