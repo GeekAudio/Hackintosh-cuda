@@ -156,9 +156,9 @@ CLANG=clang LLC=llc ./cuda/kernels/cudnn/build_pointwise_ptx.sh
 <a id="legacy-activation-forward-and-backward"></a>
 ## 遗产前向后向激活
 
-`cudnnActivationForward`和`cudnnActivationBackward`执行类固醇、ReLU、Tanh、剪切的ReLU、ELU和Swish在正向rank-4 10个发光器上。FP32、FP16和BF16 发光器使用FP32计算法，在写FP16或BF16时甚至以圆到近的方式使用。Cllipped ReLU使用描述符上限，ELU使用其alpha，Swish使用其单独的beta参数(default 1)。两种ReLU模式尊重标码纳N的政策。两次调用都支持 alpha/beta 累积。 零beta跳过目标读取。 在前方和后方( dy = dx) 需要匹配的描述元数据。 剪切过的 ReLU 掩码使用开放间隔( 0, 上限)。 ELU 使用正边衍生值为零。 独立的 IDENTITY 仍然不支持。
+`cudnnActivationForward` 和 `cudnnActivationBackward` 支持正步幅的 rank-4 和 rank-5 张量，并执行 Sigmoid、ReLU、Tanh、裁剪 ReLU、ELU 和 Swish。FP32、FP16 和 BF16 使用 FP32 计算，写回 FP16 或 BF16 时按目标类型舍入。裁剪 ReLU 使用描述符上限，ELU 使用 alpha，Swish 使用单独的 beta（默认值为 1）。两次调用都支持 alpha/beta 累积，原地调用要求布局匹配，beta 为零时跳过目标读取。独立 IDENTITY 仍不支持。rank-4 使用 `v3` ABI，rank-5 使用新的 `v4` ABI。
 
-`nvk_cudnn_activation_v3` 项按值取一个 144-byte 参数块，使用平面 128-thread 启动，并计算四个描述性步数的偏移。 以 NVPTX 后端和 nvJitLink 重建其 sm_86 镜像
+`nvk_cudnn_activation_v3` 按值接收 144-byte 参数块，使用 128-thread 启动并根据四个步幅计算 rank-4 偏移。`nvk_cudnn_activation_v4` 按值接收 160-byte 参数块，根据五个步幅计算 rank-5 偏移。两个入口共用 sm_86 镜像。使用 NVPTX 后端和 nvJitLink 重建：
 
 ```sh
 CLANG=clang LLC=llc ./cuda/kernels/cudnn/build_activation_ptx.sh
@@ -170,15 +170,29 @@ CLANG=clang LLC=llc ./cuda/kernels/cudnn/build_activation_ptx.sh
 
 SHA - 256 :
 
-- CUDA C:`1e178675d9ecd8ad772a0e2b4f872699e0ae060ed46a12bb2c47c08082d45149`
-- 启动 PTX: `773b199c3414c468477a264db267eecd5f77d3efff9f0aae14077307962274a9`
-- 启动 sm_86 cubin: `37e1a22d852310427656965f095fb7c76029d07b380241919c683dc5335f6e02`
+- CUDA C:`960913d6e0eac96654b4049c35550f3f5818d961a8b2685e3b4e904cb06c58a5`
+- 启动 PTX: `5c4d924d7e87065baae84bae90d105ce8ffd11f18d7d6646f14f679ff15436d2`
+- 启动 sm_86 cubin: `074df03dbf9f62c356b7e6f2b094f1394a587c6d4e9c07cfd847a035d4c0da16`
 - 激活 ABI 头文件：`0e533c739ad007b57c91c7aa813976b29db6d9cca99f090f6c40f134b0793ec0`
+- rank-5 激活 ABI 头文件：`093d5985ce5549a2f94ba62c37afa2253bb31992fffa45c5760ca3cccb9a9764`
+
+## 遗留 Tensor Transform
+
+`cudnnTransformTensor` 保留原有的 `nvk_cudnn_transform_tensor_v1` 四维入口，参数块为 80-byte。新增的 `nvk_cudnn_transform_tensor_v2` 使用 96-byte 参数块处理五维张量。两个入口都使用 128-thread 启动、正步幅、FP32 计算以及 FP32、FP16 或 BF16 存储。目标支持 alpha/beta 累积，提交前会检查源和目标的地址范围。
+
+两个入口共用 sm_86 镜像，重建命令与上面的激活内核相同。
+
+SHA-256：
+
+- Tensor transform CUDA C：`3b0873ea3c12dd57ebdb68e7bb3dfabf89dbf4fd8ff3a410421ee3b96a46bb72`
+- Tensor transform PTX：`f63514a1ddb0879bb9c6c96bc78d93b4d94449040d344ca13c247040edcb9f57`
+- Tensor transform sm_86 cubin：`3c0fd0560669a6dc2e00d39b8af7f777d7a39f1c4e0891edb18ed6602d8ba372`
+- rank-5 Tensor Transform ABI 头文件：`373fff6f227383f503f1661e7b93fef1f41be7859f0df604cecfbf5ca561dd74`
 
 <a id="legacy-batch-normalization-inference"></a>
 ## 遗留批次正常化推断
 
-`nvk_cudnn_batchnorm_inference_f32` , `nvk_cudnn_batchnorm_inference_f16_v1` ,并 `nvk_cudnn_batchnorm_inference_bf16_v1` 使用一个 128-byte 参数块。每个线程使用设备- 驻留比例、 偏差、 平均值和差异使一个值正常化。 FP32 并绕着输出到其存储类型。 FP16 条目读取 FP32 近似参数和统计； BF16 条目读取 BF16 和统计 cuDNN 9.28.1 遗留的推理类型配置。 参数长于批量，以空间模式，覆盖高度和宽度。 `NVK_CUDNN_BATCHNORM_CUBIN` 覆盖已捆绑的镜像。 LLVM 21 和 nvJitLink 12.9.86 :
+`nvk_cudnn_batchnorm_inference_f32`、`nvk_cudnn_batchnorm_inference_f16_v1` 和 `nvk_cudnn_batchnorm_inference_bf16_v1` 为 rank-4 张量使用 128-byte 参数块。`_v2` 入口为 rank-5 张量使用 144-byte 参数块。每个线程使用设备端的 scale、bias、mean 和 variance 归一化一个值。窄存储入口使用 FP32 计算并按目标存储类型舍入。FP16 入口读取 FP32 仿射参数和统计量，BF16 入口读取 BF16 仿射参数和统计量，遵循 cuDNN 9.28.1 的传统推理类型约定。参数步长让统计量沿 batch 广播，空间模式下还沿 depth、height 和 width 广播。`NVK_CUDNN_BATCHNORM_CUBIN` 可覆盖内置镜像。重建使用 LLVM 21 和 nvJitLink 12.9.86：
 
 ```sh
 CLANG=clang LLC=llc PTXJIT=./cuda/build/ptxjit NVJITLINK=/path/to/libnvJitLink.so.12 \

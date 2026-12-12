@@ -77,6 +77,29 @@ extern "C" __global__ void nvk_cudnn_tensor_fill_f32(
     ((float *)(uintptr_t)p.y)[offset] = p.value;
 }
 
+extern "C" __global__ void nvk_cudnn_tensor_fill_u16_v1(
+    const nvk_cudnn_tensor_fill_f32_params p)
+{
+    const uint32_t linear = (uint32_t)blockIdx.x * (uint32_t)blockDim.x +
+                            (uint32_t)threadIdx.x;
+    if (linear >= p.count)
+        return;
+
+    uint32_t remaining = linear;
+    uint64_t offset = 0;
+    for (int axis = (int)p.rank - 1; axis >= 0; --axis) {
+        const uint32_t coordinate = remaining % p.dimensions[axis];
+        remaining /= p.dimensions[axis];
+        offset += (uint64_t)coordinate * p.strides[axis];
+    }
+
+    union {
+        float value;
+        uint32_t bits;
+    } scalar = {p.value};
+    ((uint16_t *)(uintptr_t)p.y)[offset] = (uint16_t)(scalar.bits & 0xffffu);
+}
+
 extern "C" __global__ void nvk_cudnn_tensor_update_f32(
     const nvk_cudnn_tensor_update_f32_params p)
 {

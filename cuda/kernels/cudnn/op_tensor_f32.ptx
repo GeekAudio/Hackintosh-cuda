@@ -195,6 +195,60 @@ $L__BB1_5:
 	ret;
                                         // -- End function
 }
+	// .globl	nvk_cudnn_tensor_fill_u16_v1 // -- Begin function nvk_cudnn_tensor_fill_u16_v1
+.visible .entry nvk_cudnn_tensor_fill_u16_v1(
+	.param .align 8 .b8 nvk_cudnn_tensor_fill_u16_v1_param_0[64]
+)                                       // @nvk_cudnn_tensor_fill_u16_v1
+{
+	.reg .pred 	%p<4>;
+	.reg .b32 	%r<21>;
+	.reg .b64 	%rd<20>;
+
+// %bb.0:
+	mov.u32 	%r8, %ctaid.x;
+	mov.u32 	%r9, %ntid.x;
+	mov.u32 	%r10, %tid.x;
+	mad.lo.s32 	%r20, %r8, %r9, %r10;
+	ld.param.b32 	%r11, [nvk_cudnn_tensor_fill_u16_v1_param_0+48];
+	setp.ge.u32 	%p1, %r20, %r11;
+	@%p1 bra 	$L__BB2_5;
+// %bb.1:
+	mov.b64 	%rd1, nvk_cudnn_tensor_fill_u16_v1_param_0;
+	ld.param.b32 	%r2, [%rd1+52];
+	setp.lt.s32 	%p2, %r2, 1;
+	mov.b64 	%rd19, 0;
+	@%p2 bra 	$L__BB2_4;
+// %bb.2:
+	add.s32 	%r19, %r2, 1;
+	add.s32 	%r12, %r2, -1;
+	mul.wide.u32 	%rd10, %r12, 4;
+	add.s64 	%rd11, %rd10, %rd1;
+	add.s64 	%rd18, %rd11, 28;
+	mov.b64 	%rd19, 0;
+$L__BB2_3:                              // =>This Inner Loop Header: Depth=1
+	ld.param.b32 	%r13, [%rd18+-20];
+	div.u32 	%r6, %r20, %r13;
+	mul.lo.s32 	%r15, %r6, %r13;
+	sub.s32 	%r16, %r20, %r15;
+	ld.param.b32 	%r17, [%rd18];
+	mul.wide.u32 	%rd12, %r17, %r16;
+	add.s64 	%rd19, %rd12, %rd19;
+	add.s32 	%r19, %r19, -1;
+	add.s64 	%rd18, %rd18, -4;
+	setp.gt.u32 	%p3, %r19, 1;
+	mov.b32 	%r20, %r6;
+	@%p3 bra 	$L__BB2_3;
+$L__BB2_4:
+	ld.param.b32 	%r18, [%rd1+56];
+	ld.param.b64 	%rd13, [%rd1];
+	cvta.to.global.u64 	%rd14, %rd13;
+	shl.b64 	%rd15, %rd19, 1;
+	add.s64 	%rd16, %rd14, %rd15;
+	st.global.b16 	[%rd16], %r18;
+$L__BB2_5:
+	ret;
+                                        // -- End function
+}
 	// .globl	nvk_cudnn_tensor_update_f32 // -- Begin function nvk_cudnn_tensor_update_f32
 .visible .entry nvk_cudnn_tensor_update_f32(
 	.param .align 8 .b8 nvk_cudnn_tensor_update_f32_param_0[96]
@@ -211,14 +265,14 @@ $L__BB1_5:
 	mad.lo.s32 	%r30, %r13, %r14, %r15;
 	ld.param.b32 	%r16, [nvk_cudnn_tensor_update_f32_param_0+76];
 	setp.ge.u32 	%p1, %r30, %r16;
-	@%p1 bra 	$L__BB2_9;
+	@%p1 bra 	$L__BB3_9;
 // %bb.1:
 	mov.b64 	%rd1, nvk_cudnn_tensor_update_f32_param_0;
 	ld.param.b32 	%r2, [%rd1+80];
 	setp.lt.s32 	%p2, %r2, 1;
 	mov.b64 	%rd31, 0;
 	mov.b64 	%rd30, %rd31;
-	@%p2 bra 	$L__BB2_4;
+	@%p2 bra 	$L__BB3_4;
 // %bb.2:
 	add.s32 	%r29, %r2, 1;
 	add.s32 	%r17, %r2, -1;
@@ -227,7 +281,7 @@ $L__BB1_5:
 	add.s64 	%rd29, %rd16, 36;
 	mov.b64 	%rd30, 0;
 	mov.b64 	%rd31, %rd30;
-$L__BB2_3:                              // =>This Inner Loop Header: Depth=1
+$L__BB3_3:                              // =>This Inner Loop Header: Depth=1
 	ld.param.b32 	%r18, [%rd29+-20];
 	div.u32 	%r7, %r30, %r18;
 	mul.lo.s32 	%r20, %r7, %r18;
@@ -242,23 +296,23 @@ $L__BB2_3:                              // =>This Inner Loop Header: Depth=1
 	add.s64 	%rd29, %rd29, -4;
 	setp.gt.u32 	%p3, %r29, 1;
 	mov.b32 	%r30, %r7;
-	@%p3 bra 	$L__BB2_3;
-$L__BB2_4:
+	@%p3 bra 	$L__BB3_3;
+$L__BB3_4:
 	ld.param.b64 	%rd19, [%rd1+8];
 	cvta.to.global.u64 	%rd5, %rd19;
 	ld.param.b32 	%r24, [%rd1+84];
 	setp.eq.b32 	%p4, %r24, 1;
 	ld.param.b32 	%r4, [%rd1+88];
-	@%p4 bra 	$L__BB2_5;
-	bra.uni 	$L__BB2_6;
-$L__BB2_5:
+	@%p4 bra 	$L__BB3_5;
+	bra.uni 	$L__BB3_6;
+$L__BB3_5:
 	shl.b64 	%rd25, %rd31, 2;
 	add.s64 	%rd26, %rd5, %rd25;
 	ld.global.b32 	%r27, [%rd26];
 	mul.f32 	%r28, %r4, %r27;
 	st.global.b32 	[%rd26], %r28;
-	bra.uni 	$L__BB2_9;
-$L__BB2_6:
+	bra.uni 	$L__BB3_9;
+$L__BB3_6:
 	ld.param.b64 	%rd20, [%rd1];
 	cvta.to.global.u64 	%rd21, %rd20;
 	shl.b64 	%rd22, %rd30, 2;
@@ -269,13 +323,13 @@ $L__BB2_6:
 	setp.eq.f32 	%p5, %r10, 0f00000000;
 	shl.b64 	%rd24, %rd31, 2;
 	add.s64 	%rd12, %rd5, %rd24;
-	@%p5 bra 	$L__BB2_8;
+	@%p5 bra 	$L__BB3_8;
 // %bb.7:
 	ld.global.b32 	%r26, [%rd12];
 	fma.rn.f32 	%r31, %r10, %r26, %r31;
-$L__BB2_8:
+$L__BB3_8:
 	st.global.b32 	[%rd12], %r31;
-$L__BB2_9:
+$L__BB3_9:
 	ret;
                                         // -- End function
 }

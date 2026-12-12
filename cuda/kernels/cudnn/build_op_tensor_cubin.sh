@@ -42,6 +42,8 @@ VERIFY="$SCRIPT_DIR/../cublaslt/verify_cubin.py"
     --ptx "$PTX_INPUT" --cubin "$OUTPUT"
 "$PYTHON" "$VERIFY" --entry nvk_cudnn_tensor_fill_f32 --parameter-size 64 \
     --ptx "$PTX_INPUT" --cubin "$OUTPUT"
+"$PYTHON" "$VERIFY" --entry nvk_cudnn_tensor_fill_u16_v1 --parameter-size 64 \
+    --ptx "$PTX_INPUT" --cubin "$OUTPUT"
 "$PYTHON" "$VERIFY" --entry nvk_cudnn_tensor_update_f32 --parameter-size 96 \
     --ptx "$PTX_INPUT" --cubin "$OUTPUT"
 

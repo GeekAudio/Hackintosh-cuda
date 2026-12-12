@@ -33,7 +33,7 @@ NVIDIA 以 CUDA 10.2 作为最后支持 macOS 目标的 CUDA Toolkit 版本。�
 | PyTorch CUDA（FP8 推理子集） | PyTorch 2.8 的 Darwin 补丁将逐张量 `torch._scaled_mm` 调用接入 NVK cuBLASLt，并启用 PyTorch 默认分派器中的稠密 FP8 SDPA。RTX 3080 测试覆盖 18 组无 bias、12 组有 bias 的缩放矩阵乘法比对，更新缩放值的两次图重放、更新 bias 的两次图重放、KV 长度 1,024 的五种 SDPA 类型，以及三个合成注意力块。 | 这是有限的推理子集。FP8 bias 仅支持下文列出的三种 A/B 格式组合，并要求 FP16 或 BF16 的输出与 bias 类型匹配。SDPA 测试没有强制指定后端；分析器记录了补丁中的数学后端。注意力块是合成用例，并非完整模型。显式 cuDNN Backend 缩放/反缩放图是独立的 C API 路径。 |
 | cuBLAS 兼容库（`libcublas_nvk.dylib`） | 直接、步长分批和指针表分批 GEMM 接受主机或设备标量，提供标准和 64 位入口。分组 GEMM 使用主机缩放系数数组。FP32 分批三角求解使用设备指针表，支持左侧或右侧、上三角或下三角、N/T/C 和单位或非单位对角线。 | 下方各 GEMM 小节列出已验证的数据类型、运算精度和显卡。 |
 | cuBLASLt 兼容库（`libcublasLt_nvk.dylib`） | 句柄、矩阵布局、运算描述符、启发式算法选择和矩阵乘法。 | RTX 3080 上已验证 FP32、FP16、BF16 和逐张量缩放 FP8 矩阵乘法。FP8 回归使用 SDK 自带头文件及 NVIDIA CUDA 12.9 头文件均通过；每种头文件配置覆盖 18 组默认 epilogue 和 18 组 BIAS，每组均直接执行并重放两次 CUDA Graph。BIAS 仅支持下文列出的格式组合；需设 `FAST_ACCUM=0`。 |
-| cuDNN - 兼容的库(`libcudnn_nvk.dylib`) | 遗产 cuDNN 9 C子集用于 FP32 / FP16 / BF16 向前、向后数据、向后过滤和向后偏移， v7 算法查询和计时 FindEx ; FP32 / FP16 / BF16 Softmax forward/backward ; FP32 / FP16 / BF16 rank-4 启动 FP32 / FP16 / BF16 2D 和 3D 集合 forward/backward ,并 FP32 批次正常化推理、 训练及后退。 有限的后端 C 图形路径支持 Convolution, matmul, pointwise ADD , SUB , MUL , DIV , EXP , LOG , ABS , NEG , IDENTITY , SQRT , RSQRT , RECIPROCAL , MIN , MAX 和 ReLU , 2D 和 3D 重新标本的集合、批次正常化推理和训练 forward/backward , LayerNorm 和 RMSNorm 前向和后向，并统一 SDPA 前向和后向。 rank-4 或 rank-5 数据具有积极的不重叠的步进和打包 OIHW / OHWI 或 OIDHW / ODHWI 过滤器。 遗留描述符使用对称地划。 后端计划支持区分 pre/post 从 ARW 形状中绘制和推断组。 Matmul 支持 FP32 , FP16 或 BF16 带有匹配输入类型的存储， FP32 计算和匹配或 FP32 输出。它支持列 2 – 4, 行或列主控最后矩阵轴，有积极的不重叠步进和可选投法，并播放前导批次轴。 rank-3 通过 rank-5 产出，不重叠的长步、广播投入和独立 FP32 , FP16 或 BF16 存储。 二进制操作接受 FP32 主机卡路里。 后端 ADD , MIN ,并 MAX 接受削减 FP32 , FP16 ,并 BF16 输入 FP32 计算和输出。 虚拟减少输出使用图形工作区。 Heuristic A/INSTANT 和引擎索引 0 生成虚拟中间体、对齐工作区和变体包的计划。 | 后端 C 硬件检查覆盖了一个打碎的螺旋+bias + ReLU 图( 90 输出)、 独立的后向数据 ( 32 )、 后向过滤器 ( 54 )、 rank-2 matmul ( 4 )、 rank-3 broadcast/transposed/pitched matmul ( 8)、 rank-3 间断输出批次 ( 12 ) 和 rank-4 双轴广播 matmul+bias + ReLU ( 24 )。错误的 shapes/types、非零交织板、尺寸过低、别名、指针差错和对齐输出批次被拒绝。 NCHW/ NHWC 长步的RTX 3080 ReLU forward/backward测试通过了传统激活，alpha/beta、NAN政策、签署的零、零比塔纳恩目标、准确的内置别名和预写拒绝；CPU-参考值完全吻合。Sigmoid、tanh、剪辑的ReLU、ELU和Swish在下面传递了前向输出和梯度。 剩余激活 IDENTITY 和正轴 rank-4子集外的布局仍然打开。 Matmul 使用有文件记录的布局和零板进行 FP32 计算；没有执行或建立动态形状、 仅运行的中间体、 其他引擎索引和完整的 cuDNN 训练生态系统。 |
+| cuDNN 兼容库（`libcudnn_nvk.dylib`） | cuDNN 9 遗留 C API 子集支持 FP32/FP16/BF16 卷积前向、反向数据、反向滤波器和反向偏置，并提供 v7 算法查询及 Find/FindEx 计时；支持 FP32/FP16/BF16 Softmax 前向和反向，六种激活模式的 rank-4/rank-5 张量，FP32/FP16/BF16 二维和三维池化前向及反向，以及 rank-4/rank-5 FP32/FP16/BF16 批量归一化推理、训练和反向，包含 `CUDNN_BATCHNORM_OPS_BN` 的 BatchNorm Ex 路径。有限的 Backend C 图路径支持卷积、矩阵乘法、逐点运算、二维/三维重采样池化、批量归一化、LayerNorm、RMSNorm 和统一 SDPA。卷积支持带正非重叠步幅的 rank-4/rank-5 数据和 OIHW/OHWI 或 OIDHW/ODHWI 滤波器。矩阵乘法支持 rank-2 至 rank-4 FP32/FP16/BF16 存储、FP32 计算、匹配或 FP32 输出，以及行主序或列主序矩阵轴和广播批次轴。逐点运算支持 rank-3 至 rank-5 输出、广播输入和独立数据类型；Backend ADD、MIN、MAX 归约使用图工作区。 | RTX 3080 上的 Backend C 测试覆盖卷积、反向卷积、矩阵乘法、虚拟中间结果和形状/缓冲区错误检查。遗留激活测试覆盖 rank-4 ReLU 边界行为，以及正步幅 NCDHW rank-5 张量的六种模式，在 FP32、FP16、BF16 下分别验证前向和反向。Standalone IDENTITY 不支持，cuDNN 将其定义为下文所述的融合卷积路径。动态形状、仅运行中间结果、其他 engine index 和完整 cuDNN 训练生态仍未实现或验证。 |
 | cuFFT 兼容库（`libcufft_nvk.dylib`） | 支持 cuFFT 11.4.1 ABI 的 FP32 和 FP64 一维、二维和三维实数及复数变换，包括 C2C/R2C/C2R 和 Z2Z/D2Z/Z2D。 | 支持紧凑、带跨距和批次交错的布局，以及匹配布局的原地变换。RTX 3080 测试覆盖奇偶长度、用户工作区和 CUDA Graph 重放。非 2 的幂长度不超过 512 时使用直接 DFT，更长的轴使用 Bluestein 算法。FP16/BF16 Xt 存储变换也已在一张 RTX 3080（`sm_86`）上验证，运算使用 FP32 阶段和蝶形；其他架构尚无低精度结果。 |
 | cuSOLVER - 兼容的库(`libcusolver_nvk.dylib`) | RTX 3080测试涵盖实数和复数的Cholesky、LU、QR、对称和Hermitian eigenpairs、遗留的S/D/C/Z `gesvd`, 以及被划过的`gesvda`。 | 遗留的 `gesvd` 支持 `0 <= n <= m`、 `m <= 32` 和 `n <= 16`。 它的 Jacobi 非聚合性诊断报告在 `rwork` 中存在 Gram 残留物。 Batched Clolesky 解答处理每个矩阵的右侧。 |
 | cuSPARSE - 兼容的库(`libcusparse_nvk.dylib`) | 通用 FP32 和 FP64 CSR 和 CSC SpMV 和 SpMM。 每一个索引阵列都可以使用有符号的 32- 或 64-bit 存储。 支持零和一基指数、 主机端和设备端标量、 转换( 包括实际同质转换) 和零外部工作区。 SpMM 接受密集的行和列主操作，并使用可选的挂接、 平铺 CSR 和密密批次以及单吨输入广播。SpGEMM级将实际FP32/FP64 CSR输入到 CSR 输出中，并配有调用员提供的工作区。 | 原生 macOS 客户 NVIDIA cuSPARSE 12.5.10.65 和 CUDA 12.9 头 RTX 3080 测试包括数字结果、输出保护、拒绝的短输出或重叠输出以及事件定序的设备端标量。 散射使用原子，允许浮动点顺序变换。 |
@@ -507,7 +507,7 @@ RTX 3080 回归将普通 PRECOMP 前向和各支持的融合组合与 CPU 参考
 <a id="cudnn-typed-legacy-activations"></a>
 ### cuDNN 键入的遗留启动
 
- ReLU ,剪辑 ReLU , ELU 前向和反向接受 FP32 , FP16 或 BF16 使用时 FP32 算术 FP16 和 BF16 每一个经过八 mode/parameter B. 与案件有关的案件 RTX 3080 独立前进的推车，仓库边界保护，纳恩的行为和 alpha/beta 积累。 [激活测试](../tests/cudnn_activation.c)
+Sigmoid、tanh、ReLU、Clipped ReLU、ELU 和 Swish 的遗留前向/反向接口支持 FP32、FP16、BF16 张量，并使用 FP32 计算。RTX 3080 上的 rank-4 测试覆盖独立步幅、NaN 行为、保护区和 alpha/beta 累积；新增的 NCDHW rank-5 测试覆盖六种模式与三种存储类型的前向和反向，并逐项对比 CPU 参考值。[rank-4 激活测试](../tests/cudnn_activation.c) · [rank-5 激活测试](../tests/cudnn_activation_rank5_gpu.c)
 
 <a id="mixed-precision-convolution-graphs"></a>
 ### 混合精度变速图
@@ -776,7 +776,7 @@ RTX 3080 测试比较了 dSink 和 dQ/dK/dV 与 CPU 引用的路径和重播所�
 <a id="cudnn-legacy-optensor"></a>
 ### cuDNN遗产 OpTensor
 
-FP32 OpTensor 遗留路径在控管流上运行 ADD、MUL、MIN、MAX、SQRT和NOT, 并有rank-4和rank-5 张量和广播维度。 RTX 3080 检查覆盖了所有6个操作和alpha/beta 缩放。 AddTensor、ScaleTensor和SetTensor 遗留路径在控管流上运行了FP32 更新。AddTensor 也接受匹配 FP16 或 BF16 输入为 FP32 算术。 Rank-4 RTX 3080 测试覆盖已覆盖的广播、比特精度输出与 CPU 参考值、 保护值和 0 beta的无限制旧 C。 FP32 测试还覆盖投出输出和本地缩放。 版本查询 `cudnnGetCudartVersion` 返回链接的 Runtime 版本。 [OpTensor 测试](../tests/cudnn_op_tensor.c) · [电源公用事业](../tests/cudnn_tensor_utilities.c)
+FP32 OpTensor 遗留路径在 handle 流上运行 ADD、MUL、MIN、MAX、SQRT 和 NOT，并支持 rank-4/rank-5 张量和广播维度。RTX 3080 检查覆盖六种运算和 alpha/beta 缩放。遗留 AddTensor、ScaleTensor 和 SetTensor 在 handle 流上更新带步幅的 FP32 张量；AddTensor 还支持匹配的 FP16 或 BF16 输入与 FP32 运算。ScaleTensor 使用 FP32 主机标量原地缩放 FP16/BF16 张量。SetTensor 使用与描述符数据类型匹配的 16 位主机标量填充 FP16 或 BF16 张量。低精度回归检查独立步幅、CPU 参考值和保护区；Tensor Utilities 在 RTX 3080 上通过 11 项检查，覆盖 FP16/BF16 SetTensor 数值（包括有符号零和 NaN payload）、步幅空隙及保护区。FP32 测试覆盖广播、输出步幅、原地缩放，以及 beta 为零时忽略非有限旧 C。版本查询 `cudnnGetCudartVersion` 返回链接的 Runtime 版本。[OpTensor 测试](../tests/cudnn_op_tensor.c) · [Tensor Utilities 测试](../tests/cudnn_tensor_utilities.c) · [NVIDIA cuDNN SetTensor API](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.17.1/api/cudnn-ops-library.html#cudnnsettensor)
 
 <a id="cudnn-api-coverage"></a>
 ### cuDNN API覆盖率
@@ -896,7 +896,7 @@ LSTM 推断和训练支助 FP32 ,一个层，一个方向，双向偏移，没�
 
 `cudnnDeriveNormTensorDescriptor`为四维或五维张量生成一个组参数形状，并将FP16 参数推广到 FP32。 `cudnnTransformFilter` 将rank-4 FP32 KCRS 和 KRSC 过滤器的斜面变换再使用，没有折叠。 RTX 3080 回归检查布局、 alpha/beta 缩放和拒绝重叠过滤缓冲。 [描述和过滤回归](../tests/cudnn_derive_filter_regression.c)
 
-历史变迁支持 rank-4 FP32 , FP16 和 BF16 独立进展， alpha/beta 缩放。 跨频道 LRN 运行 FP32 rank-4 前向和后向独立加插布局奇特甚至窗口。 FP32 rank-4 熔化用途 `IMPLICIT_GEMM` 和 ReLU 具有单独的残留物或以别名表示输出的残留物。 NVIDIA cuDNN 前端测试也练习后端 TANH , SIGMOID , ELU 和 SWISH 与混合储存。 [电流变换](../tests/cudnn_transform_tensor.c) · [LRN](../tests/cudnn_lrn_reference.c) · [混乱的演变](../tests/cudnn_convolution_bias_activation.c) · [前端](../tests/cudnn_frontend.cpp)
+传统 Tensor Transform 支持 rank-4 和 rank-5 的 FP32、FP16、BF16 独立步幅及 alpha/beta 缩放。rank-5 使用独立的 96-byte v2 内核 ABI，同时保留原有 80-byte rank-4 v1 入口。RTX 3080 回归覆盖带填充的 NCDHW 步幅、源数据保持、目标空隙和三种存储类型的保护区。跨通道 LRN 运行 FP32 rank-4 前向和后向，使用独立的填充布局与奇偶窗口。FP32 rank-4 融合卷积使用 `IMPLICIT_GEMM` 和 ReLU，支持独立残差或与输出别名的残差。NVIDIA cuDNN 前端测试也覆盖混合存储的后端 TANH、SIGMOID、ELU 和 SWISH。[rank-4 Tensor Transform](../tests/cudnn_transform_tensor.c) · [rank-5 Tensor Transform](../tests/cudnn_transform_tensor_rank5_gpu.c) · [LRN](../tests/cudnn_lrn_reference.c) · [融合卷积](../tests/cudnn_convolution_bias_activation.c) · [前端](../tests/cudnn_frontend.cpp)
 
 `cudnnIm2Col` 接受未分组 rank-4 FP32 NCHW 具有独立正输入进步的数以万计。 它写了一个包装的矩阵，每行一行 batch/output 位置和每个输入一列 channel/filter 位置。 RTX 3080 回归范围包括矩形过滤器、垫板、斜线、推弧、变形模式和 CUDA Graph重放。 它比较矩阵 CPU 及其包装成册的产品 OIHW 供应商-库字节对等性仍未得到核实。 [Im2col 测试](../tests/cudnn_im2col.c) · [NVIDIA cuDNN im2col API](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.28.1/api/cudnn-cnn-library.html#cudnnim2col)
 
@@ -906,11 +906,11 @@ LSTM 推断和训练支助 FP32 ,一个层，一个方向，双向偏移，没�
 
 遗留的Dropout支持 FP32 rank-4/5 有独立进步的数以万计，前面罩的生成，后面面具的再利用和恢复 SDK RNG 状态。 SDK - 特定格式。 RTX 3080 回归校验 756 元素加长、 流转换、 状态恢复、 概率为零和缓冲。 遗留路径拒绝 CUDA 提交工作前进行图解采集。 [Dropout测试](../tests/cudnn_dropout.c)
 
-BatchNorm 退职训练和后期支助 `CUDNN_BATCHNORM_OPS_BN` 用于匹配 rank-4 FP32 , FP16 或 BF16 数据梯度。 Affinde 参数、运行中的统计和参数梯度的使用 FP32 这一实施使用了现有零工作区和零保留空间的训练核心。 RTX 3080 检查包括三个大小查询、 远端输出、 运行中的统计、 输入、 比例和偏差梯度。 启动和剩余模式仍然处于执行范围外。 [BatchNorm 前测试](../tests/cudnn_batchnorm_ex.c)
+BatchNorm Ex 训练和反向支持 `CUDNN_BATCHNORM_OPS_BN`，覆盖匹配的 rank-4 和 rank-5 FP32、FP16 或 BF16 数据张量。仿射参数、运行统计和参数梯度使用 FP32 存储。该路径复用现有训练内核，工作区和保留空间均为零。RTX 3080 测试检查三个大小查询、前向输出、运行统计，以及输入、scale 和 bias 梯度；rank-5 Ex 前向和反向覆盖三种存储类型。融合激活与残差模式仍不支持。[rank-4 BatchNorm Ex 测试](../tests/cudnn_batchnorm_ex.c) · [rank-5 BatchNorm Ex 测试](../tests/cudnn_batchnorm_rank5_gpu.c)
 
-6个遗留正常化函数支持 rank-4 FP32 数据，使用标准正常化算法和一个组。 Scale/bias 和 mean/variance 描述符必须具有匹配的形状和步态。 3个大小查询报告工作区和保留空间为零。 根据 9.28.1 官方标题汇编的测试覆盖了每个频道和每个激活率的推导和每个频道的训练，并落后于 CPU RTX 3080. [正常化测试](../tests/cudnn_normalization.c) - [NVIDIA cuDNN 正常化 API](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.28.1/api/cudnn-ops-library.html#cudnnnormalizationforwardtraining)
+6 个遗留归一化函数支持 rank-4 和 rank-5 FP32 数据，使用标准归一化算法和一个分组。Scale/bias 与 mean/variance 描述符必须具有匹配的形状和步幅。3 个大小查询均返回零工作区和零保留空间。依据 9.28.1 官方头文件编译的测试覆盖按通道和按激活推理，以及按通道训练和反向，并在 RTX 3080 上对比 CPU 参考结果，包含 NCDHW rank-5 描述符。[归一化测试](../tests/cudnn_normalization.c) · [NVIDIA cuDNN 归一化 API](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.28.1/api/cudnn-ops-library.html#cudnnnormalizationforwardtraining)
 
-3 - 8. `cudnnInitTransformDest` 级的电压转换描述器布局和转换参数构建了一个包装的 rank-4 输出描述器。 `cudnnTransformTensorEx` 支持 FP32 rank-4 零铺设和裁剪，使用 Alpha= 1 和 beta = 0 ; 不铺设路径使用现有的电压变换。 RTX 3080 测试覆盖了混合铺设和裁剪、独立进步、缩放和拒绝无效调用等内容。大于1的折叠系数仍然没有支持。 负折叠执行 SDK 裁剪，但仍需要供应商- 库比较。 [电流变换Ex 测试](../tests/cudnn_transform_tensor_ex.c)
+3–8 维 Tensor Transform 描述符保存布局和变换参数。源 rank 匹配时，`cudnnInitTransformDest` 可生成 packed rank-4 或 rank-5 目标描述符。`cudnnTransformTensorEx` 支持匹配的 FP32、FP16 或 BF16 rank-4 和 rank-5 零填充与裁剪（alpha=1、beta=0），并支持沿用 Tensor Transform alpha/beta 缩放的 rank-5 无填充调用。rank-5 支持带独立正步幅的 FP32、FP16 和 BF16 D/H/W folding 与 unfolding。RTX 3080 测试覆盖 rank-4 和 rank-5 三种存储格式的混合填充/裁剪、独立步幅、缩放、三种存储格式的 rank-5 D/H/W folding 与 unfolding，以及写入前拒绝无效调用。负填充按 SDK 裁剪处理，仍需与厂商库比较。[Tensor Transform Ex 测试](../tests/cudnn_transform_tensor_ex.c)
 
 四个序列的描述符函数运行在主机和四轴版式和批量主轴长度的圆曲上。回归运行在无效的制导器路径中，并检查无效的长度和重复的轴使描述符完好无损。 [序列描述测试](../tests/cudnn_seq_data.c)
 
@@ -920,9 +920,9 @@ BatchNorm 退职训练和后期支助 `CUDNN_BATCHNORM_OPS_BN` 用于匹配 rank
 
 遗留的 2D 集合描述符支持最大值、 最大值( 包括铺设和平均排除铺设)。 前向和后向运行在 rank-4 FP32 的 10个和 NCHW 的 10 个上下的和加上 NHWC 长。 RTX 3080 上的八个数字案例包括重叠的窗口、 斜面 2、 矩形窗口和底线。 与 CPU 引用的最大绝对差是 4.77e−7 ( 圆形 )。其它案例检查了两个最大 NaN 策略和事件。 窗口必须交叉输入。 输入和输出缓冲必须有断开的地址范围。 两种无效的形状调用都保持了输出完整。
 
-遗留批次正常化推断用途提供的平均数和差异估计数 rank-4 FP32 数以万计 RTX 3080 试验包括空间、空间持久性和每个活动模式，加插 NCHW / NHWC 数据，衍生的和明确的参数进度， alpha/beta 积聚，零 epsilon,正差异，零差异与正 Epsilon 执行和在现场执行。 210 每个输出匹配双精度 CPU 公式下有最大绝对误差 4.77e−7. 测试检查空格、 保护值和输入缓冲。 无效参数、 缩放缓冲和不安全的重叠在写入前被拒绝。 这些结果包含使用遗留 C 的推理 API . [FP32 硬件测试](../tests/cudnn_batchnorm.c)
+传统 BatchNorm 推理使用调用者提供的均值和方差，支持 rank-4 和 rank-5 FP32 张量。RTX 3080 测试覆盖空间、空间持久性和逐元素模式、带填充的 NCHW/NHWC 与 NCDHW 数据、派生和显式参数步长、alpha/beta 累积、零 epsilon、零方差加正 epsilon，以及原地执行。六个 rank-4 案例每个检查 210 个输出，和双精度 CPU 公式的最大绝对误差低于 4.77e−7。新增 rank-5 回归覆盖派生的 1xCx1x1x1 参数描述符、FP32/FP16/BF16 存储和保护区。无效参数、缓冲区过小和不安全重叠会在写入前被拒绝。[FP32 硬件测试](../tests/cudnn_batchnorm.c) · [rank-5 硬件测试](../tests/cudnn_batchnorm_inference_rank5_gpu.c)
 
-Rank-4 BatchNorm 推理也支持 FP16 数据使用 FP32 参数和 BF16 数据使用 BF16 参数。计算和主机缩放使用 FP32 ,然后将输出四舍五入到数据类型。 RTX 3080 回归检查空间和每个活动模式、明显增加的步伐、位置内外的缓冲区以及拒绝不匹配的产出描述符。 [混合推理回归](../tests/cudnn_batchnorm_inference_mixed_gpu.c)
+Rank-4 和 rank-5 BatchNorm 推理支持 FP16 数据配 FP32 参数，以及 BF16 数据配 BF16 参数。计算和主机缩放使用 FP32，输出按数据类型舍入。RTX 3080 回归检查 rank-4 的空间和逐元素模式、rank-5 空间模式、不同的填充步长、原地和非原地缓冲区，以及拒绝不匹配的输出描述符。[混合推理回归](../tests/cudnn_batchnorm_inference_mixed_gpu.c)
 
 后端前方和后向支持 FP32, FP16 和 BF16 rank-4 计数器，具有正面的不重叠长步、 整形窗口和步态，以及不同的编程前和编程后方。 三种模式是最大集合和平均集合，与 disvisor 协议合并。 训练时，最大集合写着已签名为 8-, 32- 或 64-bit 窗口相对指数，并将其用于后向，或者从前方输入中重新计算获胜者。等值最大值选择行主扫描顺序中的第一个输入。 指数 stror 跟随输出形状，并随其自身步伐前进。 当分数值描述符属性代表整数时，支持它们。
 
@@ -936,7 +936,7 @@ FP16 和 BF16 路径使用 FP32 的算术和已申报存储类型的圆目的。
 
 
 
-FP32 rank-4 批量正常化训练计算正常化的人口差异和运行平均值的样本差异。向后计算输入、比例和偏差梯度，并可以重新使用或重新计算已保存的统计数据。空间-持久性模式使用与空间模式相同的减少值。 RTX 3080 使用的测试 255 空间个案中每个通道的样本，并覆盖每起活动的统计数据，有区别 alpha/beta 混合、精确的本地输出或输入梯度，以及 CUDA 连接独立流的事件。检查了四个案例 3,060 远期值和 3,588 梯度值，加上保存和更新的统计数据。相对于双精度的最大绝对错误 CPU 参考文献和有限差异如下： 5.22e−7. 需要不重叠正面产出和统计数字数以万计。 FP32 存储，如此大的偏移加上小的变异会影响缓存梯度。 FP16 和 BF16 数据支持 rank-4 训练和落后 APIs 使用时 FP32 近似参数和统计。 RTX 测试覆盖使用Ex的训练 API ,数据缓冲，以两字偏移、输出和梯度值以及未触及的粘贴。 rank-5 训练仍然开放。 [FP32 测试](../tests/cudnn_batchnorm.c) · [混合精度测试](../tests/cudnn_batchnorm_training_mixed_gpu.c)
+FP32 rank-4 和 rank-5 批量正常化训练计算正常化的人口差异和运行平均值的样本差异。向后计算输入、比例和偏差梯度，并可以重新使用或重新计算已保存的统计数据。空间-持久性模式使用与空间模式相同的减少值。 RTX 3080 使用的测试 255 空间个案中每个通道的样本，并覆盖每起活动的统计数据，有区别 alpha/beta 混合、精确的本地输出或输入梯度，以及 CUDA 连接独立流的事件。检查了四个案例 3,060 远期值和 3,588 梯度值，加上保存和更新的统计数据。相对于双精度的最大绝对错误 CPU 参考文献和有限差异如下： 5.22e−7. 需要不重叠正面产出和统计数字数以万计。 FP32 存储，如此大的偏移加上小的变异会影响缓存梯度。 FP16 和 BF16 数据支持 rank-4 和 rank-5 训练和落后 APIs 使用时 FP32 近似参数和统计。 RTX 测试覆盖使用 Ex 的训练 API、NCDHW rank-5 布局、两字节数据缓冲、输出和梯度值以及未触及的填充。[FP32 测试](../tests/cudnn_batchnorm.c) · [混合精度测试](../tests/cudnn_batchnorm_training_mixed_gpu.c) · [rank-5 测试](../tests/cudnn_batchnorm_rank5_gpu.c)
 
 后端批次正常化推断遵循 NVIDIA cuDNN 前端 v1.33.0. 所使用的描述符合同。 它读取了所提供通道的正反标准偏差( `INV_VARIANCE_DESC` 输入)、 缩放和偏差。 它接受 rank-4 和 rank-5 FP32 输入和输出长不重叠的反射。 每个参数振标的等级与数据相同，频道范围 C 和所有其他轴的单吨尺寸。一个 C 客户端提交了 ReLU、 正常化和比例生成的 ADD 描述符，以反向依赖性顺序。 执行计划解决了虚拟的 10个，并将所有 CPU 的结果匹配在一个无阻断流上。 前端 C++ 客户端也匹配了 90 输出的 rank-4 正常化加上 ReLU 和 180 输出的独立 rank-5 正常化，包括铺设的长途和独立跨行参数。rank-5 节点需要零工作区。 客户端验证了一个大小不足的连接数据没有损坏目的地。 [NVIDIA 前端操作](https://github.com/NVIDIA/cudnn-frontend/blob/v1.33.0/include/cudnn_frontend/node/batchnorm_inference.h) / [前端验证](../tests/cudnn_frontend.cpp)
 

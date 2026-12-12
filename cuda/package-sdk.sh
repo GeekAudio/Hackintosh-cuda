@@ -475,6 +475,7 @@ required_build_files=(
     cudnn_error_callback
     cudnn_transform_tensor
     cudnn_transform_tensor_ex
+    cudnn_transform_tensor_rank5_gpu
     cudnn_derive_filter_regression
     cudnn_folded_conv_backward_data_probe
     cudnn_conv2d_backward_fft_gpu
@@ -491,6 +492,9 @@ required_build_files=(
     cudnn_batchnorm
     cudnn_batchnorm_ex
     cudnn_batchnorm_training_mixed_gpu
+    cudnn_batchnorm_rank5_gpu
+    cudnn_batchnorm_inference_rank5_gpu
+    cudnn_activation_rank5_gpu
     cudnn_batchnorm_inference_mixed_gpu
     cudnn_norm
     cudnn_norm_backward
@@ -898,6 +902,7 @@ copy_source cuda/tests/cudnn_causal_conv1d_version_test.c tests/cudnn_causal_con
 copy_source cuda/tests/cudnn_seq_data.c tests/cudnn_seq_data.c
 copy_source cuda/tests/cudnn_error_callback.c tests/cudnn_error_callback.c
 copy_source cuda/tests/cudnn_transform_tensor.c tests/cudnn_transform_tensor.c
+copy_source cuda/tests/cudnn_transform_tensor_rank5_gpu.c tests/cudnn_transform_tensor_rank5_gpu.c
 copy_source cuda/tests/cudnn_transform_tensor_ex.c tests/cudnn_transform_tensor_ex.c
 copy_source cuda/tests/cudnn_derive_filter_regression.c tests/cudnn_derive_filter_regression.c
 copy_source cuda/tests/cudnn_conv2d_backward_fft_gpu.c tests/cudnn_conv2d_backward_fft_gpu.c
@@ -906,6 +911,8 @@ copy_source cuda/tests/probes/cudnn_folded_conv_backward_data_official_abi.c tes
 copy_source cuda/tests/probes/cudnn_backward_data_polyphase_cpu_oracle.c tests/probes/cudnn_backward_data_polyphase_cpu_oracle.c
 copy_source cuda/tests/probes/cudnn_backward_data_polyphase_cpu_oracle.py tests/probes/cudnn_backward_data_polyphase_cpu_oracle.py
 copy_source cuda/tests/cudnn_im2col.c tests/cudnn_im2col.c
+copy_source cuda/tests/cudnn_batchnorm_rank5_gpu.c tests/cudnn_batchnorm_rank5_gpu.c
+copy_source cuda/tests/cudnn_activation_rank5_gpu.c tests/cudnn_activation_rank5_gpu.c
 copy_source cuda/tests/cudnn_normalization.c tests/cudnn_normalization.c
 copy_source cuda/tests/cudnn_lrn_reference.c tests/cudnn_lrn_reference.c
 copy_source cuda/tests/cudnn_lrn_abi.c tests/cudnn_lrn_abi.c
@@ -1529,7 +1536,7 @@ done
 for softmax_script in build_softmax_ptx.sh build_softmax_cubin.sh; do
     copy_source "cuda/kernels/cudnn/$softmax_script" "cuda/kernels/cudnn/$softmax_script" 755
 done
-for activation_file in activation_f32.cu activation_f32.ptx activation_f32.sm_86.cubin activation_f32_abi.h; do
+for activation_file in activation_f32.cu activation_f32.ptx activation_f32.sm_86.cubin activation_f32_abi.h activation_rank5_abi.h; do
     copy_source "cuda/kernels/cudnn/$activation_file" "cuda/kernels/cudnn/$activation_file"
 done
 for activation_script in build_activation_ptx.sh build_activation_cubin.sh; do
@@ -1570,7 +1577,7 @@ done
 for pointwise_script in build_pointwise_ptx.sh build_pointwise_cubin.sh rebuild-pointwise.sh; do
     copy_source "cuda/kernels/cudnn/$pointwise_script" "cuda/kernels/cudnn/$pointwise_script" 755
 done
-for transform_file in transform_tensor_f32.cu transform_tensor_f32.ptx transform_tensor_f32.sm_86.cubin transform_tensor_abi.h; do
+for transform_file in transform_tensor_f32.cu transform_tensor_f32.ptx transform_tensor_f32.sm_86.cubin transform_tensor_abi.h transform_tensor_rank5_abi.h; do
     copy_source "cuda/kernels/cudnn/$transform_file" "cuda/kernels/cudnn/$transform_file"
 done
 for transform_script in build_transform_tensor_ptx.sh build_transform_tensor_cubin.sh; do
@@ -1597,11 +1604,12 @@ copy_source cuda/tests/cudnn_batchnorm.c tests/cudnn_batchnorm.c
 copy_source cuda/tests/cudnn_batchnorm_ex.c tests/cudnn_batchnorm_ex.c
 copy_source cuda/tests/cudnn_batchnorm_training_mixed_gpu.c tests/cudnn_batchnorm_training_mixed_gpu.c
 copy_source cuda/tests/cudnn_batchnorm_inference_mixed_gpu.c tests/cudnn_batchnorm_inference_mixed_gpu.c
+copy_source cuda/tests/cudnn_batchnorm_inference_rank5_gpu.c tests/cudnn_batchnorm_inference_rank5_gpu.c
 copy_source cuda/tests/cudnn_batchnorm_inference_mixed_oracle.h tests/cudnn_batchnorm_inference_mixed_oracle.h
 copy_source cuda/tests/cudnn_batchnorm_inference_mixed_oracle_test.c tests/cudnn_batchnorm_inference_mixed_oracle_test.c
 copy_source cuda/tests/cudnn_batchnorm_inference_official_abi.c tests/cudnn_batchnorm_inference_official_abi.c
 copy_source cuda/tests/run_cudnn_batchnorm_inference_static_fixtures.sh tests/run_cudnn_batchnorm_inference_static_fixtures.sh
-for file in batchnorm_inference_f32_abi.h batchnorm_inference_f32.cu batchnorm_inference_f32.ptx batchnorm_inference_f32.sm_86.cubin \
+for file in batchnorm_inference_f32_abi.h batchnorm_inference_rank5_abi.h batchnorm_inference_f32.cu batchnorm_inference_f32.ptx batchnorm_inference_f32.sm_86.cubin \
     batchnorm_training_f32_abi.h batchnorm_training_f32.cu batchnorm_training_f32.ptx batchnorm_training_f32.sm_86.cubin \
     batchnorm_graph_f32_abi.h batchnorm_graph_f32.cu batchnorm_graph_f32.ptx batchnorm_graph_f32.sm_86.cubin; do
     copy_source "cuda/kernels/cudnn/$file" "cuda/kernels/cudnn/$file"
@@ -2447,8 +2455,8 @@ for format in f32 f16 bf16; do
 done
 
 bn_fixture="$REPO_ROOT/cuda/kernels/cudnn/batchnorm_inference_f32"
-verify_sha256 "$bn_fixture.ptx" 069269f6b56a66455506eb9fadc84dfacd2f5d2e11e6354d09bbc5b39f9c674a
-verify_sha256 "$bn_fixture.sm_86.cubin" a3342c934da48b8865630df805c90f3932a2935752de606a5a6dc83b446ecf80
+verify_sha256 "$bn_fixture.ptx" b7817d32fc7673244647eadd479464a2a86d0aad97c79938aa23c2b73e775f00
+verify_sha256 "$bn_fixture.sm_86.cubin" cb7f27909711674fb9edf303cbd0b03fb6cabae01e6051c3c71a1d5ec0647e9a
 for bn_entry in nvk_cudnn_batchnorm_inference_f32 \
                 nvk_cudnn_batchnorm_inference_f16_v1 \
                 nvk_cudnn_batchnorm_inference_bf16_v1; do
@@ -2457,6 +2465,15 @@ for bn_entry in nvk_cudnn_batchnorm_inference_f32 \
         --entry "$bn_entry" --parameter-size 128 \
         --ptx "$bn_fixture.ptx" --cubin "$bn_fixture.sm_86.cubin" ||
         fail "cuDNN BatchNorm inference PTX/cubin ABI verification failed: $bn_entry"
+done
+for bn_entry in nvk_cudnn_batchnorm_inference_f32_v2 \
+                nvk_cudnn_batchnorm_inference_f16_v2 \
+                nvk_cudnn_batchnorm_inference_bf16_v2; do
+    verify_nvptx_fixture "$bn_fixture.ptx" "$bn_entry"
+    python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+        --entry "$bn_entry" --parameter-size 144 \
+        --ptx "$bn_fixture.ptx" --cubin "$bn_fixture.sm_86.cubin" ||
+        fail "cuDNN BatchNorm rank-5 inference PTX/cubin ABI verification failed: $bn_entry"
 done
 
 bn_training_fixture="$REPO_ROOT/cuda/kernels/cudnn/batchnorm_training_f32"
@@ -2620,24 +2637,36 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
 
 verify_nvptx_fixture "$REPO_ROOT/cuda/kernels/cudnn/activation_f32.ptx" \
     nvk_cudnn_activation_v3 7
+verify_nvptx_fixture "$REPO_ROOT/cuda/kernels/cudnn/activation_f32.ptx" \
+    nvk_cudnn_activation_v4 7
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/activation_f32.ptx" \
-    773b199c3414c468477a264db267eecd5f77d3efff9f0aae14077307962274a9
+    5c4d924d7e87065baae84bae90d105ce8ffd11f18d7d6646f14f679ff15436d2
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/activation_f32.sm_86.cubin" \
-    37e1a22d852310427656965f095fb7c76029d07b380241919c683dc5335f6e02
+    074df03dbf9f62c356b7e6f2b094f1394a587c6d4e9c07cfd847a035d4c0da16
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_activation_v3 --parameter-size 144 \
     --ptx "$REPO_ROOT/cuda/kernels/cudnn/activation_f32.ptx" \
     --cubin "$REPO_ROOT/cuda/kernels/cudnn/activation_f32.sm_86.cubin" ||
     fail 'cuDNN activation PTX/cubin ABI verification failed'
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cudnn_activation_v4 --parameter-size 160 \
+    --ptx "$REPO_ROOT/cuda/kernels/cudnn/activation_f32.ptx" \
+    --cubin "$REPO_ROOT/cuda/kernels/cudnn/activation_f32.sm_86.cubin" ||
+    fail 'cuDNN rank-5 activation PTX/cubin ABI verification failed'
 
 transform_fixture="$REPO_ROOT/cuda/kernels/cudnn/transform_tensor_f32"
 verify_nvptx_fixture "$transform_fixture.ptx" nvk_cudnn_transform_tensor_v1
-verify_sha256 "$transform_fixture.ptx" e9be3db585315e153f5c8feae4d2b051e6421b6581d9c5b24902eec73cd68768
-verify_sha256 "$transform_fixture.sm_86.cubin" e418b7b2b0bc9f60888eaab47c8f60c22237211c2e52c0ab572b9a271e3e2ce1
+verify_nvptx_fixture "$transform_fixture.ptx" nvk_cudnn_transform_tensor_v2
+verify_sha256 "$transform_fixture.ptx" f63514a1ddb0879bb9c6c96bc78d93b4d94449040d344ca13c247040edcb9f57
+verify_sha256 "$transform_fixture.sm_86.cubin" 3c0fd0560669a6dc2e00d39b8af7f777d7a39f1c4e0891edb18ed6602d8ba372
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_transform_tensor_v1 --parameter-size 80 \
     --ptx "$transform_fixture.ptx" --cubin "$transform_fixture.sm_86.cubin" ||
     fail 'cuDNN tensor transform PTX/cubin ABI verification failed'
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cudnn_transform_tensor_v2 --parameter-size 96 \
+    --ptx "$transform_fixture.ptx" --cubin "$transform_fixture.sm_86.cubin" ||
+    fail 'cuDNN rank-5 tensor transform PTX/cubin ABI verification failed'
 
 im2col_fixture="$REPO_ROOT/cuda/kernels/cudnn/im2col_f32"
 verify_nvptx_fixture "$im2col_fixture.ptx" nvk_cudnn_im2col_f32_v1
@@ -3263,8 +3292,8 @@ verify_sha256 "$fft_fixture.ptx" 77a1d04750d14ce3811d7f8edd9b2b66e5ec9eda532358a
 verify_sha256 "$fft_fixture.sm_86.cubin" 0ba575c62bee12bbed1bc72a0311376e782efcb956647ccf9f1ba3fa221fef15
 op_tensor_fixture="$REPO_ROOT/cuda/kernels/cudnn/op_tensor_f32"
 verify_nvptx_fixture "$op_tensor_fixture.ptx" nvk_cudnn_op_tensor_f32
-verify_sha256 "$op_tensor_fixture.ptx" 9a8128187ed6c1dd7d170ba598f2db2c7875749cf8f5876aecbac3e37e76e567
-verify_sha256 "$op_tensor_fixture.sm_86.cubin" 58a9aeed819a4b81b49ad87d45df709e0bfc746c2d2eda444ffb5372ca10f0a3
+verify_sha256 "$op_tensor_fixture.ptx" 8a0f0f8e31b81f658f22dea4ef4f5841d48a0faa44cca22d4f69ca5da9e5bb8a
+verify_sha256 "$op_tensor_fixture.sm_86.cubin" 82506e9700a3980536aef11afa44c28f4f2f907e7e1d457a23d14fc9d5b5ccb9
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_op_tensor_f32 --parameter-size 136 \
     --ptx "$op_tensor_fixture.ptx" --cubin "$op_tensor_fixture.sm_86.cubin" ||
@@ -3279,6 +3308,11 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_tensor_fill_f32 --parameter-size 64 \
     --ptx "$op_tensor_fixture.ptx" --cubin "$op_tensor_fixture.sm_86.cubin" ||
     fail 'cuDNN tensor fill PTX/cubin ABI verification failed'
+verify_nvptx_fixture "$op_tensor_fixture.ptx" nvk_cudnn_tensor_fill_u16_v1
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cudnn_tensor_fill_u16_v1 --parameter-size 64 \
+    --ptx "$op_tensor_fixture.ptx" --cubin "$op_tensor_fixture.sm_86.cubin" ||
+    fail 'cuDNN raw 16-bit tensor fill PTX/cubin ABI verification failed'
 
 if [[ -n $RENDERER_ARCHIVE ]]; then
     include_renderer
@@ -4117,6 +4151,7 @@ for relative_file in \
     bin/cudnn_error_callback \
     bin/cudnn_transform_tensor \
     bin/cudnn_transform_tensor_ex \
+    bin/cudnn_transform_tensor_rank5_gpu \
     bin/cudnn_derive_filter_regression \
     bin/cudnn_folded_conv_backward_data_probe \
     bin/cudnn_conv2d_backward_fft_gpu \
@@ -4130,6 +4165,9 @@ for relative_file in \
     bin/cudnn_dropout \
     bin/cudnn_batchnorm_ex \
     bin/cudnn_batchnorm_training_mixed_gpu \
+    bin/cudnn_batchnorm_rank5_gpu \
+    bin/cudnn_batchnorm_inference_rank5_gpu \
+    bin/cudnn_activation_rank5_gpu \
     bin/cudnn_batchnorm_inference_mixed_gpu \
     bin/cudnn_convolution_bias_activation \
     include/cudnn_graph.h \
@@ -4456,6 +4494,7 @@ for relative_file in \
     tests/cudnn_error_callback.c \
     tests/cudnn_transform_tensor.c \
     tests/cudnn_transform_tensor_ex.c \
+    tests/cudnn_transform_tensor_rank5_gpu.c \
     tests/cudnn_derive_filter_regression.c \
     tests/cudnn_conv2d_backward_fft_gpu.c \
     tests/probes/cudnn_folded_conv_backward_data_probe.c \
@@ -4485,6 +4524,7 @@ for relative_file in \
     tests/cudnn_dropout.c \
     tests/cudnn_convolution_bias_activation.c \
     cuda/kernels/cudnn/transform_tensor_f32.sm_86.cubin \
+    cuda/kernels/cudnn/transform_tensor_rank5_abi.h \
     cuda/kernels/cudnn/im2col_f32.sm_86.cubin \
     cuda/kernels/cudnn/lrn_f32.sm_86.cubin \
     cuda/kernels/cudnn/reduce_f32.sm_86.cubin \
@@ -4494,7 +4534,10 @@ for relative_file in \
     tests/cudnn_batchnorm.c \
     tests/cudnn_batchnorm_ex.c \
     tests/cudnn_batchnorm_training_mixed_gpu.c \
+    tests/cudnn_batchnorm_rank5_gpu.c \
     tests/cudnn_batchnorm_inference_mixed_gpu.c \
+    tests/cudnn_batchnorm_inference_rank5_gpu.c \
+    tests/cudnn_activation_rank5_gpu.c \
     tests/cudnn_batchnorm_inference_mixed_oracle.h \
     tests/cudnn_batchnorm_inference_mixed_oracle_test.c \
     tests/cudnn_batchnorm_inference_official_abi.c \
@@ -4503,6 +4546,7 @@ for relative_file in \
     cuda/kernels/cudnn/batchnorm_inference_f32.ptx \
     cuda/kernels/cudnn/batchnorm_inference_f32.sm_86.cubin \
     cuda/kernels/cudnn/batchnorm_inference_f32_abi.h \
+    cuda/kernels/cudnn/batchnorm_inference_rank5_abi.h \
     cuda/kernels/cudnn/batchnorm_training_f32.cu \
     cuda/kernels/cudnn/batchnorm_training_f32.ptx \
     cuda/kernels/cudnn/batchnorm_training_f32.sm_86.cubin \
@@ -4743,6 +4787,7 @@ for relative_file in \
     cuda/kernels/cudnn/activation_f32.ptx \
     cuda/kernels/cudnn/activation_f32.sm_86.cubin \
     cuda/kernels/cudnn/activation_f32_abi.h \
+    cuda/kernels/cudnn/activation_rank5_abi.h \
     cuda/kernels/cudnn/build_activation_ptx.sh \
     cuda/kernels/cudnn/build_activation_cubin.sh; do
     if ! grep -Fqx "$package_name/$relative_file" "$stage/archive-files.txt"; then
