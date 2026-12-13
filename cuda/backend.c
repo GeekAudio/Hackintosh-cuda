@@ -2007,7 +2007,7 @@ cuda_vk_context_create(CudaVkContext **out,
     context->wait_mode = CUDA_VK_WAIT_BLOCKING;
 
     const char *va_guard_spec = getenv("NVK_CUDA_VA_GUARD_RANGE");
-    if (va_guard_spec) {
+    if (va_guard_spec && strcmp(va_guard_spec, "off") != 0) {
         uint64_t base = 0;
         uint64_t size = 0;
         if (nvkCudaVaGuardParseRange(va_guard_spec, &base, &size,
