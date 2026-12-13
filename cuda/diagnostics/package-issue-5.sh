@@ -67,6 +67,9 @@ rm -f "$archive"
     zip -qry "$archive" "$name"
 )
 
-shasum -a 256 "$archive" > "$archive.sha256"
+(
+    cd "$output"
+    shasum -a 256 "$name.zip" > "$name.zip.sha256"
+)
 unzip -tq "$archive"
 printf 'Created %s\n' "$archive"
