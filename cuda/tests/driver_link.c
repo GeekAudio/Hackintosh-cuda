@@ -23,7 +23,8 @@ static const uint32_t kOutputSentinel = 0xfedcba98u;
 typedef enum ExternalCallMode {
     kExternalCallLinkOnly,
     kExternalCallDiagnostic,
-    kExternalCallRequired
+    kExternalCallRequired,
+    kExternalCallPic
 } ExternalCallMode;
 
 static char kAddKernelPtx[] =
@@ -351,8 +352,10 @@ static bool elf_string_matches(const uint8_t *image, size_t image_size,
                         memcmp(name, expected, expected_size) == 0;
 }
 
-static bool cubin_has_rel58_for_combine(const void *image_pointer,
-                                        size_t image_size)
+static bool cubin_has_combine_relocation(const void *image_pointer,
+                                         size_t image_size,
+                                         const char *target_name,
+                                         uint32_t expected_type)
 {
     const uint8_t *image = image_pointer;
     if (!image || image_size < 64 || memcmp(image, "\x7f" "ELF", 4) != 0 ||
@@ -401,7 +404,7 @@ static bool cubin_has_rel58_for_combine(const void *image_pointer,
         const uint8_t *target =
             sections + (size_t)target_section_index * section_entry_size;
         if (!elf_string_matches(image, image_size, section_names, target,
-                                ".text", true))
+                                target_name, true))
             continue;
 
         const uint8_t *symbols =
@@ -430,7 +433,7 @@ static bool cubin_has_rel58_for_combine(const void *image_pointer,
             uint64_t info = read_u64_le(image + entry_offset + 8);
             uint32_t type = (uint32_t)info;
             uint64_t symbol_index = info >> 32;
-            if (type != 58 || symbol_index >= symbol_count ||
+            if (type != expected_type || symbol_index >= symbol_count ||
                 symbol_index > SIZE_MAX / (size_t)symbol_entry_size)
                 continue;
             size_t symbol_record_offset =
@@ -859,7 +862,14 @@ static int run_cross_module_external_call(ExternalCallMode mode)
         print_link_diagnostics(&logs);
         goto cleanup;
     }
-    has_rel58 = cubin_has_rel58_for_combine(cubin, cubin_size);
+    has_rel58 = cubin_has_combine_relocation(cubin, cubin_size, ".text", 58);
+    if (mode == kExternalCallPic &&
+        (has_rel58 || !cubin_has_combine_relocation(
+                          cubin, cubin_size, ".nv.constant4", 2))) {
+        fputs("expected a 64-bit constant-bank relocation for combine_u32\n",
+              stderr);
+        goto cleanup;
+    }
     if (mode == kExternalCallLinkOnly) {
         printf("PASS cross-module PTX link completed (%zu-byte cubin); "
                "combine_u32 REL58=%s; launch probe is opt-in via "
@@ -918,6 +928,21 @@ static int run_cross_module_external_call(ExternalCallMode mode)
                       "cuStreamCreate(external kernel)"))
         goto cleanup;
 
+    if (mode == kExternalCallPic) {
+        int constant_bytes = -1, local_bytes = -1;
+        if (!require_cuda(cuFuncGetAttribute(&constant_bytes,
+                                              CU_FUNC_ATTRIBUTE_CONST_SIZE_BYTES, kernel),
+                          "cuFuncGetAttribute(PIC constant bytes)") ||
+            !require_cuda(cuFuncGetAttribute(&local_bytes,
+                                              CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, kernel),
+                          "cuFuncGetAttribute(PIC local bytes)") ||
+            constant_bytes != 380 || local_bytes != 0) {
+            fprintf(stderr, "unexpected PIC resources: constant=%d local=%d\n",
+                    constant_bytes, local_bytes);
+            goto cleanup;
+        }
+    }
+
     initialize_test_inputs(host_a, host_b);
     size_t storage_bytes = sizeof(host_a);
     if (!require_cuda(cuMemAlloc_v2(&device_a_storage, storage_bytes),
@@ -938,6 +963,8 @@ static int run_cross_module_external_call(ExternalCallMode mode)
         goto cleanup;
     if (!verify_test_inputs(host_a, host_b))
         goto cleanup;
+    if (mode == kExternalCallPic)
+        puts("PASS position-independent call through .nv.constant4 to combine_u32");
     puts("PASS external device-function call executed from the linked module");
     passed = 1;
 
@@ -972,16 +999,20 @@ cleanup:
 
 int main(int argc, char **argv)
 {
-    int missing_compiler_mode = argc == 2 &&
-                                strcmp(argv[1], "--expect-no-compiler") == 0;
-    int external_call_mode = argc == 2 &&
-                             strcmp(argv[1], "--external-call") == 0;
-    int require_external_call_mode = argc == 2 &&
-                                    strcmp(argv[1], "--require-external-call") == 0;
-    if (argc > 2 || (argc == 2 && !missing_compiler_mode &&
-                     !external_call_mode && !require_external_call_mode)) {
+    const int missing_compiler_mode =
+        argc == 2 && strcmp(argv[1], "--expect-no-compiler") == 0;
+    ExternalCallMode mode = kExternalCallLinkOnly;
+    if (argc == 2 && strcmp(argv[1], "--external-call") == 0) {
+        mode = kExternalCallDiagnostic;
+    } else if (argc == 2 && strcmp(argv[1], "--require-external-call") == 0) {
+        mode = kExternalCallRequired;
+        if (setenv("NVK_CUDA_PTXAS_PIC", "0", 1) != 0)
+            return EXIT_FAILURE;
+    } else if (argc == 2 && strcmp(argv[1], "--require-pic-call") == 0) {
+        mode = kExternalCallPic;
+    } else if (argc != 1 && !missing_compiler_mode) {
         fprintf(stderr,
-                "usage: %s [--external-call | --require-external-call | "
+                "usage: %s [--external-call | --require-external-call | --require-pic-call | "
                 "--expect-no-compiler]\n",
                 argv[0]);
         return EXIT_FAILURE;
@@ -1000,13 +1031,9 @@ int main(int argc, char **argv)
     if (missing_compiler_mode) {
         passed = run_expected_missing_compiler_case();
     } else {
-        ExternalCallMode external_call_test_mode =
-            require_external_call_mode ? kExternalCallRequired :
-            external_call_mode ? kExternalCallDiagnostic :
-                                 kExternalCallLinkOnly;
         passed = run_malformed_ptx_case() &&
                  run_independent_ptx_link_and_launch() &&
-                 run_cross_module_external_call(external_call_test_mode);
+                 run_cross_module_external_call(mode);
     }
     if (!report_cuda_error(cuCtxDestroy_v2(context), "cuCtxDestroy"))
         passed = 0;

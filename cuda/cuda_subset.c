@@ -491,6 +491,9 @@ struct ElfSectionView {
     size_t size;
     uint32_t type;
     uint32_t info;
+    uint32_t link;
+    uint16_t index;
+    uint64_t entry_size;
 };
 
 static uint16_t read_u16_le(const uint8_t *bytes)
@@ -740,6 +743,9 @@ static int find_elf_section(const uint8_t *image,
         section->size = (size_t)size;
         section->type = type;
         section->info = read_u32_le(header + 0x2c);
+        section->link = read_u32_le(header + 0x28);
+        section->index = index;
+        section->entry_size = read_u64_le(header + 0x38);
         return 1;
     }
     return 0;
@@ -1033,6 +1039,7 @@ static CUresult read_direct_call_set(const uint8_t *image,
                                      size_t image_size,
                                      const char *name,
                                      uint32_t caller_symbol,
+                                     const struct ElfSectionView *address_table,
                                      struct CudaDirectCallSet *calls)
 {
     char section_name[512];
@@ -1098,6 +1105,16 @@ static CUresult read_direct_call_set(const uint8_t *image,
         }
     }
 
+    if (graph_calls.count > relocation_calls.count) {
+        for (size_t offset = 0; offset < address_table->size; offset += 16) {
+            const uint32_t symbol = read_u32_le(address_table->bytes + offset + 12);
+            if (!call_set_contains(&graph_calls, symbol))
+                continue;
+            result = append_unique_call_target(&relocation_calls, symbol);
+            if (result != CUDA_SUCCESS)
+                goto done;
+        }
+    }
     graph_calls.has_unrelocated_targets = graph_calls.count > relocation_calls.count;
     *calls = graph_calls;
     memset(&graph_calls, 0, sizeof(graph_calls));
@@ -1181,6 +1198,7 @@ static CUresult read_kernel_local_size(const uint8_t *image,
                                        bool maximum_stack_known,
                                        uint32_t maximum_stack_size,
                                        uint32_t symbol_index,
+                                       const struct ElfSectionView *address_table,
                                        int *local_size)
 {
     char section_name[512];
@@ -1196,7 +1214,7 @@ static CUresult read_kernel_local_size(const uint8_t *image,
         return CUDA_ERROR_NOT_SUPPORTED;
 
     result = read_direct_call_set(image, image_size, name, symbol_index,
-                                  &direct_calls);
+                                  address_table, &direct_calls);
     if (result != CUDA_SUCCESS)
         return result;
 
@@ -1232,7 +1250,7 @@ static CUresult read_kernel_local_size(const uint8_t *image,
             }
             result = read_direct_call_set(image, image_size, callee_name,
                                           direct_calls.symbols[index],
-                                          &child_calls);
+                                          address_table, &child_calls);
             if (result != CUDA_SUCCESS) {
                 free_direct_call_set(&child_calls);
                 goto done;
@@ -1291,9 +1309,45 @@ done:
     return result;
 }
 
+static bool read_linker_address_table(const uint8_t *image, size_t image_size,
+                                      uint16_t section_index, uint64_t size,
+                                      struct ElfSectionView *address_table)
+{
+    enum { max_slots = 65536 / sizeof(uint64_t) };
+    struct ElfSectionView relocations = {0};
+    struct ElfSectionView symbols = {0};
+    if (!size || size % 8 || size / 8 > max_slots ||
+        !find_elf_section(image, image_size, ".rel.nv.constant4", &relocations) ||
+        relocations.type != 9 || relocations.entry_size != 16 ||
+        relocations.info != section_index ||
+        relocations.size != 2 * size ||
+        !find_elf_section(image, image_size, ".symtab", &symbols) ||
+        symbols.type != 2 || symbols.entry_size != 24 ||
+        symbols.size % 24 || relocations.link != symbols.index)
+        return false;
+
+    uint64_t seen[max_slots / 64] = {0};
+    for (size_t offset = 0; offset < relocations.size; offset += 16) {
+        const uint8_t *entry = relocations.bytes + offset;
+        const uint64_t address = read_u64_le(entry);
+        const uint32_t symbol = read_u32_le(entry + 12);
+        if (address % 8 || address >= size || read_u32_le(entry + 8) != 2 ||
+            !symbol || symbol >= symbols.size / 24)
+            return false;
+        const size_t slot = (size_t)address / 8;
+        const uint64_t bit = UINT64_C(1) << (slot % 64);
+        if (seen[slot / 64] & bit)
+            return false;
+        seen[slot / 64] |= bit;
+    }
+    *address_table = relocations;
+    return true;
+}
+
 static CUresult read_function_constant_bytes(const uint8_t *image,
                                              size_t image_size,
                                              const char *function_name,
+                                             struct ElfSectionView *address_table,
                                              int *constant_bytes)
 {
     static const char section_prefix[] = ".nv.constant";
@@ -1335,6 +1389,9 @@ static CUresult read_function_constant_bytes(const uint8_t *image,
         while (*bank_text >= '0' && *bank_text <= '9')
             ++bank_text;
         if (*bank_text == '\0') {
+            if (type == 1 && strcmp(name, ".nv.constant4") == 0 &&
+                read_linker_address_table(image, image_size, index, size, address_table))
+                continue;
             if (size != 0)
                 has_unattributed_constants = true;
             continue;
@@ -1662,8 +1719,9 @@ static CUresult read_kernel_resources(const uint8_t *image,
         function->resource_status[CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES] = CUDA_SUCCESS;
     }
 
+    struct ElfSectionView address_table = {0};
     result = read_function_constant_bytes(image, image_size, name,
-                                          &constant_bytes);
+                                          &address_table, &constant_bytes);
     if (result == CUDA_SUCCESS) {
         function->resource_values[CU_FUNC_ATTRIBUTE_CONST_SIZE_BYTES] = constant_bytes;
         function->resource_status[CU_FUNC_ATTRIBUTE_CONST_SIZE_BYTES] = CUDA_SUCCESS;
@@ -1676,7 +1734,7 @@ static CUresult read_kernel_resources(const uint8_t *image,
                                     frame_size_known, frame_size,
                                     minimum_stack_known, minimum_stack_size,
                                     maximum_stack_known, maximum_stack_size,
-                                    function_symbol_index,
+                                    function_symbol_index, &address_table,
                                     &local_bytes);
     if (result == CUDA_SUCCESS) {
         function->resource_values[CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES] = local_bytes;

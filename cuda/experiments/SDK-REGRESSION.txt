@@ -74,6 +74,7 @@ From this extracted directory, run:
   ./bin/driver_proc_address ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/driver_library ./cuda/kernels/vector_add.sm_86.cubin --lazy
   ./bin/driver_module_introspection ./cuda/kernels/vector_add.sm_86.cubin
+  ./bin/driver_module_introspection --catalog cuda/kernels/*.sm_86.cubin cuda/kernels/*/*.sm_86.cubin
   ./bin/stream_metadata_identity_gpu
   ./bin/stream_metadata_identity_gpu_ptds
   ./bin/driver_library ./cuda/kernels/vector_add.sm_86.cubin --eager --file
@@ -278,9 +279,8 @@ explicit ICD path passed to context creation, CUDA_VK_ICD_LIBRARY, the SDK's
 /Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib. Set CUDA_VK_ICD_LIBRARY to
 an absolute dylib path to select a renderer for that process. VK_DRIVER_FILES
 does not select this direct library lookup.
-Support for linked device calls using relocation type 58 depends on the exact
-native NVK renderer selected; the CUDA compatibility SDK does not implement
-that relocation itself.
+The sm_86 PTX linker defaults to position-independent code. Precompiled
+images with type-58 calls require support from the selected NVK renderer.
 
 The Clang host-launch sample embeds the checked-in NVIDIA-generated fatbin and
 submits its kernel through the Runtime API. cuda/kernels/vector_add.clang.ptx
@@ -361,8 +361,8 @@ backward-filter with FP32 accumulation, positive-stride data tensors and
 packed OIHW/OHWI or OIDHW/ODHWI filters. Legacy v7 queries select the
 implemented FMA algorithms. Find and FindEx measure them with GPU events, and
 FindEx overwrites the caller's destination tensor. Backward-bias performs FP32 reductions from
-FP32/FP16/BF16 input. It also provides FP32 softmax forward/backward for INSTANCE and
-CHANNEL modes, FP32/FP16/BF16 2D and 3D pooling forward/backward and FP32 rank-4 batch normalization inference and training with input and parameter gradients. The Backend API executes FP32/FP16/BF16 convolution, supports FP32 destinations
+FP32/FP16/BF16 input. It also provides FP32/FP16/BF16 Softmax forward and backward for
+INSTANCE and CHANNEL on ranks 4–8 (packed spatial axes above rank 5), FP32/FP16/BF16 2D and 3D pooling forward/backward and FP32 rank-4 batch normalization inference and training with input and parameter gradients. The Backend API executes FP32/FP16/BF16 convolution, supports FP32 destinations
 from narrow convolution inputs, and provides mixed-storage pointwise operations,
 INT32 index generation and comparisons with packed predicates, binary selection,
 FP32 matrix multiplication, FP32/FP16/BF16 2D and 3D Resample pooling and batch normalization inference and training graphs. See tests/cudnn_graph.c for
@@ -575,12 +575,14 @@ the IR and verify the original PTX target before submitting it to nvJitLink:
   NVK_CUDA_NVJITLINK=/path/to/libnvJitLink.so.12 \
     ./bin/nvvm_vector --arch compute_86 --expect-target sm_86
 
-The vendor compiler's default virtual sm_52 cubin is not accepted by the
-NVK renderers tested here. The type-58 R_CUDA_ABS47_34 external-call behavior
-depends on the selected renderer. Use --require-external-call to require that
-the external device function actually executes. To run Numba with NVIDIA's
-original compiler, reuse the external paths above and run both libdevice and
-nextafter checks:
+For an sm_86 device, test the vendor default virtual sm_52 marker and
+cross-module PIC calls with the same library paths.
+
+  ./bin/nvvm_vector --expect-target sm_52
+  ./bin/driver_link --require-pic-call
+
+Use --require-external-call to check native type-58 relocation support in
+the renderer. For Numba with the NVIDIA compiler, run the following tests.
 
   NVK_CUDA_LIBNVVM=/path/to/libnvvm.so \
   NVK_CUDA_LIBDEVICE=/path/to/libdevice.10.bc \

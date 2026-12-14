@@ -11,6 +11,7 @@
 #include <nvJitLink.h>
 #include "../nvjitlink_internal.h"
 #include "../nvjitlink_wire.h"
+#include "nvjitlink_pic.h"
 #include "nvvm_locale.h"
 
 #include "../../dlss/elfhost.h"
@@ -391,7 +392,7 @@ static bool process_open(int fd,
     server->options_are_null = options_are_null != 0;
     server->option_count = option_count;
     if (!server->options_are_null) {
-        server->options = calloc(option_count ? option_count : 1u,
+        server->options = calloc(option_count + 1u,
                                  sizeof(*server->options));
         if (!server->options) {
             free(path);
@@ -443,6 +444,16 @@ static bool process_open(int fd,
                           NVK_NVJITLINK_WIRE_ERROR,
                           "nvJitLink open request has trailing bytes");
     }
+    if (nvk_nvjitlink_default_pic((const char *const *)server->options, option_count)) {
+        server->options[option_count] = strdup(NVK_NVJITLINK_PIC_OPTION);
+        if (!server->options[option_count]) {
+            free(path);
+            return send_error(fd, NVK_NVJITLINK_WIRE_OPEN,
+                              NVK_NVJITLINK_WIRE_OUT_OF_MEMORY,
+                              "out of memory preparing nvJitLink options");
+        }
+        server->option_count++;
+    }
 
     char error[2048] = {0};
     if (!load_vendor(server, path, error, sizeof(error))) {
@@ -453,7 +464,7 @@ static bool process_open(int fd,
     }
     free(path);
     nvJitLinkResult result = server->api.create(
-        &server->handle, option_count,
+        &server->handle, server->option_count,
         server->options_are_null ? NULL : (const char **)server->options);
     uint32_t has_handle = server->handle ? 1u : 0u;
     unsigned char handle_flag[4] = {

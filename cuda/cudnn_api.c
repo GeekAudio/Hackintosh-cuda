@@ -80,6 +80,8 @@ struct nvk_cudnn_backward_fft_plan;
 
 struct cudnnTensorStruct {
   int rank;
+  int dimensions[CUDNN_DIM_MAX], strides[CUDNN_DIM_MAX];
+  /* Legacy kernels use these fields for tensors of up to five dimensions. */
   int n, c, d, h, w;
   int n_stride, c_stride, d_stride, h_stride, w_stride;
   cudnnDataType_t data_type;
@@ -413,11 +415,6 @@ static bool checked_elements(int rank, const int dimensions[], size_t *elements)
   return true;
 }
 
-static bool checked_tensor_elements(int n, int c, int h, int w, size_t *elements) {
-  const int dimensions[] = {n, c, h, w};
-  return checked_elements(4, dimensions, elements);
-}
-
 static cudnnStatus_t checked_tensor_span(int rank, const int dimensions[],
                                          const int strides[], uint64_t *span_elements) {
   uint64_t max_offset = 0;
@@ -437,24 +434,6 @@ static cudnnStatus_t checked_tensor_span(int rank, const int dimensions[],
     return CUDNN_STATUS_NOT_SUPPORTED;
   *span_elements = max_offset + 1u;
   return CUDNN_STATUS_SUCCESS;
-}
-
-static void tensor_shape(const cudnnTensorDescriptor_t desc,
-                         int dimensions[5], int strides[5]) {
-  dimensions[0] = desc->n;
-  dimensions[1] = desc->c;
-  strides[0] = desc->n_stride;
-  strides[1] = desc->c_stride;
-  if (desc->rank == 5) {
-    dimensions[2] = desc->d;
-    strides[2] = desc->d_stride;
-  }
-  if (desc->rank >= 4) {
-    dimensions[desc->rank - 2] = desc->h;
-    strides[desc->rank - 2] = desc->h_stride;
-  }
-  dimensions[desc->rank - 1] = desc->w;
-  strides[desc->rank - 1] = desc->w_stride;
 }
 
 static cudnnStatus_t checked_span_for_device_pointer(const void *pointer,
@@ -487,24 +466,23 @@ static bool device_ranges_overlap(const void *left, size_t left_size,
   return left_begin < right_end && right_begin < left_end;
 }
 
-static bool softmax_dimensions_equal(const cudnnTensorDescriptor_t left,
+static bool tensor_dimensions_equal(const cudnnTensorDescriptor_t left,
+                                    const cudnnTensorDescriptor_t right) {
+  return left && right && left->rank == right->rank &&
+         memcmp(left->dimensions, right->dimensions,
+                (size_t)left->rank * sizeof(int)) == 0;
+}
+
+static bool tensor_layout_equal(const cudnnTensorDescriptor_t left,
+                                const cudnnTensorDescriptor_t right) {
+  return tensor_dimensions_equal(left, right) &&
+         memcmp(left->strides, right->strides,
+                (size_t)left->rank * sizeof(int)) == 0;
+}
+
+static bool tensor_descriptors_equal(const cudnnTensorDescriptor_t left,
                                      const cudnnTensorDescriptor_t right) {
-  return left->rank == 4 && right->rank == 4 &&
-         left->n == right->n && left->c == right->c && left->h == right->h && left->w == right->w;
-}
-
-static bool softmax_strides_equal(const cudnnTensorDescriptor_t left,
-                                  const cudnnTensorDescriptor_t right) {
-  return left->n_stride == right->n_stride &&
-         left->c_stride == right->c_stride &&
-         left->h_stride == right->h_stride &&
-         left->w_stride == right->w_stride;
-}
-
-static bool softmax_descriptors_equal(const cudnnTensorDescriptor_t left,
-                                      const cudnnTensorDescriptor_t right) {
-  return softmax_dimensions_equal(left, right) &&
-         softmax_strides_equal(left, right) &&
+  return tensor_layout_equal(left, right) &&
          left->data_type == right->data_type && left->format == right->format;
 }
 
@@ -566,8 +544,8 @@ static cudnnStatus_t tensor_span_bytes(
     size_t *span_bytes) {
   if (!desc || !desc->configured || !span_bytes)
     return CUDNN_STATUS_BAD_PARAM;
-  int dimensions[5], strides[5];
-  tensor_shape(desc, dimensions, strides);
+  const int *dimensions = desc->dimensions;
+  const int *strides = desc->strides;
   uint64_t span;
   cudnnStatus_t status = checked_tensor_span(desc->rank, dimensions, strides, &span);
   if (status != CUDNN_STATUS_SUCCESS)
@@ -575,7 +553,7 @@ static cudnnStatus_t tensor_span_bytes(
   const size_t width = nvk_cudnn_float_storage_bytes(desc->data_type);
   if (!width || span > SIZE_MAX / width)
     return CUDNN_STATUS_NOT_SUPPORTED;
-  int axes[5];
+  int axes[CUDNN_DIM_MAX];
   int axis_count = 0;
   for (int axis = 0; axis < desc->rank; ++axis) {
     if (strides[axis] <= 0)
@@ -619,11 +597,18 @@ static bool has_contiguous_nchw_strides(const cudnnTensorDescriptor_t desc) {
          desc->n_stride == n_stride && n_stride <= INT_MAX;
 }
 
-static cudnnTensorDescriptor_t find_tensor(cudnnTensorDescriptor_t candidate) {
+static cudnnTensorDescriptor_t find_tensor_descriptor(
+    cudnnTensorDescriptor_t candidate) {
   for (cudnnTensorDescriptor_t item = g_tensors; item; item = item->next)
     if (item == candidate)
       return item;
   return NULL;
+}
+
+static cudnnTensorDescriptor_t find_tensor(cudnnTensorDescriptor_t candidate) {
+  cudnnTensorDescriptor_t desc = find_tensor_descriptor(candidate);
+  /* Keep higher-rank descriptors out of fixed-size legacy kernel layouts. */
+  return desc && desc->rank <= 5 ? desc : NULL;
 }
 
 static cudnnFilterDescriptor_t find_filter(cudnnFilterDescriptor_t candidate) {
@@ -940,13 +925,11 @@ static cudnnStatus_t compute_output_dims(
       filter->dimensions[0] % conv->group_count != 0)
     return CUDNN_STATUS_BAD_PARAM;
 
-  int dimensions[5], strides[5];
-  tensor_shape(input, dimensions, strides);
   output[0] = input->n;
   output[1] = filter->dimensions[0];
   for (int axis = 0; axis < conv->spatial_rank; ++axis) {
     cudnnStatus_t status = nvk_cudnn_convolution_output_axis(
-        dimensions[axis + 2], filter->dimensions[axis + 2],
+        input->dimensions[axis + 2], filter->dimensions[axis + 2],
         conv->pre_padding[axis], conv->post_padding[axis], conv->stride[axis],
         conv->dilation[axis], &output[axis + 2]);
     if (status != CUDNN_STATUS_SUCCESS)
@@ -1099,12 +1082,10 @@ static cudnnStatus_t convolution_function(cudnnHandle_t handle,
 
 static nvk_cudnn_conv3d_tensor conv3d_tensor(
     cudnnTensorDescriptor_t descriptor, const void *pointer) {
-  int dimensions[5], strides[5];
-  tensor_shape(descriptor, dimensions, strides);
   nvk_cudnn_conv3d_tensor tensor = {.address = (uint64_t)(uintptr_t)pointer};
   for (int axis = 0; axis < 5; ++axis) {
-    tensor.dimensions[axis] = (uint32_t)dimensions[axis];
-    tensor.strides[axis] = (uint32_t)strides[axis];
+    tensor.dimensions[axis] = (uint32_t)descriptor->dimensions[axis];
+    tensor.strides[axis] = (uint32_t)descriptor->strides[axis];
   }
   return tensor;
 }
@@ -1705,7 +1686,7 @@ cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t candidate) {
   cudnnStatus_t status = require_owner();
   if (status != CUDNN_STATUS_SUCCESS)
     return status;
-  cudnnTensorDescriptor_t desc = find_tensor(candidate);
+  cudnnTensorDescriptor_t desc = find_tensor_descriptor(candidate);
   if (!desc)
     return CUDNN_STATUS_BAD_PARAM;
   cudnnTensorDescriptor_t *link = &g_tensors;
@@ -1721,13 +1702,15 @@ static cudnnStatus_t set_tensor_nd(cudnnTensorDescriptor_t desc,
                                    int rank, const int dimensions[], const int strides[]) {
   if (!desc || !dimensions || !strides || rank < 3)
     return CUDNN_STATUS_BAD_PARAM;
-  if (rank > 5 || !nvk_cudnn_float_storage_bytes(data_type))
+  if (rank > CUDNN_DIM_MAX || !nvk_cudnn_float_storage_bytes(data_type))
     return CUDNN_STATUS_NOT_SUPPORTED;
   uint64_t span;
   cudnnStatus_t status = checked_tensor_span(rank, dimensions, strides, &span);
   if (status != CUDNN_STATUS_SUCCESS)
     return status;
   desc->rank = rank;
+  memcpy(desc->dimensions, dimensions, (size_t)rank * sizeof(int));
+  memcpy(desc->strides, strides, (size_t)rank * sizeof(int));
   desc->n = dimensions[0];
   desc->c = dimensions[1];
   desc->d = rank == 5 ? dimensions[2] : 1;
@@ -1749,7 +1732,7 @@ cudnnStatus_t nvk_cudnn_set_empty_weight_tensor(cudnnTensorDescriptor_t candidat
   cudnnStatus_t status = require_owner();
   if (status != CUDNN_STATUS_SUCCESS)
     return status;
-  cudnnTensorDescriptor_t desc = find_tensor(candidate);
+  cudnnTensorDescriptor_t desc = find_tensor_descriptor(candidate);
   if (!desc)
     return CUDNN_STATUS_BAD_PARAM;
   /* Weight queries expose the zero shape to metadata readers only. */
@@ -1766,7 +1749,7 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSetTensorNdDescriptor(
   cudnnStatus_t status = require_owner();
   if (status != CUDNN_STATUS_SUCCESS)
     return status;
-  return set_tensor_nd(find_tensor(candidate), CUDNN_TENSOR_NCHW,
+  return set_tensor_nd(find_tensor_descriptor(candidate), CUDNN_TENSOR_NCHW,
                        data_type, rank, dimensions, strides);
 }
 
@@ -1777,19 +1760,22 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSetTensorNdDescriptorEx(
   cudnnStatus_t status = require_owner();
   if (status != CUDNN_STATUS_SUCCESS)
     return status;
-  cudnnTensorDescriptor_t desc = find_tensor(candidate);
+  cudnnTensorDescriptor_t desc = find_tensor_descriptor(candidate);
   if (!desc || !dimensions || rank < 3)
     return CUDNN_STATUS_BAD_PARAM;
-  if (rank > 5 || (format != CUDNN_TENSOR_NCHW && format != CUDNN_TENSOR_NHWC))
+  if (rank > CUDNN_DIM_MAX ||
+      (format != CUDNN_TENSOR_NCHW && format != CUDNN_TENSOR_NHWC))
     return CUDNN_STATUS_NOT_SUPPORTED;
 
-  int order[5] = {0, 1, 2, 3, 4};
+  int order[CUDNN_DIM_MAX];
+  for (int axis = 0; axis < rank; ++axis)
+    order[axis] = axis;
   if (format == CUDNN_TENSOR_NHWC) {
     for (int i = 1; i < rank - 1; ++i)
       order[i] = i + 1;
     order[rank - 1] = 1;
   }
-  int strides[5];
+  int strides[CUDNN_DIM_MAX];
   uint64_t stride = 1;
   for (int i = rank - 1; i >= 0; --i) {
     const int axis = order[i];
@@ -1827,16 +1813,14 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnGetTensorNdDescriptor(
   cudnnStatus_t status = require_owner();
   if (status != CUDNN_STATUS_SUCCESS)
     return status;
-  cudnnTensorDescriptor_t desc = find_tensor(candidate);
+  cudnnTensorDescriptor_t desc = find_tensor_descriptor(candidate);
   if (!desc || (!desc->configured && !desc->empty_weight) ||
       capacity <= 0 || !rank || !data_type ||
       !dimensions || !strides)
     return CUDNN_STATUS_BAD_PARAM;
-  int dims[5], steps[5];
-  tensor_shape(desc, dims, steps);
   const int count = capacity < desc->rank ? capacity : desc->rank;
-  memcpy(dimensions, dims, (size_t)count * sizeof(int));
-  memcpy(strides, steps, (size_t)count * sizeof(int));
+  memcpy(dimensions, desc->dimensions, (size_t)count * sizeof(int));
+  memcpy(strides, desc->strides, (size_t)count * sizeof(int));
   *rank = desc->rank;
   *data_type = desc->data_type;
   return CUDNN_STATUS_SUCCESS;
@@ -1881,8 +1865,7 @@ cudnnGetTensorSizeInBytes(const cudnnTensorDescriptor_t candidate,
   cudnnStatus_t status = require_owner();
   if (status != CUDNN_STATUS_SUCCESS)
     return status;
-  cudnnTensorDescriptor_t desc =
-      find_tensor((cudnnTensorDescriptor_t)candidate);
+  cudnnTensorDescriptor_t desc = find_tensor_descriptor(candidate);
   if (!desc || (!desc->configured && !desc->empty_weight) || !size)
     return CUDNN_STATUS_BAD_PARAM;
   if (desc->empty_weight) {
@@ -1890,10 +1873,9 @@ cudnnGetTensorSizeInBytes(const cudnnTensorDescriptor_t candidate,
     return CUDNN_STATUS_SUCCESS;
   }
 
-  int dimensions[5], strides[5];
-  tensor_shape(desc, dimensions, strides);
   uint64_t span_elements;
-  status = checked_tensor_span(desc->rank, dimensions, strides, &span_elements);
+  status = checked_tensor_span(desc->rank, desc->dimensions, desc->strides,
+                               &span_elements);
   if (status != CUDNN_STATUS_SUCCESS)
     return status;
   *size = (size_t)span_elements * nvk_cudnn_float_storage_bytes(desc->data_type);
@@ -2003,30 +1985,6 @@ done:
   return status;
 }
 
-static bool op_tensor_shape_equal(const cudnnTensorDescriptor_t left,
-                                  const cudnnTensorDescriptor_t right) {
-  if (!left || !right || left->rank != right->rank)
-    return false;
-  int left_dimensions[5] = {0}, left_strides[5] = {0};
-  int right_dimensions[5] = {0}, right_strides[5] = {0};
-  tensor_shape(left, left_dimensions, left_strides);
-  tensor_shape(right, right_dimensions, right_strides);
-  return memcmp(left_dimensions, right_dimensions,
-                (size_t)left->rank * sizeof(int)) == 0;
-}
-
-static bool op_tensor_same_layout(const cudnnTensorDescriptor_t left,
-                                  const cudnnTensorDescriptor_t right) {
-  if (!op_tensor_shape_equal(left, right))
-    return false;
-  int left_dimensions[5] = {0}, left_strides[5] = {0};
-  int right_dimensions[5] = {0}, right_strides[5] = {0};
-  tensor_shape(left, left_dimensions, left_strides);
-  tensor_shape(right, right_dimensions, right_strides);
-  return memcmp(left_strides, right_strides,
-                (size_t)left->rank * sizeof(int)) == 0;
-}
-
 CUDNNAPI cudnnStatus_t CUDNNWINAPI
 cudnnOpTensor(cudnnHandle_t candidate,
               const cudnnOpTensorDescriptor_t op_candidate,
@@ -2073,33 +2031,25 @@ cudnnOpTensor(cudnnHandle_t candidate,
       a_desc->format == CUDNN_TENSOR_NCHW_VECT_C ||
       c_desc->format == CUDNN_TENSOR_NCHW_VECT_C ||
       (!unary && b_desc->format == CUDNN_TENSOR_NCHW_VECT_C) ||
-      !op_tensor_shape_equal(a_desc, c_desc)) {
+      !tensor_dimensions_equal(a_desc, c_desc)) {
     status = CUDNN_STATUS_BAD_PARAM;
     goto done;
   }
 
-  int dimensions[5] = {1, 1, 1, 1, 1};
-  int a_strides[5] = {0}, b_strides[5] = {0}, c_strides[5] = {0};
-  int b_dimensions[5] = {1, 1, 1, 1, 1};
-  tensor_shape(c_desc, dimensions, c_strides);
-  tensor_shape(a_desc, b_dimensions, a_strides);
-  if (!unary)
-    tensor_shape(b_desc, b_dimensions, b_strides);
+  const int *dimensions = c_desc->dimensions;
   size_t elements = 1;
   for (int axis = 0; axis < c_desc->rank; ++axis) {
-    if (dimensions[axis] <= 0 || b_dimensions[axis] <= 0 ||
+    if (dimensions[axis] <= 0 ||
         (uint64_t)dimensions[axis] > CUDNN_TENSOR_MAX_ELEMENTS / elements) {
       status = CUDNN_STATUS_BAD_PARAM;
       goto done;
     }
     elements *= (size_t)dimensions[axis];
-    if (!unary && b_dimensions[axis] != 1 &&
-        b_dimensions[axis] != dimensions[axis]) {
+    if (!unary && b_desc->dimensions[axis] != 1 &&
+        b_desc->dimensions[axis] != dimensions[axis]) {
       status = CUDNN_STATUS_BAD_PARAM;
       goto done;
     }
-    if (!unary && b_dimensions[axis] == 1)
-      b_strides[axis] = 0;
   }
 
   size_t a_bytes = 0, b_bytes = 0, c_bytes = 0;
@@ -2127,12 +2077,12 @@ cudnnOpTensor(cudnnHandle_t candidate,
     goto done;
 
   if (device_ranges_overlap(a, a_bytes, c, c_bytes) &&
-      (a != c || !op_tensor_same_layout(a_desc, c_desc))) {
+      (a != c || !tensor_layout_equal(a_desc, c_desc))) {
     status = CUDNN_STATUS_BAD_PARAM;
     goto done;
   }
   if (!unary && device_ranges_overlap(b, b_bytes, c, c_bytes) &&
-      (b != c || !op_tensor_same_layout(b_desc, c_desc))) {
+      (b != c || !tensor_layout_equal(b_desc, c_desc))) {
     status = CUDNN_STATUS_BAD_PARAM;
     goto done;
   }
@@ -2151,9 +2101,10 @@ cudnnOpTensor(cudnnHandle_t candidate,
   memcpy(&params.beta, beta, sizeof(params.beta));
   for (int axis = 0; axis < c_desc->rank; ++axis) {
     params.dimensions[axis] = (uint32_t)dimensions[axis];
-    params.a_strides[axis] = (uint32_t)a_strides[axis];
-    params.b_strides[axis] = (uint32_t)b_strides[axis];
-    params.c_strides[axis] = (uint32_t)c_strides[axis];
+    params.a_strides[axis] = (uint32_t)a_desc->strides[axis];
+    if (!unary && b_desc->dimensions[axis] != 1)
+      params.b_strides[axis] = (uint32_t)b_desc->strides[axis];
+    params.c_strides[axis] = (uint32_t)c_desc->strides[axis];
   }
 
   status = ensure_op_tensor_kernel(handle);
@@ -2185,11 +2136,8 @@ static cudnnStatus_t prepare_tensor_update(
       y_desc->format == CUDNN_TENSOR_NCHW_VECT_C)
     return CUDNN_STATUS_BAD_PARAM;
 
-  int dimensions[5] = {1, 1, 1, 1, 1};
-  int x_dimensions[5] = {1, 1, 1, 1, 1};
-  int x_strides[5] = {0}, y_strides[5] = {0};
-  tensor_shape(y_desc, dimensions, y_strides);
-  tensor_shape(x_desc, x_dimensions, x_strides);
+  const int *dimensions = y_desc->dimensions;
+  const int *x_dimensions = x_desc->dimensions;
   size_t elements = 1;
   for (int axis = 0; axis < y_desc->rank; ++axis) {
     if (dimensions[axis] <= 0 || x_dimensions[axis] <= 0 ||
@@ -2199,9 +2147,6 @@ static cudnnStatus_t prepare_tensor_update(
     if (operation == NVK_CUDNN_TENSOR_UPDATE_ADD &&
         x_dimensions[axis] != 1 && x_dimensions[axis] != dimensions[axis])
       return CUDNN_STATUS_BAD_PARAM;
-    if (operation == NVK_CUDNN_TENSOR_UPDATE_ADD &&
-        x_dimensions[axis] == 1 && dimensions[axis] != 1)
-      x_strides[axis] = 0;
   }
 
   size_t x_bytes = 0, y_bytes = 0;
@@ -2218,7 +2163,7 @@ static cudnnStatus_t prepare_tensor_update(
   if (status != CUDNN_STATUS_SUCCESS)
     return status;
   if (device_ranges_overlap(x, x_bytes, y, y_bytes) &&
-      (x != y || !op_tensor_same_layout(x_desc, y_desc)))
+      (x != y || !tensor_layout_equal(x_desc, y_desc)))
     return CUDNN_STATUS_BAD_PARAM;
 
   memset(params, 0, sizeof(*params));
@@ -2231,8 +2176,10 @@ static cudnnStatus_t prepare_tensor_update(
   params->beta = beta;
   for (int axis = 0; axis < y_desc->rank; ++axis) {
     params->dimensions[axis] = (uint32_t)dimensions[axis];
-    params->x_strides[axis] = (uint32_t)x_strides[axis];
-    params->y_strides[axis] = (uint32_t)y_strides[axis];
+    if (operation != NVK_CUDNN_TENSOR_UPDATE_ADD || x_dimensions[axis] != 1 ||
+        dimensions[axis] == 1)
+      params->x_strides[axis] = (uint32_t)x_desc->strides[axis];
+    params->y_strides[axis] = (uint32_t)y_desc->strides[axis];
   }
   return CUDNN_STATUS_SUCCESS;
 }
@@ -2359,17 +2306,11 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnTransformTensor(
     status = CUDNN_STATUS_NOT_SUPPORTED;
     goto done;
   }
-  int x_dimensions[5] = {0}, y_dimensions[5] = {0};
-  int x_strides[5] = {0}, y_strides[5] = {0};
-  tensor_shape(x_desc, x_dimensions, x_strides);
-  tensor_shape(y_desc, y_dimensions, y_strides);
-  for (int axis = 0; axis < x_desc->rank; ++axis) {
-    if (x_dimensions[axis] != y_dimensions[axis]) {
-      status = CUDNN_STATUS_BAD_PARAM;
-      goto done;
-    }
-  }
-  if (x_desc->data_type != y_desc->data_type) {
+  const int *x_dimensions = x_desc->dimensions;
+  const int *x_strides = x_desc->strides;
+  const int *y_strides = y_desc->strides;
+  if (!tensor_dimensions_equal(x_desc, y_desc) ||
+      x_desc->data_type != y_desc->data_type) {
     status = CUDNN_STATUS_BAD_PARAM;
     goto done;
   }
@@ -2469,11 +2410,8 @@ static cudnnStatus_t prepare_low_precision_add_tensor_pointwise(
       c_desc->format == CUDNN_TENSOR_NCHW_VECT_C)
     return CUDNN_STATUS_BAD_PARAM;
 
-  int dimensions[5] = {1, 1, 1, 1, 1};
-  int a_dimensions[5] = {1, 1, 1, 1, 1};
-  int a_strides[5] = {0}, c_strides[5] = {0};
-  tensor_shape(c_desc, dimensions, c_strides);
-  tensor_shape(a_desc, a_dimensions, a_strides);
+  const int *dimensions = c_desc->dimensions;
+  const int *a_dimensions = a_desc->dimensions;
   size_t elements = 1;
   for (int axis = 0; axis < c_desc->rank; ++axis) {
     if (dimensions[axis] <= 0 || a_dimensions[axis] <= 0 ||
@@ -2481,12 +2419,6 @@ static cudnnStatus_t prepare_low_precision_add_tensor_pointwise(
       return CUDNN_STATUS_BAD_PARAM;
     elements *= (size_t)dimensions[axis];
     if (a_dimensions[axis] != 1 && a_dimensions[axis] != dimensions[axis])
-      return CUDNN_STATUS_BAD_PARAM;
-    if (a_dimensions[axis] == 1 && dimensions[axis] != 1)
-      a_strides[axis] = 0;
-    if (a_strides[axis] < 0 || c_strides[axis] < 0 ||
-        (uint64_t)a_strides[axis] > UINT32_MAX ||
-        (uint64_t)c_strides[axis] > UINT32_MAX)
       return CUDNN_STATUS_BAD_PARAM;
   }
 
@@ -2504,7 +2436,7 @@ static cudnnStatus_t prepare_low_precision_add_tensor_pointwise(
   if (status != CUDNN_STATUS_SUCCESS)
     return status;
   if (device_ranges_overlap(a, a_bytes, c, c_bytes) &&
-      (a != c || !op_tensor_same_layout(a_desc, c_desc)))
+      (a != c || !tensor_layout_equal(a_desc, c_desc)))
     return CUDNN_STATUS_BAD_PARAM;
 
   memset(params, 0, sizeof(*params));
@@ -2517,11 +2449,14 @@ static cudnnStatus_t prepare_low_precision_add_tensor_pointwise(
   params->z_type = transform_tensor_storage_type(c_desc->data_type);
   params->alpha1 = alpha;
   params->alpha2 = beta;
-  for (int axis = 0; axis < 5; ++axis) {
+  for (int axis = 0; axis < c_desc->rank; ++axis) {
     params->dimensions[axis] = (uint32_t)dimensions[axis];
-    params->x_strides[axis] = (uint32_t)a_strides[axis];
-    params->z_strides[axis] = (uint32_t)c_strides[axis];
+    if (a_dimensions[axis] != 1 || dimensions[axis] == 1)
+      params->x_strides[axis] = (uint32_t)a_desc->strides[axis];
+    params->z_strides[axis] = (uint32_t)c_desc->strides[axis];
   }
+  if (c_desc->rank == 4)
+    params->dimensions[4] = 1;
   if (beta != 0.0f) {
     params->b = (uint64_t)(uintptr_t)c;
     params->b_type = transform_tensor_storage_type(c_desc->data_type);
@@ -2644,9 +2579,7 @@ cudnnSetTensor(cudnnHandle_t candidate,
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
 
-  int dimensions[5] = {1, 1, 1, 1, 1};
-  int strides[5] = {0};
-  tensor_shape(y_desc, dimensions, strides);
+  const int *dimensions = y_desc->dimensions;
   size_t elements = 1;
   for (int axis = 0; axis < y_desc->rank; ++axis) {
     if (dimensions[axis] <= 0 ||
@@ -2675,7 +2608,7 @@ cudnnSetTensor(cudnnHandle_t candidate,
   memcpy(&params.value, value, value_bytes);
   for (int axis = 0; axis < y_desc->rank; ++axis) {
     params.dimensions[axis] = (uint32_t)dimensions[axis];
-    params.strides[axis] = (uint32_t)strides[axis];
+    params.strides[axis] = (uint32_t)y_desc->strides[axis];
   }
 
   CUfunction function = NULL;
@@ -3334,9 +3267,7 @@ static cudnnStatus_t validate_convolution_descriptors(
     return CUDNN_STATUS_NOT_SUPPORTED;
   if (y->rank != x->rank)
     return CUDNN_STATUS_BAD_PARAM;
-  int dimensions[5], strides[5];
-  tensor_shape(y, dimensions, strides);
-  if (memcmp(dimensions, expected, (size_t)y->rank * sizeof(*expected)) != 0)
+  if (memcmp(y->dimensions, expected, (size_t)y->rank * sizeof(*expected)) != 0)
     return CUDNN_STATUS_BAD_PARAM;
 
   status = tensor_span_bytes(x, true, x_bytes);
@@ -3585,17 +3516,16 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnConvolutionBiasActivationForward(
     status = CUDNN_STATUS_NOT_SUPPORTED;
     goto done;
   }
-  if (!softmax_descriptors_equal(zd, yd)) {
+  if (!tensor_descriptors_equal(zd, yd)) {
     status = CUDNN_STATUS_NOT_SUPPORTED;
     goto done;
   }
 
-  int bias_dimensions[5] = {0}, bias_strides[5] = {0};
-  tensor_shape(bd, bias_dimensions, bias_strides);
+  const int *bias_dimensions = bd->dimensions;
   if (bias_dimensions[0] != 1 ||
       bias_dimensions[1] != wd->dimensions[0] ||
       bias_dimensions[2] != 1 || bias_dimensions[3] != 1 ||
-      bias_strides[1] != 1) {
+      bd->strides[1] != 1) {
     status = CUDNN_STATUS_NOT_SUPPORTED;
     goto done;
   }
@@ -3640,7 +3570,7 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnConvolutionBiasActivationForward(
   const bool residual_in_place = z == y;
   if (device_ranges_overlap(x, conv_bytes[0], z, z_bytes) ||
       (device_ranges_overlap(z, z_bytes, y, conv_bytes[2]) &&
-       (!residual_in_place || !softmax_descriptors_equal(zd, yd))) ||
+       (!residual_in_place || !tensor_descriptors_equal(zd, yd))) ||
       device_ranges_overlap(bias, bias_bytes, y, conv_bytes[2])) {
     status = CUDNN_STATUS_BAD_PARAM;
     goto done;
@@ -4745,35 +4675,29 @@ cudnnStatus_t nvk_cudnn_graph_resample_launch(
   return launch_pooling_kernel(handle, function, params, work_items);
 }
 
-static cudnnStatus_t softmax_launch_geometry(
-    const cudnnTensorDescriptor_t desc, cudnnSoftmaxMode_t mode,
-    uint64_t *rows_out) {
-  if (!desc || !rows_out)
-    return CUDNN_STATUS_BAD_PARAM;
-  size_t element_count = 0;
-  if (!checked_tensor_elements(desc->n, desc->c, desc->h, desc->w,
-                               &element_count))
-    return CUDNN_STATUS_BAD_PARAM;
-  uint64_t spatial = (uint64_t)(uint32_t)desc->h * (uint32_t)desc->w;
-  if (spatial > UINT64_MAX / (uint32_t)desc->n)
-    return CUDNN_STATUS_NOT_SUPPORTED;
-  uint64_t rows = mode == CUDNN_SOFTMAX_MODE_INSTANCE
-                      ? (uint32_t)desc->n
-                      : (uint64_t)(uint32_t)desc->n * spatial;
-  /* The kernel uses 32-bit row and reduction counts. The full tensor product
-   * was checked above against 2^32 before descriptor fields are narrowed, so
-   * both each reduction and the n*h*w grid fit the kernel ABI. */
-  if ((uint64_t)element_count > UINT32_MAX || rows == 0 ||
-      rows > UINT32_MAX)
-    return CUDNN_STATUS_NOT_SUPPORTED;
-  *rows_out = rows;
-  return CUDNN_STATUS_SUCCESS;
+static uint64_t softmax_launch_geometry(const cudnnTensorDescriptor_t desc,
+                                        cudnnSoftmaxMode_t mode,
+                                        nvk_cudnn_softmax_params *params) {
+  /* Descriptor validation bounds the full tensor to 2 Gi elements. */
+  uint32_t spatial = 1;
+  for (int axis = 2; axis < desc->rank; ++axis)
+    spatial *= (uint32_t)desc->dimensions[axis];
+
+  const bool flatten = desc->rank > 5;
+  params->n = (uint32_t)desc->n;
+  params->c = (uint32_t)desc->c;
+  params->d = (uint32_t)desc->d;
+  params->h = flatten ? 1u : (uint32_t)desc->h;
+  params->w = flatten ? spatial : (uint32_t)desc->w;
+  params->rank = flatten ? 4u : (uint32_t)desc->rank;
+  return mode == CUDNN_SOFTMAX_MODE_INSTANCE
+             ? params->n : (uint64_t)params->n * spatial;
 }
 
 static cudnnStatus_t softmax_validate_launch_limits(cudnnHandle_t handle,
                                                     uint64_t rows) {
   CUdevice device = 0;
-  CUresult result = cuDeviceGet(&device, 0);
+  CUresult result = cuCtxGetDevice(&device);
   if (result != CUDA_SUCCESS)
     return map_driver_error(result);
   int max_grid_x = 0;
@@ -4817,15 +4741,34 @@ static cudnnStatus_t softmax_validate_launch_limits(cudnnHandle_t handle,
   return CUDNN_STATUS_SUCCESS;
 }
 
-static void softmax_copy_strides(const cudnnTensorDescriptor_t desc,
-                                 uint32_t *stride_n, uint32_t *stride_c,
-                                 uint32_t *stride_d, uint32_t *stride_h,
-                                 uint32_t *stride_w) {
+static cudnnStatus_t softmax_copy_strides(const cudnnTensorDescriptor_t desc,
+                                         uint32_t *stride_n, uint32_t *stride_c,
+                                         uint32_t *stride_d, uint32_t *stride_h,
+                                         uint32_t *stride_w) {
   *stride_n = (uint32_t)desc->n_stride;
   *stride_c = (uint32_t)desc->c_stride;
-  *stride_d = 0;
+  *stride_d = (uint32_t)desc->d_stride;
   *stride_h = (uint32_t)desc->h_stride;
   *stride_w = (uint32_t)desc->w_stride;
+  if (desc->rank <= 5)
+    return CUDNN_STATUS_SUCCESS;
+
+  /* A flat spatial index must produce the same address as the original
+   * coordinates. Singleton axes contribute no offset, and the innermost
+   * non-singleton stride may include interleaved channels. */
+  uint64_t spatial = 1;
+  for (int axis = desc->rank - 1; axis >= 2; --axis) {
+    if (desc->dimensions[axis] == 1)
+      continue;
+    const uint32_t stride = (uint32_t)desc->strides[axis];
+    if (spatial == 1)
+      *stride_w = stride;
+    else if (stride != spatial * *stride_w)
+      return CUDNN_STATUS_NOT_SUPPORTED_LAYOUT;
+    spatial *= (uint32_t)desc->dimensions[axis];
+  }
+  *stride_h = 0;
+  return CUDNN_STATUS_SUCCESS;
 }
 
 static uint32_t softmax_storage_type(cudnnDataType_t data_type) {
@@ -4875,10 +4818,8 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSoftmaxForward(
   cudnnStatus_t status = validate_handle(candidate, &handle);
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
-  cudnnTensorDescriptor_t xd =
-      find_tensor((cudnnTensorDescriptor_t)x_desc);
-  cudnnTensorDescriptor_t yd =
-      find_tensor((cudnnTensorDescriptor_t)y_desc);
+  cudnnTensorDescriptor_t xd = find_tensor_descriptor(x_desc);
+  cudnnTensorDescriptor_t yd = find_tensor_descriptor(y_desc);
   if (!alpha || !beta || !x || !y || !xd || !yd || !xd->configured ||
       !yd->configured) {
     status = CUDNN_STATUS_BAD_PARAM;
@@ -4890,7 +4831,8 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSoftmaxForward(
     status = CUDNN_STATUS_BAD_PARAM;
     goto done;
   }
-  if (!softmax_dimensions_equal(xd, yd) || xd->data_type != yd->data_type) {
+  if (xd->rank < 4 || !tensor_dimensions_equal(xd, yd) ||
+      xd->data_type != yd->data_type) {
     status = CUDNN_STATUS_BAD_PARAM;
     goto done;
   }
@@ -4902,10 +4844,10 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSoftmaxForward(
 
   size_t x_span = 0;
   size_t y_span = 0;
-  status = tensor4d_span_bytes(xd, false, &x_span);
+  status = tensor_span_bytes(xd, false, &x_span);
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
-  status = tensor4d_span_bytes(yd, true, &y_span);
+  status = tensor_span_bytes(yd, true, &y_span);
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
   status = softmax_validate_pointer_alignment(xd->data_type, x);
@@ -4915,7 +4857,7 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSoftmaxForward(
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
   if (x == y) {
-    if (!softmax_descriptors_equal(xd, yd)) {
+    if (!tensor_descriptors_equal(xd, yd)) {
       status = CUDNN_STATUS_BAD_PARAM;
       goto done;
     }
@@ -4930,31 +4872,21 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSoftmaxForward(
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
 
-  uint64_t rows = 0;
-  status = softmax_launch_geometry(xd, mode, &rows);
+  nvk_cudnn_softmax_params params = {
+      .x = (uint64_t)(uintptr_t)x, .y = (uint64_t)(uintptr_t)y,
+      .mode = (uint32_t)mode, .algorithm = (uint32_t)algo,
+      .direction = NVK_CUDNN_SOFTMAX_FORWARD, .storage_type = storage_type};
+  status = softmax_copy_strides(
+      xd, &params.x_stride_n, &params.x_stride_c, &params.x_stride_d,
+      &params.x_stride_h, &params.x_stride_w);
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
-
-  nvk_cudnn_softmax_params params;
-  memset(&params, 0, sizeof(params));
-  params.x = (uint64_t)(uintptr_t)x;
-  params.y = (uint64_t)(uintptr_t)y;
-  params.n = (uint32_t)xd->n;
-  params.c = (uint32_t)xd->c;
-  params.d = 1;
-  params.h = (uint32_t)xd->h;
-  params.w = (uint32_t)xd->w;
-  params.rank = 4;
-  params.mode = (uint32_t)mode;
-  params.algorithm = (uint32_t)algo;
-  params.direction = NVK_CUDNN_SOFTMAX_FORWARD;
-  params.storage_type = storage_type;
-  softmax_copy_strides(xd, &params.x_stride_n,
-                       &params.x_stride_c, &params.x_stride_d,
-                       &params.x_stride_h, &params.x_stride_w);
-  softmax_copy_strides(yd, &params.y_stride_n,
-                       &params.y_stride_c, &params.y_stride_d,
-                       &params.y_stride_h, &params.y_stride_w);
+  status = softmax_copy_strides(
+      yd, &params.y_stride_n, &params.y_stride_c, &params.y_stride_d,
+      &params.y_stride_h, &params.y_stride_w);
+  if (status != CUDNN_STATUS_SUCCESS)
+    goto done;
+  const uint64_t rows = softmax_launch_geometry(xd, mode, &params);
   memcpy(&params.alpha, alpha, sizeof(params.alpha));
   memcpy(&params.beta, beta, sizeof(params.beta));
   status = launch_softmax(handle, &params, rows);
@@ -4975,12 +4907,9 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSoftmaxBackward(
   cudnnStatus_t status = validate_handle(candidate, &handle);
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
-  cudnnTensorDescriptor_t yd =
-      find_tensor((cudnnTensorDescriptor_t)y_desc);
-  cudnnTensorDescriptor_t dyd =
-      find_tensor((cudnnTensorDescriptor_t)dy_desc);
-  cudnnTensorDescriptor_t dxd =
-      find_tensor((cudnnTensorDescriptor_t)dx_desc);
+  cudnnTensorDescriptor_t yd = find_tensor_descriptor(y_desc);
+  cudnnTensorDescriptor_t dyd = find_tensor_descriptor(dy_desc);
+  cudnnTensorDescriptor_t dxd = find_tensor_descriptor(dx_desc);
   if (!alpha || !beta || !y || !dy || !dx || !yd || !dyd || !dxd ||
       !yd->configured || !dyd->configured || !dxd->configured) {
     status = CUDNN_STATUS_BAD_PARAM;
@@ -4992,8 +4921,8 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSoftmaxBackward(
     status = CUDNN_STATUS_BAD_PARAM;
     goto done;
   }
-  if (!softmax_dimensions_equal(yd, dyd) ||
-      !softmax_dimensions_equal(yd, dxd) ||
+  if (yd->rank < 4 || !tensor_dimensions_equal(yd, dyd) ||
+      !tensor_dimensions_equal(yd, dxd) ||
       yd->data_type != dyd->data_type || yd->data_type != dxd->data_type) {
     status = CUDNN_STATUS_BAD_PARAM;
     goto done;
@@ -5007,13 +4936,13 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSoftmaxBackward(
   size_t y_span = 0;
   size_t dy_span = 0;
   size_t dx_span = 0;
-  status = tensor4d_span_bytes(yd, false, &y_span);
+  status = tensor_span_bytes(yd, false, &y_span);
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
-  status = tensor4d_span_bytes(dyd, false, &dy_span);
+  status = tensor_span_bytes(dyd, false, &dy_span);
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
-  status = tensor4d_span_bytes(dxd, true, &dx_span);
+  status = tensor_span_bytes(dxd, true, &dx_span);
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
   status = softmax_validate_pointer_alignment(yd->data_type, y);
@@ -5026,7 +4955,7 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSoftmaxBackward(
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
   if (dy == dx) {
-    if (!softmax_descriptors_equal(dyd, dxd)) {
+    if (!tensor_descriptors_equal(dyd, dxd)) {
       status = CUDNN_STATUS_BAD_PARAM;
       goto done;
     }
@@ -5048,35 +4977,27 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSoftmaxBackward(
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
 
-  uint64_t rows = 0;
-  status = softmax_launch_geometry(yd, mode, &rows);
+  nvk_cudnn_softmax_params params = {
+      .y = (uint64_t)(uintptr_t)y, .dy = (uint64_t)(uintptr_t)dy,
+      .dx = (uint64_t)(uintptr_t)dx,
+      .mode = (uint32_t)mode, .algorithm = (uint32_t)algo,
+      .direction = NVK_CUDNN_SOFTMAX_BACKWARD, .storage_type = storage_type};
+  status = softmax_copy_strides(
+      yd, &params.y_stride_n, &params.y_stride_c, &params.y_stride_d,
+      &params.y_stride_h, &params.y_stride_w);
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
-
-  nvk_cudnn_softmax_params params;
-  memset(&params, 0, sizeof(params));
-  params.y = (uint64_t)(uintptr_t)y;
-  params.dy = (uint64_t)(uintptr_t)dy;
-  params.dx = (uint64_t)(uintptr_t)dx;
-  params.n = (uint32_t)yd->n;
-  params.c = (uint32_t)yd->c;
-  params.d = 1;
-  params.h = (uint32_t)yd->h;
-  params.w = (uint32_t)yd->w;
-  params.rank = 4;
-  params.mode = (uint32_t)mode;
-  params.algorithm = (uint32_t)algo;
-  params.direction = NVK_CUDNN_SOFTMAX_BACKWARD;
-  params.storage_type = storage_type;
-  softmax_copy_strides(yd, &params.y_stride_n,
-                       &params.y_stride_c, &params.y_stride_d,
-                       &params.y_stride_h, &params.y_stride_w);
-  softmax_copy_strides(dyd, &params.dy_stride_n,
-                       &params.dy_stride_c, &params.dy_stride_d,
-                       &params.dy_stride_h, &params.dy_stride_w);
-  softmax_copy_strides(dxd, &params.dx_stride_n,
-                       &params.dx_stride_c, &params.dx_stride_d,
-                       &params.dx_stride_h, &params.dx_stride_w);
+  status = softmax_copy_strides(
+      dyd, &params.dy_stride_n, &params.dy_stride_c, &params.dy_stride_d,
+      &params.dy_stride_h, &params.dy_stride_w);
+  if (status != CUDNN_STATUS_SUCCESS)
+    goto done;
+  status = softmax_copy_strides(
+      dxd, &params.dx_stride_n, &params.dx_stride_c, &params.dx_stride_d,
+      &params.dx_stride_h, &params.dx_stride_w);
+  if (status != CUDNN_STATUS_SUCCESS)
+    goto done;
+  const uint64_t rows = softmax_launch_geometry(yd, mode, &params);
   memcpy(&params.alpha, alpha, sizeof(params.alpha));
   memcpy(&params.beta, beta, sizeof(params.beta));
   status = launch_softmax(handle, &params, rows);
@@ -5154,7 +5075,8 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnDeriveBNTensorDescriptor(
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
   cudnnTensorDescriptor_t x = find_tensor(x_desc);
-  if (!x || !x->configured || !find_tensor(derived) || !batchnorm_valid_mode(mode)) {
+  if (!x || !x->configured || !find_tensor_descriptor(derived) ||
+      !batchnorm_valid_mode(mode)) {
     status = CUDNN_STATUS_BAD_PARAM;
     goto done;
   }
@@ -5202,8 +5124,10 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnDeriveNormTensorDescriptor(
     goto done;
 
   cudnnTensorDescriptor_t x = find_tensor(x_desc);
-  cudnnTensorDescriptor_t scale_bias = find_tensor(derived_scale_bias_desc);
-  cudnnTensorDescriptor_t mean_var = find_tensor(derived_mean_var_desc);
+  cudnnTensorDescriptor_t scale_bias =
+      find_tensor_descriptor(derived_scale_bias_desc);
+  cudnnTensorDescriptor_t mean_var =
+      find_tensor_descriptor(derived_mean_var_desc);
   if (!x || !x->configured || !scale_bias || !mean_var || group_count != 1 ||
       (mode != CUDNN_NORM_PER_ACTIVATION && mode != CUDNN_NORM_PER_CHANNEL)) {
     status = CUDNN_STATUS_BAD_PARAM;
@@ -6936,9 +6860,7 @@ cudnnGetFoldedConvBackwardDataDescriptors(
   status = compute_output_dims(conv, grad, filter, expected_diff);
   if (status != CUDNN_STATUS_SUCCESS)
     goto done;
-  int diff_dims[5], ignored_strides[5];
-  tensor_shape(diff, diff_dims, ignored_strides);
-  if (memcmp(expected_diff, diff_dims, sizeof(int) * 4u) != 0) {
+  if (memcmp(expected_diff, diff->dimensions, sizeof(int) * 4u) != 0) {
     status = CUDNN_STATUS_BAD_PARAM;
     goto done;
   }

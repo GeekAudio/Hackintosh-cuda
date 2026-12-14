@@ -32,6 +32,44 @@ static void write_le32(uint8_t *bytes, uint32_t value)
         bytes[offset] = (uint8_t)(value >> (offset * 8));
 }
 
+static bool test_nvk_import_sm(void)
+{
+    enum { header_bytes = 64, section_count = 2, names_offset = 192 };
+    uint8_t image[names_offset + 1] = {0};
+    make_cubin_header(image, NVK_CUDA_ELF_ABI_VERSION_V1, UINT32_C(0x00340556));
+    image[7] = 0x33;
+    write_le32(image + 0x28, header_bytes);
+    image[0x3a] = header_bytes;
+    image[0x3c] = section_count;
+    image[0x3e] = 1;
+    uint8_t *strings = image + 2 * header_bytes;
+    write_le32(strings + 4, 3);
+    write_le32(strings + 24, names_offset);
+    write_le32(strings + 32, 1);
+    uint8_t original[sizeof(image)];
+    memcpy(original, image, sizeof(image));
+    uint8_t *view = NULL;
+    bool passed = nvk_cuda_cubin_nvk_import_view(image, sizeof(image), &view) == CUDA_SUCCESS &&
+                  view && view[0x32] == 86 &&
+                  memcmp(image, original, sizeof(image)) == 0 &&
+                  memcmp(view, image, 0x32) == 0 &&
+                  memcmp(view + 0x33, image + 0x33, sizeof(image) - 0x33) == 0;
+    free(view);
+    view = NULL;
+    image[0x32] = 86;
+    passed = passed &&
+             nvk_cuda_cubin_nvk_import_view(image, sizeof(image), &view) == CUDA_SUCCESS &&
+             !view;
+    free(view);
+    view = NULL;
+    image[0x30] = 52;
+    passed = passed && !nvk_cubin_elf_has_native_target(image, sizeof(image)) &&
+             nvk_cuda_cubin_nvk_import_view(image, sizeof(image), &view) == CUDA_SUCCESS &&
+             !view;
+    free(view);
+    return passed;
+}
+
 static bool test_nvk_import_mercury_suffix(void)
 {
     enum { section_count = 4097, header_size = 64, native_count = 4 };
@@ -171,6 +209,11 @@ int main(int argc, char **argv)
         return 1;
     }
     puts("PASS Ampere, Ada and Blackwell opt-in limits respect NVK and architecture");
+    if (!test_nvk_import_sm()) {
+        fputs("legacy NVK import view lost the physical CUDA target\n", stderr);
+        return 1;
+    }
+    puts("PASS legacy NVK import exposes the physical SM only in the renderer copy");
     if (!test_nvk_import_mercury_suffix()) {
         fputs("NVK import view did not preserve native section references\n", stderr);
         return 1;

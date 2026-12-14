@@ -141,7 +141,11 @@ RTX 3080 上，使用 SDK 自带头文件和 NVIDIA CUDA 12.9 官方头文件的
 <a id="cudnn-softmax"></a>
 ### cuDNN Softmax
 
-使用 `cudnnSoftmaxForward` 和 `cudnnSoftmaxBackward` 的 rank-4 FP32 描述符。 CHANNEL 将每个空间位置的频道正常化。 INSTANCE 将每个批量项目的所有频道和空间位置正常化。 RTX 3080 测试覆盖 NCHW、 NHWC 和 pad NHWC 长步、 前方位置( `x == y` )、 原位梯度( `dy == dx` ) 和流间事件排序。 向后需要 `y` 和 `dy` 的匹配步伐。FAST 和 ACCURATE 目前共享一个最大减号执行。 从提取的 SDK 运行 `bin/cudnn_softmax` 来比较 GPU 结果和 CPU 引用。 设置 `NVK_CUDNN_SOFTMAX_CUBIN` 只选择不同的内核镜像。
+`cudnnSoftmaxForward` 和 `cudnnSoftmaxBackward` 支持 4 至 8 维的 FP32、FP16 和 BF16 张量。`CHANNEL` 在每个空间位置沿通道归一化，`INSTANCE` 对每个样本的全部通道和空间位置一起归一化。`FAST` 和 `ACCURATE` 都先减去最大值再取指数，`LOG` 输出对数概率。缩放和累加使用 FP32。
+
+4 维和 5 维张量可使用独立的正步幅，也可在行或深度切片之间留出填充。6 至 8 维张量从第 2 轴到最后一轴的空间维度须紧密排列，长度为 1 的轴除外，通道可以交错存储。原位前向（`x == y`）和原位梯度（`dy == dx`）要求相应描述符相同。输出与输入部分重叠或输出元素之间重叠时，调用会返回错误。
+
+在源码仓库运行 `make -C cuda test-cudnn-softmax`，或在解压后的 SDK 根目录运行 `./bin/cudnn_softmax`。测试会比对 CPU 参考值，检查输出边界、原位梯度、跨流事件和 CUDA Graph 重放。[cuDNN Softmax 接口](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.28.1/api/cudnn-ops-library.html#cudnnsoftmaxforward)
 
 <a id="cudnn-activation"></a>
 ### cuDNN 启动
@@ -262,17 +266,13 @@ export NVK_CUDA_LIBNVVM=/path/to/libnvvm.so
 "$SDK/bin/numba-cuda-python" "$SDK/tests/numba_jit.py" --libdevice --nextafter
 ```
 
-两位编译器都通过 26-case 双精度 `libdevice.nextafter` 测试比特，包括签名的零和亚正常输入。 使用 CUDA 12.9.86 libdevice , 两位编译器还通过了 259 双精度正弦值，直至 + DBL_MAX , 且有最大的绝对误差 1.11e−16 和两个完整的保护值。 本地的 LLVM 将大角线嵌入。原NVIDIA编译器发出一个离线设备呼叫，在3.1铸造器和从这个叉子上建造的NVK上进行了测试。
+在 RTX 3080 上，LLVM 和 NVIDIA NVVM 两条路径均通过 259 项混合运算、259 项覆盖至 ±DBL_MAX 的 FP64 正弦计算（最大绝对误差 1.11e−16）和 26 项逐位一致的 `nextafter` 对照，保护值和事件同步均正确。NVIDIA libNVVM 12.9.86 默认输出虚拟目标 `sm_52`。Driver 在导入前验证机器码的物理架构。对于 OSABI 0x33、CUDA ABI 7 的 cubin，Driver 会为旧版 NVK 单独生成一份使用物理架构标记的导入副本。原始二进制及 Driver 查询得到的 PTX 版本保留虚拟架构信息。
 
-NVIDIA libNVVM 12.9.86 默认值为虚拟 `sm_52`。 nvJitLink 编译了 PTX 到 RTX 3080. 的物理 `sm_86` 指令。 从此叉子上建起的投影器读取 Cubin ELF 头文件上的物理结构。 默认的编译和启动测试通过了 259 的所有值，以及两个保护区。
+### 位置无关的 GPU 函数调用
 
-| 测试 RTX 3080 铸造器 | `nvvm_vector --expect-target sm_52` 的供应商默认目标 | 与 `driver_link --require-external-call` 分离 PTX 设备函数 |
-| --- | --- | --- |
-| 使用 cubin 建筑和呼叫迁移修补法建造叉子 | 已执行 | 已执行，67 值，两个保护值匹配 |
-| NullMoth 3.1 | 模块导入失败。 对该编译器使用 `--arch compute_86` | 已执行，67 值，两个保护值匹配 |
-| 在此安装 3.0.5 构建测试 | 模块导入失败。 对该编译器使用 `--arch compute_86` | 模块在迁移 58 时导入失败 |
+当目标为 `-arch=sm_86` 时，SDK 的 `ptxjit` 和 nvJitLink 辅助进程默认使用 `-Xptxas=-pic=true`。NVK 可以通过 `.nv.constant4` 中的 64 位地址表解析设备函数调用，保留原始 PTX 的运算精度。调用者显式传入的 nvJitLink PIC 选项优先。对照构建时可设置 `NVK_CUDA_PTXAS_PIC=0` 使用编译器默认值。[NVIDIA ptxas 选项](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-compiler-driver-nvcc/index.html#ptxas-options) · [nvJitLink 选项](https://docs.nvidia.com/cuda/archive/12.9.1/nvjitlink/index.html)
 
-使用 `bin/` 中的这些命令，外部的 NVIDIA 库已配置如上所示。 叉子构造还运行了不变化的物理 `sm_86` / 虚拟 `sm_52` 库，长度为 1, 64, 65 和 4,099.
+运行 `make -C cuda test-module-catalog`，在选中的 GPU 上导入 SDK 内核镜像并解析全部入口。验证执行结果时，设置 `NVK_CUDA_NVJITLINK` 后运行 `make -C cuda test-link test-ptx-jit-flags`。独立探针 `driver_link --require-external-call` 特意生成原始类型 58 重定位，需要渲染器支持该类型。应用内嵌的旧 cubin 如含该类重定位，需要搭配兼容渲染器或从设备端源码重新编译。
 
 
 <a id="link-a-native-host-program"></a>

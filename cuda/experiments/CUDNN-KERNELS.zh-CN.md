@@ -80,11 +80,13 @@ fixture=./cuda/kernels/cudnn/conv_bias
 | `conv_bias.sm_86.cubin` | `14811b3f421f030fd2aba4e24f117aa78429f189996cc4378a8cbf0b62b21ee5` |
 
 <a id="softmax-forward-and-backward"></a>
-## 前向和反向柔软
+## Softmax 前向与反向
 
-`nvk_cudnn_softmax_v2` 按值取一个 160-byte 参数块。 256 线程的每个区块会减少一个 INSTANCE 或 CHANNEL 组。 在计算指数总和之前，向前减去最大组数。 LOG 返回转换输入减去该总和的日志。 根据前导输出 `y` 和进程梯度 `dy` , 对普通Softmax计算后方计算 `y * (dy - sum(y * dy))` 和 LOG 计算后方计算 `dy - exp(y) * sum(dy)`。主机接受 rank-4 FP32, FP16 和 BF16 描述符，并具有独立的元素节奏。 减少和缩放 FP32 , 并且将输出环绕到最接近的平面。 零 beta 跳过目标读取。
+`nvk_cudnn_softmax_v2` 按值接收 160 字节的参数块，每个含 256 个线程的线程块归约一个 `INSTANCE` 或 `CHANNEL` 分组。前向先减去组内最大值，再计算指数之和。`LOG` 将平移后的输入减去该和的对数。对于前向输出 `y` 和传入梯度 `dy`，普通 Softmax 的反向公式为 `y * (dy - sum(y * dy))`，对数 Softmax 为 `dy - exp(y) * sum(dy)`。
 
-报到 PTX 和 Cubin 以苹果Clang 复制字节 21.0.0 ( clang-2100.1.1.101 ), NVPTX - 启动 LLVM `llc` 22.1.8, 和 NVIDIA nvJitLink 12.9.86. 从仓库 root 中选择重建时的编译器执行程序。
+传统 API 支持 4 至 8 维的 FP32、FP16、BF16 描述符。5 维保留独立的 D、H、W 步幅。更高维度逐个检查描述符后，将紧密排列的空间轴合并至 W，支持通道在末尾的布局和长度为 1 的空间轴。归约和缩放采用 FP32，写回低精度结果时按最接近值舍入，中点取偶。`beta` 为零时跳过目标值读取。
+
+用 Apple Clang 21.0.0（clang-2100.1.1.101）、启用 NVPTX 的 LLVM `llc` 22.1.8 和 NVIDIA nvJitLink 12.9.86，采用 SDK 的 `sm_86` 位置无关代码默认配置，可以逐字节复现仓库中的 PTX 和 cubin。从仓库根目录运行以下命令。
 
 ```sh
 CLANG=/usr/bin/clang LLC=/path/to/llvm-22/bin/llc ./cuda/kernels/cudnn/build_softmax_ptx.sh
@@ -94,11 +96,11 @@ CLANG=/usr/bin/clang LLC=/path/to/llvm-22/bin/llc ./cuda/kernels/cudnn/build_sof
 | 文件 | SHA - 256 |
 | --- | --- |
 | `softmax_f32.ptx` | `56bfa5842e3d8324b5b115e50e6718f2fe2efde60da5e6af52dd106573a10d97` |
-| `softmax_f32.sm_86.cubin` | `62bbe934e2f82018a49eca5714f460ed2de4013f0e62fc221f874708818460ee` |
+| `softmax_f32.sm_86.cubin` | `b8f59378c4055f3fe52ad97d617303f42a0add4a952dfe8b63bd946c182cd966` |
 
-`nvk_cudnn_graph_softmax_fwd_v1` 条目需要一个 232-byte 参数块，描述四级分数和几何拉强数，最多三个 FP32 行统计。 每个线程块会降低最后一个轴以产生概率、 最大概率、 移动指数和自然值，或者 base-2 LSE。 一列负无限值为零概率和零移动指数数。
+`nvk_cudnn_graph_softmax_fwd_v1` 使用 232 字节参数块，描述四维分数、概率张量和最多三种 FP32 行统计量。每个线程块沿最后一轴归约，产生概率、行最大值、平移后的指数和，以及自然对数或以 2 为底的对数和指数（LSE）。整行均为负无穷时，概率和指数和均为零。
 
-`nvk_cudnn_graph_softmax_sink_fwd_v1` 项在 248-byte 参数区块中添加了每个头的FP32 汇。 每个水槽向行统计输入一个登录点，而不使用概率输出槽。
+`nvk_cudnn_graph_softmax_sink_fwd_v1` 使用 248 字节参数块，增加了按头索引、带步幅的 FP32 注意力 sink。每个头的额外 logit 参与归一化与行统计，不占用概率输出位置。
 
 <a id="pointwise-forward"></a>
 ## 向前点
@@ -172,7 +174,7 @@ SHA - 256 :
 
 - CUDA C:`960913d6e0eac96654b4049c35550f3f5818d961a8b2685e3b4e904cb06c58a5`
 - 启动 PTX: `5c4d924d7e87065baae84bae90d105ce8ffd11f18d7d6646f14f679ff15436d2`
-- 启动 sm_86 cubin: `074df03dbf9f62c356b7e6f2b094f1394a587c6d4e9c07cfd847a035d4c0da16`
+- 启动 sm_86 cubin: `5d8d1b0b1778213bc5f4eb1092b6510c0c0cb5d901acf84b8f87fd5cffff9976`
 - 激活 ABI 头文件：`0e533c739ad007b57c91c7aa813976b29db6d9cca99f090f6c40f134b0793ec0`
 - rank-5 激活 ABI 头文件：`093d5985ce5549a2f94ba62c37afa2253bb31992fffa45c5760ca3cccb9a9764`
 
@@ -292,4 +294,4 @@ cuDNN 9.28.1. 所申报的12寿命周期功能的`cudnnFusedOps*`兼容性表面
 | 文件 | SHA - 256 |
 | --- | --- |
 | `bn_finalize_f32.ptx` | `da842c5b71e9019bc033b668c7957d5d333d2b3326421c066c4ebd153e05c0a4` |
-| `bn_finalize_f32.sm_86.cubin` | `66467f7a4dd5c38ff3297f67a49401bc2797ccc494acf18a41a3bbaa58948662` |
+| `bn_finalize_f32.sm_86.cubin` | `000c67da332511e501daebd4092347b7fda440f28f9de9fdadcd6148f49d63dd` |

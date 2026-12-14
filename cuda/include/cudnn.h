@@ -1349,8 +1349,9 @@ typedef enum {
   CUDNN_SOFTMAX_MODE_CHANNEL = 1
 } cudnnSoftmaxMode_t;
 
-/* The NVK legacy softmax path supports FP32, FP16 and BF16 rank-4 tensors.
- * Reduction, scaling and alpha/beta accumulation use FP32 arithmetic. */
+/* Supports FP32, FP16 and BF16 tensors of rank 4 through CUDNN_DIM_MAX.
+ * Ranks above five must have packed spatial axes. Reduction, scaling and
+ * alpha/beta accumulation use FP32 arithmetic. */
 CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSoftmaxForward(
     cudnnHandle_t handle, cudnnSoftmaxAlgorithm_t algo,
     cudnnSoftmaxMode_t mode, const void *alpha,

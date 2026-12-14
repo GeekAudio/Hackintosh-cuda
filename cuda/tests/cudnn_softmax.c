@@ -56,48 +56,56 @@ typedef struct GuardedFloats {
     }                                                                         \
   } while (0)
 
-static size_t group_count(cudnnSoftmaxMode_t mode) {
-  return mode == CUDNN_SOFTMAX_MODE_CHANNEL ? (size_t)kN * kH * kW : kN;
+typedef struct {
+  size_t batches, channels, spatial;
+} SoftmaxShape;
+
+static const SoftmaxShape kShape4 = {kN, kC, kH * kW};
+
+static size_t group_count(SoftmaxShape shape, cudnnSoftmaxMode_t mode) {
+  return mode == CUDNN_SOFTMAX_MODE_CHANNEL
+             ? shape.batches * shape.spatial : shape.batches;
 }
 
-static size_t group_size(cudnnSoftmaxMode_t mode) {
-  return mode == CUDNN_SOFTMAX_MODE_CHANNEL ? kC : (size_t)kC * kH * kW;
+static size_t group_size(SoftmaxShape shape, cudnnSoftmaxMode_t mode) {
+  return mode == CUDNN_SOFTMAX_MODE_CHANNEL
+             ? shape.channels : shape.channels * shape.spatial;
 }
 
-static size_t group_index(cudnnSoftmaxMode_t mode, size_t group,
-                          size_t element) {
+static size_t group_index(SoftmaxShape shape, cudnnSoftmaxMode_t mode,
+                          size_t group, size_t element) {
   if (mode == CUDNN_SOFTMAX_MODE_CHANNEL) {
-    const size_t spatial = group % (kH * kW);
-    const size_t batch = group / (kH * kW);
-    return (batch * kC + element) * (kH * kW) + spatial;
+    const size_t spatial = group % shape.spatial;
+    const size_t batch = group / shape.spatial;
+    return (batch * shape.channels + element) * shape.spatial + spatial;
   }
-  return group * group_size(mode) + element;
+  return group * group_size(shape, mode) + element;
 }
 
-static void cpu_softmax(cudnnSoftmaxMode_t mode,
+static void cpu_softmax(SoftmaxShape shape, cudnnSoftmaxMode_t mode,
                         cudnnSoftmaxAlgorithm_t algorithm, float alpha,
                         float beta, const float *x, const float *old_y,
                         float *expected) {
-  const size_t groups = group_count(mode);
-  const size_t elements_per_group = group_size(mode);
+  const size_t groups = group_count(shape, mode);
+  const size_t elements_per_group = group_size(shape, mode);
 
   for (size_t group = 0; group < groups; ++group) {
     double maximum = -INFINITY;
     for (size_t element = 0; element < elements_per_group; ++element) {
-      const size_t index = group_index(mode, group, element);
+      const size_t index = group_index(shape, mode, group, element);
       if ((double)x[index] > maximum)
         maximum = x[index];
     }
 
     double denominator = 0.0;
     for (size_t element = 0; element < elements_per_group; ++element) {
-      const size_t index = group_index(mode, group, element);
+      const size_t index = group_index(shape, mode, group, element);
       denominator += exp((double)x[index] - maximum);
     }
     const double log_denominator = log(denominator);
 
     for (size_t element = 0; element < elements_per_group; ++element) {
-      const size_t index = group_index(mode, group, element);
+      const size_t index = group_index(shape, mode, group, element);
       const double shifted = (double)x[index] - maximum;
       const double operation = algorithm == CUDNN_SOFTMAX_LOG
                                    ? shifted - log_denominator
@@ -108,25 +116,25 @@ static void cpu_softmax(cudnnSoftmaxMode_t mode,
   }
 }
 
-static void cpu_softmax_backward(cudnnSoftmaxMode_t mode,
+static void cpu_softmax_backward(SoftmaxShape shape, cudnnSoftmaxMode_t mode,
                                  cudnnSoftmaxAlgorithm_t algorithm,
                                  float alpha, float beta, const float *y,
                                  const float *dy, const float *old_dx,
                                  float *expected) {
-  const size_t groups = group_count(mode);
-  const size_t elements_per_group = group_size(mode);
+  const size_t groups = group_count(shape, mode);
+  const size_t elements_per_group = group_size(shape, mode);
 
   for (size_t group = 0; group < groups; ++group) {
     double reduction = 0.0;
     for (size_t element = 0; element < elements_per_group; ++element) {
-      const size_t index = group_index(mode, group, element);
+      const size_t index = group_index(shape, mode, group, element);
       reduction += algorithm == CUDNN_SOFTMAX_LOG
                        ? (double)dy[index]
                        : (double)y[index] * dy[index];
     }
 
     for (size_t element = 0; element < elements_per_group; ++element) {
-      const size_t index = group_index(mode, group, element);
+      const size_t index = group_index(shape, mode, group, element);
       const double derivative = algorithm == CUDNN_SOFTMAX_LOG
                                     ? (double)dy[index] -
                                           exp((double)y[index]) * reduction
@@ -231,7 +239,7 @@ static int check_forward_case(cudnnHandle_t handle,
   float expected[kElements];
   int passed = 0;
   const float *old_y = in_place ? x_values : initial_y;
-  cpu_softmax(mode, algorithm, alpha, beta, x_values, old_y, expected);
+  cpu_softmax(kShape4, mode, algorithm, alpha, beta, x_values, old_y, expected);
 
   if (!guarded_create(&x, x_values, kElements)) {
     fprintf(stderr, "%s: could not allocate guarded input\n", name);
@@ -280,7 +288,7 @@ static int check_backward_case(cudnnHandle_t handle,
   float expected[kElements];
   int passed = 0;
   const float *old_dx = in_place ? dy_values : initial_dx;
-  cpu_softmax_backward(mode, algorithm, alpha, beta, y_values, dy_values,
+  cpu_softmax_backward(kShape4, mode, algorithm, alpha, beta, y_values, dy_values,
                        old_dx, expected);
 
   if (!guarded_create(&y, y_values, kElements) ||
@@ -339,9 +347,9 @@ static int check_stream_chain(cudnnHandle_t handle,
   const float forward_beta = 0.0f;
   int passed = 0;
 
-  cpu_softmax(mode, CUDNN_SOFTMAX_ACCURATE, forward_alpha, forward_beta, x_values,
+  cpu_softmax(kShape4, mode, CUDNN_SOFTMAX_ACCURATE, forward_alpha, forward_beta, x_values,
               x_values, expected_y);
-  cpu_softmax_backward(mode, CUDNN_SOFTMAX_ACCURATE, alpha, beta, expected_y,
+  cpu_softmax_backward(kShape4, mode, CUDNN_SOFTMAX_ACCURATE, alpha, beta, expected_y,
                        dy_values, initial_dx, expected_dx);
   if (!guarded_create(&x, x_values, kElements) ||
       !guarded_create(&y, initial_dx, kElements) ||
@@ -582,7 +590,7 @@ static int check_destroyed_stream_rebind(cudnnHandle_t handle,
   int passed = 0;
   const float alpha = 1.0f, beta = 0.0f;
 
-  cpu_softmax(CUDNN_SOFTMAX_MODE_CHANNEL, CUDNN_SOFTMAX_ACCURATE, alpha, beta,
+  cpu_softmax(kShape4, CUDNN_SOFTMAX_MODE_CHANNEL, CUDNN_SOFTMAX_ACCURATE, alpha, beta,
               x_values, initial_y, expected);
   if (!guarded_create(&x, x_values, kElements) ||
       !guarded_create(&y, initial_y, kElements)) {
@@ -1003,7 +1011,7 @@ static int run_mode(cudnnHandle_t handle, cudnnTensorDescriptor_t descriptor,
                           "accurate forward in-place beta zero"))
     return 0;
 
-  cpu_softmax(mode, CUDNN_SOFTMAX_ACCURATE, 1.0f, 0.0f, x, x, expected_y);
+  cpu_softmax(kShape4, mode, CUDNN_SOFTMAX_ACCURATE, 1.0f, 0.0f, x, x, expected_y);
   if (!check_backward_case(handle, descriptor, producer, mode,
                            CUDNN_SOFTMAX_ACCURATE, 0.65f, -0.3f, expected_y,
                            dy, initial_dx, 0,
@@ -1025,7 +1033,7 @@ static int run_mode(cudnnHandle_t handle, cudnnTensorDescriptor_t descriptor,
   if (!check_forward_case(handle, descriptor, producer, mode, CUDNN_SOFTMAX_LOG,
                           1.0f, 0.0f, x, x, 0, "log-softmax forward"))
     return 0;
-  cpu_softmax(mode, CUDNN_SOFTMAX_LOG, 1.0f, 0.0f, x, x, expected_log_y);
+  cpu_softmax(kShape4, mode, CUDNN_SOFTMAX_LOG, 1.0f, 0.0f, x, x, expected_log_y);
   if (!check_backward_case(handle, descriptor, producer, mode,
                            CUDNN_SOFTMAX_LOG, 0.6f, -0.2f, expected_log_y, dy,
                            initial_dx, 0, "log-softmax backward"))
@@ -1035,7 +1043,7 @@ static int run_mode(cudnnHandle_t handle, cudnnTensorDescriptor_t descriptor,
                           1.0f, 0.0f, moderate_x, moderate_x, 0,
                           "fast softmax forward"))
     return 0;
-  cpu_softmax(mode, CUDNN_SOFTMAX_FAST, 1.0f, 0.0f, moderate_x, moderate_x,
+  cpu_softmax(kShape4, mode, CUDNN_SOFTMAX_FAST, 1.0f, 0.0f, moderate_x, moderate_x,
               expected_y);
   if (!check_backward_case(handle, descriptor, producer, mode,
                            CUDNN_SOFTMAX_FAST, 0.8f, 0.1f, expected_y, dy,
@@ -1604,6 +1612,320 @@ cleanup:
   return passed;
 }
 
+static int check_nd_metadata(void) {
+  cudnnTensorDescriptor_t desc = NULL;
+  const int dims[] = {2, 3, 2, 2, 3, 2, 2, 2, 1};
+  const int strides[] = {288, 1, 144, 72, 24, 12, 6, 3, 1};
+  const int capacities[] = {1, 5, 8};
+  int passed = 0;
+  size_t bytes = 0;
+  CHECK_CUDNN(cudnnCreateTensorDescriptor(&desc));
+  CHECK_CUDNN(cudnnSetTensorNdDescriptorEx(desc, CUDNN_TENSOR_NHWC,
+                                           CUDNN_DATA_FLOAT, 8, dims));
+  if (cudnnSetTensorNdDescriptor(desc, CUDNN_DATA_FLOAT, 9, dims, strides) !=
+          CUDNN_STATUS_NOT_SUPPORTED ||
+      cudnnSetTensorNdDescriptorEx(desc, CUDNN_TENSOR_NCHW, CUDNN_DATA_HALF,
+                                   9, dims) != CUDNN_STATUS_NOT_SUPPORTED) {
+    fputs("rank 9 accepted by a tensor setter\n", stderr);
+    goto cleanup;
+  }
+  CHECK_CUDNN(cudnnGetTensorSizeInBytes(desc, &bytes));
+  if (bytes != 576 * sizeof(float))
+    goto cleanup;
+  for (size_t index = 0; index < sizeof(capacities) / sizeof(capacities[0]); ++index) {
+    int actual_dims[10], actual_strides[10], rank = 0;
+    cudnnDataType_t type = CUDNN_DATA_HALF;
+    for (int axis = 0; axis < 10; ++axis)
+      actual_dims[axis] = actual_strides[axis] = -1;
+    const int capacity = capacities[index];
+    CHECK_CUDNN(cudnnGetTensorNdDescriptor(desc, capacity, &type, &rank,
+                                            actual_dims + 1, actual_strides + 1));
+    if (rank != 8 || type != CUDNN_DATA_FLOAT ||
+        memcmp(actual_dims + 1, dims, (size_t)capacity * sizeof(int)) ||
+        memcmp(actual_strides + 1, strides, (size_t)capacity * sizeof(int)) ||
+        actual_dims[0] != -1 || actual_strides[0] != -1 ||
+        actual_dims[capacity + 1] != -1 || actual_strides[capacity + 1] != -1) {
+      fprintf(stderr, "rank-8 metadata failed with capacity %d\n", capacity);
+      goto cleanup;
+    }
+  }
+  CHECK_CUDNN(cudnnSetTensor4dDescriptor(desc, CUDNN_TENSOR_NCHW,
+                                         CUDNN_DATA_HALF, 1, 2, 3, 4));
+  CHECK_CUDNN(cudnnGetTensorSizeInBytes(desc, &bytes));
+  if (bytes != 24 * sizeof(uint16_t))
+    goto cleanup;
+  puts("PASS rank-8 NHWC descriptor, bounded queries, atomic rank-9 rejection and rank-4 reuse");
+  passed = 1;
+cleanup:
+  if (desc)
+    (void)cudnnDestroyTensorDescriptor(desc);
+  return passed;
+}
+
+static size_t nd_offset(int rank, const int dims[], const int strides[],
+                        size_t logical) {
+  size_t offset = 0;
+  for (int axis = rank - 1; axis >= 0; --axis) {
+    offset += logical % (size_t)dims[axis] * (size_t)strides[axis];
+    logical /= (size_t)dims[axis];
+  }
+  return offset;
+}
+
+static int check_nd_float(cudnnHandle_t handle, cudaStream_t stream, int rank,
+                          cudnnSoftmaxMode_t mode, cudnnSoftmaxAlgorithm_t algo) {
+  const int dims[] = {2, 3, 2, 2, 3, 2, 2, 2};
+  int strides[] = {50, 1, 23, 10, 3, 0, 0, 0};
+  enum { max_count = 576 };
+  SoftmaxShape shape = {2, 3, 1};
+  for (int axis = rank - 1; axis >= 2; --axis) {
+    if (rank > 5)
+      strides[axis] = (int)(shape.channels * shape.spatial);
+    shape.spatial *= (size_t)dims[axis];
+  }
+  if (rank > 5)
+    strides[0] = (int)(shape.channels * shape.spatial);
+  const size_t count = shape.batches * shape.channels * shape.spatial;
+  const size_t span = nd_offset(rank, dims, strides, count - 1) + 1;
+  if (span > max_count || count > max_count)
+    return 0;
+  const float one = 1, zero = 0, alpha = 0.75f, beta = -0.25f;
+  float inputs[max_count], gradients[max_count], output[max_count], dx[max_count];
+  float initial[max_count], packed_dy[max_count], observed[max_count];
+  GuardedFloats input = {0}, result = {0}, gradient = {0};
+  cudnnTensorDescriptor_t input_desc = NULL, result_desc = NULL;
+  int passed = 0;
+  char label[128];
+  for (size_t index = 0; index < span; ++index)
+    initial[index] = packed_dy[index] = kGuard;
+  for (size_t index = 0; index < count; ++index) {
+    const size_t offset = nd_offset(rank, dims, strides, index);
+    inputs[index] = (float)((int)(index * 7 % 31) - 15) * 0.25f;
+    gradients[index] = (float)((int)(index * 13 % 19) - 9) * 0.125f;
+    initial[offset] = NAN;
+    packed_dy[offset] = gradients[index];
+  }
+  cpu_softmax(shape, mode, algo, one, zero, inputs, inputs, output);
+  CHECK_CUDNN(cudnnCreateTensorDescriptor(&input_desc));
+  CHECK_CUDNN(cudnnCreateTensorDescriptor(&result_desc));
+  CHECK_CUDNN(cudnnSetTensorNdDescriptorEx(input_desc, CUDNN_TENSOR_NCHW,
+                                           CUDNN_DATA_FLOAT, rank, dims));
+  if (rank == 5) {
+    CHECK_CUDNN(cudnnSetTensorNdDescriptor(result_desc, CUDNN_DATA_FLOAT,
+                                           rank, dims, strides));
+  } else {
+    CHECK_CUDNN(cudnnSetTensorNdDescriptorEx(result_desc, CUDNN_TENSOR_NHWC,
+                                             CUDNN_DATA_FLOAT, rank, dims));
+  }
+  size_t bytes = 0;
+  CHECK_CUDNN(cudnnGetTensorSizeInBytes(result_desc, &bytes));
+  if (bytes != span * sizeof(float) ||
+      !guarded_create(&input, inputs, count) ||
+      !guarded_create(&result, initial, span) ||
+      !guarded_create(&gradient, packed_dy, span))
+    goto cleanup;
+  CHECK_CUDNN(cudnnSetStream(handle, stream));
+  CHECK_CUDNN(cudnnSoftmaxForward(handle, algo, mode, &one, input_desc,
+                                  input.data, &zero, result_desc, result.data));
+  CHECK_CUDA(cudaStreamSynchronize(stream));
+  if (!guarded_read(&result) || !guarded_check(&result, "ND forward"))
+    goto cleanup;
+  for (size_t index = 0; index < count; ++index)
+    observed[index] = result.host_storage[kGuardElements + nd_offset(rank, dims, strides, index)];
+  snprintf(label, sizeof(label), "rank-%d FP32 mode=%d algorithm=%d forward", rank, mode, algo);
+  if (!compare_values(observed, output, count, label))
+    goto cleanup;
+  cpu_softmax_backward(shape, mode, algo, alpha, beta, observed, gradients,
+                       gradients, dx);
+  CHECK_CUDNN(cudnnSoftmaxBackward(handle, algo, mode, &alpha, result_desc,
+                                   result.data, result_desc, gradient.data,
+                                   &beta, result_desc, gradient.data));
+  CHECK_CUDA(cudaStreamSynchronize(stream));
+  if (!guarded_read(&input) || !guarded_read(&gradient) ||
+      !guarded_check(&input, "ND input") || !guarded_check(&gradient, "ND gradient") ||
+      !values_unchanged(&input, inputs, "ND input"))
+    goto cleanup;
+  for (size_t index = 0; index < span; ++index) {
+    if (initial[index] == kGuard && result.host_storage[kGuardElements + index] != kGuard)
+      goto cleanup;
+  }
+  memcpy(initial, result.host_storage + kGuardElements, span * sizeof(float));
+  if (!guarded_read(&result) || !guarded_check(&result, "ND backward") ||
+      !values_unchanged(&result, initial, "ND backward"))
+    goto cleanup;
+  for (size_t index = 0; index < count; ++index) {
+    const size_t offset = nd_offset(rank, dims, strides, index);
+    packed_dy[offset] = dx[index];
+  }
+  for (size_t index = 0; index < span; ++index)
+    if (packed_dy[index] == kGuard && gradient.host_storage[kGuardElements + index] != kGuard)
+      goto cleanup;
+  snprintf(label, sizeof(label), "rank-%d FP32 mode=%d algorithm=%d in-place backward",
+           rank, mode, algo);
+  passed = compare_values(gradient.host_storage + kGuardElements, packed_dy, span, label);
+cleanup:
+  guarded_destroy(&gradient);
+  guarded_destroy(&result);
+  guarded_destroy(&input);
+  if (result_desc)
+    (void)cudnnDestroyTensorDescriptor(result_desc);
+  if (input_desc)
+    (void)cudnnDestroyTensorDescriptor(input_desc);
+  return passed;
+}
+
+static int check_nd_capture(cudnnHandle_t handle, cudaStream_t producer,
+                            cudaStream_t consumer, cudaEvent_t dependency,
+                            cudnnDataType_t type, cudnnSoftmaxMode_t mode) {
+  const int dims[] = {2, 3, 2, 2, 2, 1};
+  const int strides[] = {24, 8, 4, 2, 1, 91};
+  const SoftmaxShape shape = {2, 3, 8};
+  enum { count = 48 };
+  const float one = 1, zero = 0;
+  const cudnnSoftmaxAlgorithm_t algo = CUDNN_SOFTMAX_ACCURATE;
+  const char *storage = type == CUDNN_DATA_HALF ? "FP16" : "BF16";
+  float inputs[count] = {0}, gradients[count] = {0};
+  float expected[count], expected_dx[count];
+  Guarded16 data = {0}, gradient = {0};
+  cudnnTensorDescriptor_t desc = NULL;
+  cudaGraph_t graph = NULL;
+  cudaGraphExec_t executable = NULL;
+  size_t nodes = 0;
+  int passed = 0, capturing = 0;
+  CHECK_CUDNN(cudnnCreateTensorDescriptor(&desc));
+  CHECK_CUDNN(cudnnSetTensorNdDescriptor(desc, type, 6, dims, strides));
+  CHECK_CUDNN(cudnnSetStream(handle, producer));
+  if (!guarded16_create(&data, type, inputs, count) ||
+      !guarded16_create(&gradient, type, gradients, count))
+    goto cleanup;
+  CHECK_CUDA(cudaStreamBeginCapture(producer, cudaStreamCaptureModeGlobal));
+  capturing = 1;
+  CHECK_CUDNN(cudnnSoftmaxForward(handle, algo, mode, &one, desc, data.data,
+                                  &zero, desc, data.data));
+  CHECK_CUDNN(cudnnSoftmaxBackward(handle, algo, mode, &one, desc, data.data,
+                                   desc, gradient.data, &zero, desc, gradient.data));
+  CHECK_CUDA(cudaStreamEndCapture(producer, &graph));
+  capturing = 0;
+  CHECK_CUDA(cudaGraphGetNodes(graph, NULL, &nodes));
+  if (nodes != 2 || !guarded16_read(&data) ||
+      !guarded16_matches(&data, inputs, "capture output"))
+    goto cleanup;
+  CHECK_CUDA(cudaGraphInstantiate(&executable, graph, 0));
+  CHECK_CUDA(cudaGraphDestroy(graph));
+  graph = NULL;
+  CHECK_CUDNN(cudnnDestroyTensorDescriptor(desc));
+  desc = NULL;
+  for (int replay = 0; replay < 2; ++replay) {
+    for (int index = 0; index < count; ++index) {
+      inputs[index] = (float)((index * 5 + replay * 3) % 17 - 8) * 0.25f;
+      gradients[index] = (float)((index * 7 + replay * 2) % 13 - 6) * 0.125f;
+    }
+    cpu_softmax(shape, mode, algo, one, zero, inputs, inputs, expected);
+    for (int index = 0; index < count; ++index)
+      expected[index] = cudnn_test_decode16(type, cudnn_test_encode16(type, expected[index]));
+    cpu_softmax_backward(shape, mode, algo, one, zero, expected, gradients,
+                         gradients, expected_dx);
+    if (!guarded16_upload(&data, inputs) || !guarded16_upload(&gradient, gradients))
+      goto cleanup;
+    CHECK_CUDA(cudaGraphLaunch(executable, producer));
+    CHECK_CUDA(cudaEventRecord(dependency, producer));
+    CHECK_CUDA(cudaStreamWaitEvent(consumer, dependency, 0));
+    CHECK_CUDA(cudaStreamSynchronize(consumer));
+    if (!guarded16_read(&data) || !guarded16_read(&gradient) ||
+        !guarded16_check(&data, "replayed output") ||
+        !guarded16_check(&gradient, "replayed gradient") ||
+        !guarded16_matches(&data, expected, "replayed output") ||
+        !guarded16_matches(&gradient, expected_dx, "replayed gradient"))
+      goto cleanup;
+  }
+  printf("PASS rank-6 %s mode=%d in-place forward/backward, two graph replays, "
+         "cross-stream event, descriptor lifetime and guards\n", storage, mode);
+  passed = 1;
+cleanup:
+  if (capturing)
+    (void)cudaStreamEndCapture(producer, &graph);
+  if (executable)
+    (void)cudaGraphExecDestroy(executable);
+  if (graph)
+    (void)cudaGraphDestroy(graph);
+  guarded16_destroy(&gradient);
+  guarded16_destroy(&data);
+  if (desc)
+    (void)cudnnDestroyTensorDescriptor(desc);
+  return passed;
+}
+
+static int check_nd_invalid(cudnnHandle_t handle, cudaStream_t stream) {
+  const int dims[] = {2, 3, 2, 2, 2, 2};
+  const int swapped[] = {2, 3, 4, 1, 2, 2};
+  const int gaps[] = {60, 20, 10, 5, 2, 1};
+  const float one = 1, zero = 0;
+  const cudnnSoftmaxAlgorithm_t algo = CUDNN_SOFTMAX_ACCURATE;
+  const cudnnSoftmaxMode_t mode = CUDNN_SOFTMAX_MODE_CHANNEL;
+  cudnnTensorDescriptor_t packed = NULL, padded = NULL, different = NULL;
+  GuardedFloats input = {0}, gradient = {0}, output = {0};
+  float values[120];
+  int passed = 0;
+  for (size_t index = 0; index < 120; ++index)
+    values[index] = (float)index + 0.5f;
+  CHECK_CUDNN(cudnnCreateTensorDescriptor(&packed));
+  CHECK_CUDNN(cudnnCreateTensorDescriptor(&padded));
+  CHECK_CUDNN(cudnnCreateTensorDescriptor(&different));
+  CHECK_CUDNN(cudnnSetTensorNdDescriptorEx(packed, CUDNN_TENSOR_NCHW,
+                                           CUDNN_DATA_FLOAT, 6, dims));
+  CHECK_CUDNN(cudnnSetTensorNdDescriptor(padded, CUDNN_DATA_FLOAT, 6, dims, gaps));
+  CHECK_CUDNN(cudnnSetTensorNdDescriptorEx(different, CUDNN_TENSOR_NCHW,
+                                           CUDNN_DATA_FLOAT, 6, swapped));
+  CHECK_CUDNN(cudnnSetStream(handle, stream));
+  if (!guarded_create(&input, values, 120) ||
+      !guarded_create(&gradient, values, 120) ||
+      !guarded_create(&output, values, 120))
+    goto cleanup;
+  if (cudnnSoftmaxForward(handle, algo, mode, &one, padded, input.data,
+                          &zero, packed, output.data) != CUDNN_STATUS_NOT_SUPPORTED_LAYOUT ||
+      cudnnSoftmaxForward(handle, algo, mode, &one, packed, input.data,
+                          &zero, padded, output.data) != CUDNN_STATUS_NOT_SUPPORTED_LAYOUT ||
+      cudnnSoftmaxBackward(handle, algo, mode, &one, packed, input.data,
+                           padded, gradient.data, &zero, packed,
+                           output.data) != CUDNN_STATUS_NOT_SUPPORTED_LAYOUT ||
+      cudnnSoftmaxBackward(handle, algo, mode, &one, packed, input.data,
+                           packed, gradient.data, &zero, padded,
+                           output.data) != CUDNN_STATUS_NOT_SUPPORTED_LAYOUT ||
+      cudnnSoftmaxForward(handle, algo, mode, &one, packed, input.data,
+                          &zero, different, output.data) != CUDNN_STATUS_BAD_PARAM ||
+      cudnnSoftmaxBackward(handle, algo, mode, &one, packed, input.data,
+                           packed, gradient.data, &zero, different,
+                           output.data) != CUDNN_STATUS_BAD_PARAM ||
+      cudnnSoftmaxForward(handle, algo, mode, &one, packed, input.data,
+                          &zero, packed, input.data + 1) != CUDNN_STATUS_BAD_PARAM ||
+      cudnnSoftmaxForward(handle, algo, mode, &one, packed, input.data,
+                          &zero, packed, output.data + 29) != CUDNN_STATUS_BAD_PARAM) {
+    fputs("rank-6 softmax accepted an invalid layout, shape, alias or span\n", stderr);
+    goto cleanup;
+  }
+  CHECK_CUDA(cudaStreamSynchronize(stream));
+  if (!guarded_read(&input) || !guarded_read(&gradient) || !guarded_read(&output) ||
+      !guarded_check(&input, "rejected input") || !guarded_check(&gradient, "rejected gradient") ||
+      !guarded_check(&output, "rejected output") ||
+      !values_unchanged(&input, values, "rejected input") ||
+      !values_unchanged(&gradient, values, "rejected gradient") ||
+      !values_unchanged(&output, values, "rejected output"))
+    goto cleanup;
+  puts("PASS rank-6 unpacked spatial layout, shape, alias and short allocation rejected before writes");
+  passed = 1;
+cleanup:
+  guarded_destroy(&output);
+  guarded_destroy(&gradient);
+  guarded_destroy(&input);
+  if (different)
+    (void)cudnnDestroyTensorDescriptor(different);
+  if (padded)
+    (void)cudnnDestroyTensorDescriptor(padded);
+  if (packed)
+    (void)cudnnDestroyTensorDescriptor(packed);
+  return passed;
+}
+
 int main(void) {
   cudnnHandle_t handle = NULL;
   cudnnTensorDescriptor_t descriptor = NULL;
@@ -1641,7 +1963,7 @@ int main(void) {
   }
 
   CHECK_CUDNN(cudnnCreate(&handle));
-  if (!check_tensor_size_queries())
+  if (!check_tensor_size_queries() || !check_nd_metadata())
     goto cleanup;
   CHECK_CUDNN(cudnnCreateTensorDescriptor(&descriptor));
   CHECK_CUDNN(cudnnSetTensor4dDescriptor(descriptor, CUDNN_TENSOR_NCHW,
@@ -1671,6 +1993,21 @@ int main(void) {
       !check_low_precision_softmax(handle, producer, CUDNN_DATA_BFLOAT16) ||
       !check_low_precision_softmax_rounding(handle, producer,
                                             CUDNN_DATA_BFLOAT16))
+    goto cleanup;
+
+  for (int rank = 5; rank <= CUDNN_DIM_MAX; ++rank)
+    for (int mode = CUDNN_SOFTMAX_MODE_INSTANCE; mode <= CUDNN_SOFTMAX_MODE_CHANNEL; ++mode)
+      for (int algo = CUDNN_SOFTMAX_FAST; algo <= CUDNN_SOFTMAX_LOG; ++algo)
+        if (!check_nd_float(handle, producer, rank, (cudnnSoftmaxMode_t)mode,
+                            (cudnnSoftmaxAlgorithm_t)algo))
+          goto cleanup;
+  for (int mode = CUDNN_SOFTMAX_MODE_INSTANCE; mode <= CUDNN_SOFTMAX_MODE_CHANNEL; ++mode)
+    if (!check_nd_capture(handle, producer, consumer, dependency, CUDNN_DATA_HALF,
+                          (cudnnSoftmaxMode_t)mode) ||
+        !check_nd_capture(handle, producer, consumer, dependency, CUDNN_DATA_BFLOAT16,
+                          (cudnnSoftmaxMode_t)mode))
+      goto cleanup;
+  if (!check_nd_invalid(handle, producer))
     goto cleanup;
 
   puts("PASS cuDNN public softmax forward/backward: FP32 NCHW/NHWC and padded "

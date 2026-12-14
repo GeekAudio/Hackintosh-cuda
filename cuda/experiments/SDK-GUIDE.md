@@ -161,7 +161,11 @@ of E5M2×E5M2 BIAS and row-major D with BIAS. See the
 
 ### cuDNN Softmax
 
-Use `cudnnSoftmaxForward` and `cudnnSoftmaxBackward` with rank-4 FP32 descriptors. CHANNEL normalizes the channels at each spatial position. INSTANCE normalizes all channels and spatial positions per batch item. The RTX 3080 tests cover NCHW, NHWC and padded NHWC strides, in-place forward (`x == y`), in-place gradient (`dy == dx`), and event ordering between streams. Backward requires matching strides for `y` and `dy`. FAST and ACCURATE currently share a max-subtracted implementation. Run `bin/cudnn_softmax` from the extracted SDK to compare GPU results with the CPU reference. Set `NVK_CUDNN_SOFTMAX_CUBIN` only to select a different kernel image.
+`cudnnSoftmaxForward` and `cudnnSoftmaxBackward` accept rank-4 through rank-8 FP32, FP16 and BF16 tensors. `CHANNEL` normalizes channels separately at each spatial position. `INSTANCE` normalizes all channels and spatial positions in one batch item. `FAST` and `ACCURATE` subtract the maximum before exponentiation. `LOG` emits log probabilities. Scaling and accumulation use FP32.
+
+Rank 4 and 5 allow independent positive strides, including row and depth padding. For ranks 6–8, non-singleton spatial axes must form a packed run from axis 2 to the last axis. Channels may be interleaved. Exact aliases (`x == y` or `dy == dx`) require identical descriptors. A partially overlapping output or an output with overlapping elements is rejected.
+
+Run `make -C cuda test-cudnn-softmax` in the source checkout or `./bin/cudnn_softmax` in the extracted SDK. The test checks CPU references, destination bounds, in-place gradients, cross-stream events and CUDA Graph replay. [cuDNN Softmax API](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.28.1/api/cudnn-ops-library.html#cudnnsoftmaxforward)
 
 ### cuDNN Activation
 
@@ -313,17 +317,13 @@ export NVK_CUDA_LIBNVVM=/path/to/libnvvm.so
 "$SDK/bin/numba-cuda-python" "$SDK/tests/numba_jit.py" --libdevice --nextafter
 ```
 
-Both compilers passed the 26-case double-precision `libdevice.nextafter` test bit for bit, including signed zeros and subnormal inputs. With CUDA 12.9.86 libdevice, both compilers also passed 259 double-precision sine values through ±DBL_MAX with maximum absolute error 1.11e−16 and two intact guard values. Native LLVM inlines the large-angle reduction. The original NVIDIA compiler emits an out-of-line device call, tested on the 3.1 renderer and on NVK built from this fork.
+Both the LLVM and NVIDIA NVVM paths passed 259 mixed arithmetic results, 259 FP64 sine results through ±DBL_MAX (maximum absolute error 1.11e−16), and 26 bitwise `nextafter` comparisons with guards and events on the RTX 3080. NVIDIA libNVVM 12.9.86 emits virtual `sm_52` by default. The Driver validates the physical target before import. For OSABI 0x33 / CUDA ABI 7, it exposes that target to legacy NVK in a separate copy. The original binary and the PTX version reported by the Driver retain the virtual architecture.
 
-NVIDIA libNVVM 12.9.86 defaults to virtual `sm_52`. nvJitLink compiles that PTX to physical `sm_86` instructions for the RTX 3080. The renderer built from this fork reads the physical architecture from the cubin ELF header. The default compile-and-launch test passed all 259 values and both guards.
+### Position-independent GPU calls
 
-| Tested RTX 3080 renderer | Vendor default target with `nvvm_vector --expect-target sm_52` | Separate PTX device function with `driver_link --require-external-call` |
-| --- | --- | --- |
-| Fork build with the cubin architecture and call-relocation fixes | Executed | Executed, 67 values and both guards matched |
-| NullMoth 3.1 | Module import failed. Use `--arch compute_86` for this compiler | Executed, 67 values and both guards matched |
-| Installed 3.0.5 build tested here | Module import failed. Use `--arch compute_86` for this compiler | Module import failed on relocation 58 |
+For `-arch=sm_86`, the SDK's `ptxjit` and nvJitLink worker default to `-Xptxas=-pic=true`. This lets NVK resolve device calls through a table of 64-bit addresses in `.nv.constant4` while retaining the original PTX arithmetic. Explicit nvJitLink PIC options take precedence. Set `NVK_CUDA_PTXAS_PIC=0` to use the vendor's default for a comparison build. [NVIDIA ptxas options](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-compiler-driver-nvcc/index.html#ptxas-options) · [nvJitLink options](https://docs.nvidia.com/cuda/archive/12.9.1/nvjitlink/index.html)
 
-Use these commands from `bin/` with the external NVIDIA libraries configured as shown above. The fork build also ran an unchanged physical `sm_86` / virtual `sm_52` cubin at lengths 1, 64, 65 and 4,099.
+Run `make -C cuda test-module-catalog` to import every SDK image and resolve its entry points on the selected GPU. For execution tests, set `NVK_CUDA_NVJITLINK` and run `make -C cuda test-link test-ptx-jit-flags`. The separate `driver_link --require-external-call` probe requests the original type-58 relocation and requires a renderer that supports it. Applications with precompiled cubins containing that relocation need a matching renderer or a rebuild from device sources.
 
 
 ## Link a native host program

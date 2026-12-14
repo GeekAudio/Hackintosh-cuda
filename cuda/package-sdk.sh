@@ -1323,6 +1323,7 @@ copy_source cuda/kernels/cublas/rebuild_gels_batched.sh \
 
 copy_source cuda/kernels/README.md cuda/kernels/README.md
 copy_source cuda/kernels/ptxjit.c cuda/kernels/ptxjit.c
+copy_source cuda/kernels/nvjitlink_pic.h cuda/kernels/nvjitlink_pic.h
 copy_source cuda/cubin_elf.h cuda/cubin_elf.h
 copy_source cuda/device_target.h cuda/device_target.h
 for file in reductions_double_abi.h reductions_double.cu reductions_double.ptx reductions_double.sm_86.cubin; do
@@ -2042,7 +2043,7 @@ verify_nvptx_fixture() {
 
 eigen_fixture="$REPO_ROOT/cuda/kernels/cusolver/eigen"
 verify_sha256 "$eigen_fixture.ptx" 4eef2e3e86305e7cddc976619f0b8833750d077851e9eeae5062216a536a21e6
-verify_sha256 "$eigen_fixture.sm_86.cubin" 20391e9c766c5d6ab555727cd6a31498dd52589549ae8d9543d5b9de3594ae07
+verify_sha256 "$eigen_fixture.sm_86.cubin" 5154534700aa8f7996e0cf424dabc9b22074e297d39b8d6e97a0ffdaafe30892
 for entry in nvk_cusolver_ssyevd nvk_cusolver_dsyevd \
              nvk_cusolver_cheevd nvk_cusolver_zheevd \
              nvk_cusolver_ssyevj nvk_cusolver_dsyevj \
@@ -2072,28 +2073,28 @@ verify_cusolver_image() {
 
 verify_cusolver_image gesvd 88 \
     7a1afd376b3cd3d6f7c7b87db088ac19b3d7ad05151b904552c9321f725dd86a \
-    ebe326fab4cd8e6d432418fccc397bc96f438643e2dd4a59c9c83c05ee90b5af \
+    781003129185218ee1618efa300e859d27fc5c60a4061e2f5fbca5a15b3229ff \
     nvk_cusolver_sgesvd nvk_cusolver_dgesvd
 verify_cusolver_image complex_gesvd 88 \
     e48aed6759c0c0efe1c7320ed065c82fa6d275a73094d146d3dca35bb4a78453 \
-    71ee17c1d4063a67b0f4e8ba84ccaa08f3ea8dc8dfaa3689571107062f60b968 \
+    9d45720a38fd0d08663fbcecc73c6f5706e297d5b5818ad9011f36b9dcbb1049 \
     nvk_cusolver_cgesvd nvk_cusolver_zgesvd
 verify_cusolver_image gesvda 136 \
     8c92c5e4a2164b4cbd2ba0a4e451734410a5eadfb7b451b2de49470e24e1c478 \
-    80debe6f37361677821cc4fdad5394c114c2d186613c9a8cbde4e4eb6b480e08 \
+    18406c852a83a248817da266797cc738ab0d75dedf885842c18c4db20bbfc30c \
     nvk_cusolver_sgesvda_f32 nvk_cusolver_sgesvda_f64 \
     nvk_cusolver_sgesvda_c32 nvk_cusolver_sgesvda_c64
 verify_cusolver_image sytrf 40 \
     3f7174f66367701cba6f96abce3e822f82b60a572e647dcc1f369e849afd224e \
-    09588bcb62a434ddc015c8ee4c9681fad5b5c2f26e57135f3fc9c2e6e52244c5 \
+    f3eb752a3760eaa5e60ee1900403d3cc0637ddc3e5f836543895ed50245bdd3e \
     nvk_cusolver_ssytrf nvk_cusolver_dsytrf nvk_cusolver_csytrf nvk_cusolver_zsytrf
 verify_cusolver_image sytrs 56 \
     ceb0ecbbd0a9cba377cdcf45cc22f3f4705328b03611e58b00a19e1cd69790c2 \
-    40edd51fbc881dc6dd4930417dd88430a621128f1407076da0f6975afddd7185 \
+    f4315ef6467dfd4e3b30fce8bf8d7662b0173e359caa12be2f069dfd2ddc9e1d \
     nvk_cusolver_ssytrs nvk_cusolver_dsytrs nvk_cusolver_csytrs nvk_cusolver_zsytrs
 verify_cusolver_image gesvdj 160 \
     b5193c2e6473463f283f05ca10f5e6e439cefddcb23ef477a959ad11e7d3abc2 \
-    c7a8a4539ed380e48fdfe112f32847cdedc63cdab8f07829389e4e515a604d56 \
+    271da16d2bfc986887478d761c2ee5f2eb26ed512a9b0ea22ea5c3dae60dcacf \
     nvk_cusolver_sgesvdj_compute nvk_cusolver_dgesvdj_compute nvk_cusolver_cgesvdj_compute nvk_cusolver_zgesvdj_compute \
     nvk_cusolver_sgesvdj_finish nvk_cusolver_dgesvdj_finish nvk_cusolver_cgesvdj_finish nvk_cusolver_zgesvdj_finish
 
@@ -2132,7 +2133,7 @@ for fixture in vector_f64_host:40 vector_f64_device:40 gemv_f64_host:64 gemv_f64
 done
 reductions_fixture="$REPO_ROOT/cuda/kernels/cublas/reductions"
 verify_sha256 "$reductions_fixture.ptx" cf677e5b29bdc8029e0c5c5ac3ea687f863d3d253aa0d218a06ff5c49f445e5f
-verify_sha256 "$reductions_fixture.sm_86.cubin" fff57b2022688ecd8411603e2d654bd7dc41588c98d758e63fb471b3da381a2a
+verify_sha256 "$reductions_fixture.sm_86.cubin" d72dde1a96049a17921486c5830f60104e64f625336e95bf2ca88afb5dedccfa
 for fixture in partial:56 final:40; do
     kernel="nvk_cublas_reduce_f32_${fixture%:*}"
     verify_nvptx_fixture "$reductions_fixture.ptx" "$kernel"
@@ -2143,7 +2144,7 @@ for fixture in partial:56 final:40; do
 done
 reductions_double_fixture="$REPO_ROOT/cuda/kernels/cublas/reductions_double"
 verify_sha256 "$reductions_double_fixture.ptx" 547699c135362383adddc57f20ec5cf3d1130f8f5ddf2ced1e9c47449f6f6040
-verify_sha256 "$reductions_double_fixture.sm_86.cubin" e7163f0b956ca4cdd0fb2c5fbd1025e40a801de6e010db9f5cb597c12727d089
+verify_sha256 "$reductions_double_fixture.sm_86.cubin" 270e7898d9f8b0fcb60be9db1ebfb2d81995a15237d52b667c1577672626f07c
 for fixture in partial:56 final:40; do
     kernel="nvk_cublas_reduce_f64_${fixture%:*}"
     verify_nvptx_fixture "$reductions_double_fixture.ptx" "$kernel"
@@ -2157,7 +2158,7 @@ verify_nvptx_fixture "$lt_transform_fixture.ptx" nvk_cublaslt_transform
 verify_sha256 "$lt_transform_fixture.ptx" \
     e76c597c0bb4d1c7fd396f63381f218c17b2f968a3c0f2708498ec2032ed0424
 verify_sha256 "$lt_transform_fixture.sm_86.cubin" \
-    b106a49b393cb7a074642d1622b735984137d14598bd030d70baa9c47df45192
+    15bfb514f0b19355bdc4aefb14460d24dd8f36b6c5c96c5b93f78dd65e1624d4
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublaslt_transform --parameter-size 168 \
     --ptx "$lt_transform_fixture.ptx" --cubin "$lt_transform_fixture.sm_86.cubin" ||
@@ -2167,7 +2168,7 @@ verify_nvptx_fixture "$lt_fp8_fixture.ptx" nvk_cublaslt_gemm_fp8
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8.cu" 2cb955f6706349466eecf193f2750112ca11c2d2ec6879b91a5360f1d6ceec50
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8_abi.h" 89521caa7244d032e2f374cb9662e5144b2db85f046a5f569a6e793181b5f722
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8.ptx" 08f2be72cc11b1d898ab2d1f0920ac4fe01613dfcb2970c1709d431d0a332d07
-verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8.sm_86.cubin" 763576c5510cf8a0f840eb9411cb4670648ba349ec23d6c8c7be12c1a141c441
+verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_fp8.sm_86.cubin" c0f589468d834b25d4e5d7d7165ee3affaf87de1f2b65fca809cca870d72c320
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/rebuild-fp8.sh" 7d06bf09ab584dd8d5f94952f643b85ba18bd0f81b04f0dba277ed9daa872f9f
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_type_codes.h" 6b25d756ba2b42995bc6755e952ebb293e31be5392eff2485ef98accceba1f22
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
@@ -2182,7 +2183,7 @@ verify_nvptx_fixture "$lt_packed_i8_fixture.ptx" nvk_cublaslt_gemm_i8_layout
 verify_sha256 "$lt_packed_i8_fixture.ptx" \
     f5077c76d7de5c1e2d17a6630c45b613b4fb39698f0a6ba6a40e1c0b4aa51ebb
 verify_sha256 "$lt_packed_i8_fixture.sm_86.cubin" \
-    da56ff24ba76c8a21b133932ddfc7afbf2410744e629cc405afba7628d4837f2
+    ede1b3a3fc09ed79bd22ece79ad6670038a659345e30f27d23c9b07aaf3bbcb4
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublaslt_gemm_i8_layout --parameter-size 216 \
     --ptx "$lt_packed_i8_fixture.ptx" --cubin "$lt_packed_i8_fixture.sm_86.cubin" ||
@@ -2191,7 +2192,7 @@ verify_nvptx_fixture "$REPO_ROOT/cuda/kernels/cublaslt/gemm.ptx" nvk_cublaslt_ge
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm.ptx" \
     d952865e1cc42adac72829600a765f046cbc4b0ac86c481780496eeae69f686c
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm.sm_86.cubin" \
-    afba6e888cc7a3ef18426581678d3a42e4cf85122a077e424d109fe7c4dc2e28
+    d0b993883fef318d4c2bf6f404d0b53a42dba005f270623b9b3453f0f0288a9b
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublaslt_gemm --parameter-size 192 \
     --ptx "$REPO_ROOT/cuda/kernels/cublaslt/gemm.ptx" \
@@ -2202,7 +2203,7 @@ verify_nvptx_fixture "$REPO_ROOT/cuda/kernels/cublaslt/gemm_batched_ptrarray.ptx
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_batched_ptrarray.ptx" \
     1a28f6664b92dd0ee48129ae9be9e9b3352c3224de0f3f77335dc19d9e346ba9
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublaslt/gemm_batched_ptrarray.sm_86.cubin" \
-    3cecf6f72811fde8841a0fed3975c38d10feca8f96411fa6503129ad5e37a960
+    8c42f287994f42e695d0be09a8df64782cc711539e46cb79c5ff6a7be2dfd277
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublas_gemm_batched_ptrarray --parameter-size 80 \
     --ptx "$REPO_ROOT/cuda/kernels/cublaslt/gemm_batched_ptrarray.ptx" \
@@ -2210,7 +2211,7 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     fail 'batched GEMM PTX/cubin ABI verification failed'
 wide_batched_fixture="$REPO_ROOT/cuda/kernels/cublas/gemm_batched_wide"
 verify_sha256 "$wide_batched_fixture.ptx" 91fbdf6f17bf81277bd1ec454789240bebcbf6e4cb49310691eecd9c43832cc3
-verify_sha256 "$wide_batched_fixture.sm_86.cubin" 351004ed24b5292d59ddcb60637475d5120d99fc526487d2f670107ad8528207
+verify_sha256 "$wide_batched_fixture.sm_86.cubin" 101ff692b89d83d83a4f99e48979d101b4654c79b991e5c1630114787d015cfc
 for layout in batched strided; do
     case "$layout" in batched) size=144 ;; strided) size=168 ;; esac
     for precision in f32 f32_half_scale f16 i32 f64 c32 c64; do
@@ -2227,7 +2228,7 @@ verify_nvptx_fixture "$gemm_i8_fixture.ptx" nvk_cublas_gemm_i8
 verify_sha256 "$gemm_i8_fixture.ptx" \
     8c0eb0defbfe1da44beab16fa244d8452561cc0888a368c3c9ea83bde173e0d8
 verify_sha256 "$gemm_i8_fixture.sm_86.cubin" \
-    fee1b594906167a778c6b40db93aada7cd715f0cea569f2470d8f112c3d90442
+    9d19261d8a2570b794124740bb8ac399a14034e773eaf43a3458784f69038629
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublas_gemm_i8 --parameter-size 88 \
     --ptx "$gemm_i8_fixture.ptx" --cubin "$gemm_i8_fixture.sm_86.cubin" ||
@@ -2241,7 +2242,7 @@ verify_sha256 "$REPO_ROOT/cuda/kernels/cublas/strsm_batched.ptx" \
     ee9a8308001caec9e6e13499fe52e459e1b03e063a8a468ba4fe6f0228b1751b
 trsm_fixture="$REPO_ROOT/cuda/kernels/cublas/trsm_typed"
 verify_sha256 "$trsm_fixture.ptx" 04a81d7db7f4908162b764bd6d751e975ccb2c074b6c04950f02f1a040c44107
-verify_sha256 "$trsm_fixture.sm_86.cubin" b01976b4641cc0d8ef1253d10d534cc9a4ce9cffc4a9029a7c58078d648957f4
+verify_sha256 "$trsm_fixture.sm_86.cubin" 4ae2037544eb49d48edc375c9a14f7dd6f98f4a3ff322765fa43754e524afe84
 for precision in s32 d64 c32 z64; do
     entry="nvk_cublas_trsm_$precision"
     verify_nvptx_fixture "$trsm_fixture.ptx" "$entry"
@@ -2253,7 +2254,7 @@ done
 
 lu_batched_fixture="$REPO_ROOT/cuda/kernels/cublas/lu_batched"
 verify_sha256 "$lu_batched_fixture.ptx" 364c4827f94b228d1a1590a676967152db22c0a7e93d016fb555c23712dea51d
-verify_sha256 "$lu_batched_fixture.sm_86.cubin" 3fe9b5a3dfc5b78e9be2c7c453e406c77caa12f2d00954eedb86570bf2be45f4
+verify_sha256 "$lu_batched_fixture.sm_86.cubin" 719442836c75a2b573ad380129808f70de3b367634ec1fbf8e8bf8ec67514d21
 for precision in s d c z; do
     for operation in getrf getrs; do
         entry="nvk_cublas_${precision}${operation}_batched"
@@ -2268,7 +2269,7 @@ gels_batched_fixture="$REPO_ROOT/cuda/kernels/cublas/gels_batched"
 verify_sha256 "$gels_batched_fixture.ptx" \
     5584f7958e13b7e9062cc081691697a28c926ef564cbc74bb550a4b95bfbd5f9
 verify_sha256 "$gels_batched_fixture.sm_86.cubin" \
-    d355b12a87a30951560c66327cdf605d50aa26b2ae3890719a7c2cf54ebd8a5f
+    b14157024505be8cb2ab7863050593187aab120f204e28174f2d61ca90ab67ee
 for precision in s d c z; do
     entry="nvk_cublas_${precision}gels_batched"
     verify_nvptx_fixture "$gels_batched_fixture.ptx" "$entry" 8
@@ -2280,7 +2281,7 @@ for precision in s d c z; do
 done
 
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublas/strsm_batched.sm_86.cubin" \
-    0d8b22f37a5b699595827699267e93e8da9ce14a71332391130619db533bb1db
+    4b162eb9d558880f45a3011cd77e906e7c322af5ec64e7643793eaa17810d210
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublas_strsm_batched --parameter-size 56 \
     --ptx "$REPO_ROOT/cuda/kernels/cublas/strsm_batched.ptx" \
@@ -2290,7 +2291,7 @@ geqrf_batched_fixture="$REPO_ROOT/cuda/kernels/cublas/geqrf_batched"
 verify_sha256 "$geqrf_batched_fixture.ptx" \
     0cdd920907ecf51a3fe651dfcd33f839090ba515600e8ea1ac29c28435e12ee7
 verify_sha256 "$geqrf_batched_fixture.sm_86.cubin" \
-    0b3c2c0fc6430f7c1dfe335b5d96541777d931ad41400c4029c3c0ad0300aa8d
+    ab6862a43dde304a8cf60b2a373399899686b6c6b68af89eebeadc3965688f2c
 for precision in s d c z; do
     entry="nvk_cublas_${precision}geqrf_batched"
     verify_nvptx_fixture "$geqrf_batched_fixture.ptx" "$entry" 8
@@ -2311,7 +2312,7 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
 
 grouped_gemm_fixture="$REPO_ROOT/cuda/kernels/cublas/gemm_grouped"
 verify_sha256 "$grouped_gemm_fixture.ptx" f6bc322b0f2a692c2a42364c943d29eac51acb82c4768601808a800276e9caf3
-verify_sha256 "$grouped_gemm_fixture.sm_86.cubin" 8a1b3d10167693d12f84457cce8ca55689ff4be4d1a04cad9ec96d6f69bc8f35
+verify_sha256 "$grouped_gemm_fixture.sm_86.cubin" 8b3dcbe142078ca3f5548c4f6f5489009cba0721fc1df35f2a0122f24c9dbe8d
 verify_nvptx_fixture "$grouped_gemm_fixture.ptx" nvk_cublas_gemm_grouped 8
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublas_gemm_grouped --parameter-size 112 \
@@ -2358,7 +2359,7 @@ conv_fixture="$REPO_ROOT/cuda/kernels/cudnn/conv2d_f32"
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/conv2d_backward_fft_f32.ptx" \
     f3b695fb230758181fef3984ab7647d4efe63d5f493d1edeb9bc823e9aac3519
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/conv2d_backward_fft_f32.sm_86.cubin" \
-    271c1dbb5e2279db650df2c8bc17afc51f87e6a118844bc098661f427350a217
+    23ec71f9e58e16f9bc76e8d733aa6b761de7d592ad120c77cd6f932c152fdcd7
 sh "$REPO_ROOT/cuda/kernels/cudnn/rebuild-conv2d-backward-fft-f32.sh" --verify ||
     fail 'cuDNN backward FFT PTX/cubin ABI verification failed'
 
@@ -2408,7 +2409,7 @@ verify_nvptx_fixture "$softmax_fixture.ptx" nvk_cudnn_softmax_v2
 verify_nvptx_fixture "$softmax_fixture.ptx" nvk_cudnn_graph_softmax_fwd_v1
 verify_nvptx_fixture "$softmax_fixture.ptx" nvk_cudnn_graph_softmax_sink_fwd_v1
 verify_sha256 "$softmax_fixture.ptx" 56bfa5842e3d8324b5b115e50e6718f2fe2efde60da5e6af52dd106573a10d97
-verify_sha256 "$softmax_fixture.sm_86.cubin" 62bbe934e2f82018a49eca5714f460ed2de4013f0e62fc221f874708818460ee
+verify_sha256 "$softmax_fixture.sm_86.cubin" b8f59378c4055f3fe52ad97d617303f42a0add4a952dfe8b63bd946c182cd966
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_softmax_v2 --parameter-size 160 \
     --ptx "$softmax_fixture.ptx" --cubin "$softmax_fixture.sm_86.cubin" ||
@@ -2426,7 +2427,7 @@ verify_nvptx_fixture "$REPO_ROOT/cuda/kernels/cudnn/pooling_f32.ptx" \
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/pooling_f32.ptx" \
     6debfb44b1691acccd480a7616d1a34a6ffd4c53d78fd59fd61d803af6809a1f
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/pooling_f32.sm_86.cubin" \
-    9fc5767e7d60ac52db20ae404fd31bd4980f2815ad45145a7357fd6f4ec7bd19
+    311fd815a36e1d714c63f1e89d753188c1071c24b0b816e0a74975aa80c9f277
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_pooling_f32 --parameter-size 168 \
     --ptx "$REPO_ROOT/cuda/kernels/cudnn/pooling_f32.ptx" \
@@ -2435,7 +2436,7 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
 resample_fixture="$REPO_ROOT/cuda/kernels/cudnn/resample_f32"
 verify_nvptx_fixture "$resample_fixture.ptx" nvk_cudnn_resample_f32
 verify_sha256 "$resample_fixture.ptx" 36639fef9949810d6ffa2a6bf084609aadb13a33165008556c1e1739ca6a4514
-verify_sha256 "$resample_fixture.sm_86.cubin" 2cc374bc9b60b4f6aa1beca0a0bd1c683bd9b3adea12a970781a45aa9b7616d9
+verify_sha256 "$resample_fixture.sm_86.cubin" 53cd33af949b17aa1eb7640a52602bb1bdca8804c35eec4c207877e3073c5394
 for format in f32 f16 bf16; do
     python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
         --entry "nvk_cudnn_resample_$format" --parameter-size 200 \
@@ -2446,7 +2447,7 @@ done
 resample3d_fixture="$REPO_ROOT/cuda/kernels/cudnn/resample3d_f32"
 verify_nvptx_fixture "$resample3d_fixture.ptx" nvk_cudnn_resample3d_f32
 verify_sha256 "$resample3d_fixture.ptx" 9b9b15f4760ef5322da47cbf24f3ae1b80d66a33182ff12ff61298b946c77976
-verify_sha256 "$resample3d_fixture.sm_86.cubin" dfb3735f78098796343c152357b9f8eaa75add6de1becc1480682cfdf83a8f37
+verify_sha256 "$resample3d_fixture.sm_86.cubin" dab7c1839aa32d098421bdfe63618ac707f6b45bdcea25a4810f5bcaaa1270fd
 for format in f32 f16 bf16; do
     python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
         --entry "nvk_cudnn_resample3d_$format" --parameter-size 240 \
@@ -2456,7 +2457,7 @@ done
 
 bn_fixture="$REPO_ROOT/cuda/kernels/cudnn/batchnorm_inference_f32"
 verify_sha256 "$bn_fixture.ptx" b7817d32fc7673244647eadd479464a2a86d0aad97c79938aa23c2b73e775f00
-verify_sha256 "$bn_fixture.sm_86.cubin" cb7f27909711674fb9edf303cbd0b03fb6cabae01e6051c3c71a1d5ec0647e9a
+verify_sha256 "$bn_fixture.sm_86.cubin" 7b7f9b7a09cf8ebbeeaed84e1858f2892bae46b344e5a7a0c4f8c4029256d93a
 for bn_entry in nvk_cudnn_batchnorm_inference_f32 \
                 nvk_cudnn_batchnorm_inference_f16_v1 \
                 nvk_cudnn_batchnorm_inference_bf16_v1; do
@@ -2478,7 +2479,7 @@ done
 
 bn_training_fixture="$REPO_ROOT/cuda/kernels/cudnn/batchnorm_training_f32"
 verify_sha256 "$bn_training_fixture.ptx" ea15f63eb22e5d692a4dfc09407c92df423dcd7a422819b490bc869d6f86bda6
-verify_sha256 "$bn_training_fixture.sm_86.cubin" 6262bb5c40cc680b202048d01f3b812c03da2b0848fd6fb7526b150b9316d8a1
+verify_sha256 "$bn_training_fixture.sm_86.cubin" 60211d002760aacfe6907203af6a5d58b7ef2aa803ba165fb8acae4e67047573
 for bn_training_entry in nvk_cudnn_batchnorm_training_f32_v4 \
                          nvk_cudnn_batchnorm_training_f16_v1 \
                          nvk_cudnn_batchnorm_training_bf16_v1; do
@@ -2502,7 +2503,7 @@ verify_nvptx_fixture "$norm_fixture.ptx" nvk_cudnn_norm_forward
 verify_sha256 "$norm_fixture.ptx" \
     088ee7bd4b6a0218d22778275be003dc031dc993607f870d4b1ba4d9320ee3b6
 verify_sha256 "$norm_fixture.sm_86.cubin" \
-    78afa65c30c6c87f84b4c4ecb70688c96613146c1506390aa6cd7459b4ad8deb
+    a29a9cb87a0edf44d442610d9bdd2b1fec33bad8840224de32080ca77f52e656
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_norm_forward --parameter-size 352 \
     --ptx "$norm_fixture.ptx" --cubin "$norm_fixture.sm_86.cubin" ||
@@ -2518,7 +2519,7 @@ verify_sha256 "$norm_backward_fixture.cu" \
 verify_sha256 "$norm_backward_fixture.ptx" \
     2839aa84d5775486f76bcfd6c083943091292d6a57c5cf6ed66591f01773a133
 verify_sha256 "$norm_backward_fixture.sm_86.cubin" \
-    cb25f857869bf038a12951cb17fc6149643a39c47c1e5307b8c39dc44e508e68
+    347ced9a1bbcfcb3d6681ce026e117cf34bc3171c93fedf4172c152e3ee710ff
 verify_sha256 "${norm_backward_fixture}_abi.h" \
     4e08d4c1b1f5614a1cc55fb8405afdf302c76ad0091b9f9ae71d2832f5f8ee56
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/rebuild-norm-backward.sh" \
@@ -2549,7 +2550,7 @@ verify_sha256 "${sdpa_fixture}.cu" \
 verify_sha256 "${sdpa_fixture}.ptx" \
     6048e54d3701121c78881e6859a98766ad90e4bb6bfa48a9506fae8e58f88dc5
 verify_sha256 "${sdpa_fixture}.sm_86.cubin" \
-    b68b22655f89a9746643f314799c59aace693c0246b45b99508530f9f7979252
+    824209a03ecd6be32139820f59d5ba48db7daa12f9330c7ad76d1847b66c295c
 verify_sha256 "${sdpa_fixture}_abi.h" \
     3d88b1a82244f8598582d0928b18d28cf12d3a5383b80c39fc2d6bc2173d7cab
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/rebuild-sdpa-forward.sh" \
@@ -2608,7 +2609,7 @@ verify_sha256 "${sdpa_backward_fixture}.cu" \
 verify_sha256 "${sdpa_backward_fixture}.ptx" \
     f7d56ac4c8b5008e4056f116e5aa7c0707d5000b5cdb370be95632658495c445
 verify_sha256 "${sdpa_backward_fixture}.sm_86.cubin" \
-    6d49ab5d498c7802d29eee9135ab77a37c934082a817698a2ed024332b9a5a7d
+    2eb6f98d9e3fbe72b6909f0a95fcc6ecd9e9ab98ed576f27b12bfb6352b267c1
 verify_sha256 "${sdpa_backward_fixture}_abi.h" \
     b32bc59a650ec0200b7bf9f3a7a691a8e8afe6c9f1204b8658fd9721b092a067
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/rebuild-sdpa-backward.sh" \
@@ -2642,7 +2643,7 @@ verify_nvptx_fixture "$REPO_ROOT/cuda/kernels/cudnn/activation_f32.ptx" \
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/activation_f32.ptx" \
     5c4d924d7e87065baae84bae90d105ce8ffd11f18d7d6646f14f679ff15436d2
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/activation_f32.sm_86.cubin" \
-    074df03dbf9f62c356b7e6f2b094f1394a587c6d4e9c07cfd847a035d4c0da16
+    5d8d1b0b1778213bc5f4eb1092b6510c0c0cb5d901acf84b8f87fd5cffff9976
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_activation_v3 --parameter-size 144 \
     --ptx "$REPO_ROOT/cuda/kernels/cudnn/activation_f32.ptx" \
@@ -2679,7 +2680,7 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
 
 spatial_fixture="$REPO_ROOT/cuda/kernels/cudnn/spatial_transformer_f32"
 verify_sha256 "$spatial_fixture.ptx" ea307e016964b7b5cb74ec77b6199ec82a6da224dfbb274e1d18e3c7483212a3
-verify_sha256 "$spatial_fixture.sm_86.cubin" a2ceea81ff517dc720adc3469203a6c8b083ac0ee6306770b8bfbe7e8127fcc0
+verify_sha256 "$spatial_fixture.sm_86.cubin" 46333d9a4c92ca483a4c943d7877e8d6d210191fcff9db7a7e3c45ef304bd22c
 for spec in grid_forward:32 grid_backward:32 sampler_forward:80 sampler_backward_init:120 sampler_backward:120; do
     entry="nvk_cudnn_st_${spec%%:*}_f32_v1"
     verify_nvptx_fixture "$spatial_fixture.ptx" "$entry"
@@ -2691,7 +2692,7 @@ done
 
 gnn_fixture="$REPO_ROOT/cuda/kernels/cudnn/gnn_agg_simple_f32"
 verify_sha256 "$gnn_fixture.ptx" 11de869e470ada94f8df762c2f1fd319925e638486758803b1208e18a84f55a2
-verify_sha256 "$gnn_fixture.sm_86.cubin" b7327cda436b06317cb2597d6c750b3caa76978ac28523df665b0fabc769cc52
+verify_sha256 "$gnn_fixture.sm_86.cubin" addea5e299b902fa1c29a3becdb19b9f976a4c996c420b8c1bd8be5a48217f94
 for direction in forward backward; do
     entry="nvk_cudnn_gnn_agg_simple_${direction}_f32_v1"
     verify_nvptx_fixture "$gnn_fixture.ptx" "$entry"
@@ -2703,7 +2704,7 @@ done
 
 ctc_fixture="$REPO_ROOT/cuda/kernels/cudnn/ctc_f32"
 verify_sha256 "$ctc_fixture.ptx" a7c42f1060ffdfe2f3e2d36915d9f8afacb05f2353379a8ea60a7d47e1b58f06
-verify_sha256 "$ctc_fixture.sm_86.cubin" b12bca70cb3ae671f310d7d706b04f6fa912673fe550c3c974498d5505807db6
+verify_sha256 "$ctc_fixture.sm_86.cubin" a560a8faaa173e7c45e47298c97bbba39580e195c9e3e9493acf55a990137894
 for spec in preprocess:32 loss:96; do
     entry="nvk_cudnn_ctc_${spec%%:*}_f32_v1"
     verify_nvptx_fixture "$ctc_fixture.ptx" "$entry"
@@ -2715,7 +2716,7 @@ done
 
 causal_fixture="$REPO_ROOT/cuda/kernels/cudnn/causal_conv1d_f32"
 verify_sha256 "$causal_fixture.ptx" 7f064ae0d86e653ea3127f40e120bc3c5b9e87c9d3e79d751f099aace32c90ec
-verify_sha256 "$causal_fixture.sm_86.cubin" 3cf3da161b3371d76b30939f87d265f517c77e56d588792b4d2007c6a46ce2c9
+verify_sha256 "$causal_fixture.sm_86.cubin" 9c649ca3b57e79fdbdffb8ae02f08f029875f703d5a6d252295cb3b8cfe19142
 for kernel in forward backward_dx backward_dweight backward_dbias; do
     entry="nvk_cudnn_causal_conv1d_${kernel}_f32_v1"
     verify_nvptx_fixture "$causal_fixture.ptx" "$entry"
@@ -2727,7 +2728,7 @@ done
 
 nwh_causal_fixture="$REPO_ROOT/cuda/kernels/cudnn/causal_conv1d_nwh_f32"
 verify_sha256 "$nwh_causal_fixture.ptx" d277bbbd8a7a2f3ef3bf9f2fa60b5037e4d1eb75f145df95645400df25745a96
-verify_sha256 "$nwh_causal_fixture.sm_86.cubin" 4e1e48dad57c3c9e5a4e46ab27270844f9c7c0d145a58b9b7a8180d93b4dbf8a
+verify_sha256 "$nwh_causal_fixture.sm_86.cubin" c76b9bdf8503396684cd6d77e23d07bea7a50114ba6f46d542f07f18f4c830b9
 python3 "$REPO_ROOT/cuda/kernels/cudnn/verify_causal_conv1d_nwh_no_stack.py" \
     --ptx "$nwh_causal_fixture.ptx" --cubin "$nwh_causal_fixture.sm_86.cubin" ||
     fail 'cuDNN causal NWH convolution PTX/cubin verification failed'
@@ -2735,9 +2736,9 @@ python3 "$REPO_ROOT/cuda/kernels/cudnn/verify_causal_conv1d_nwh_no_stack.py" \
 rnn_fixture="$REPO_ROOT/cuda/kernels/cudnn/rnn_lstm_f32"
 rnn_backward_fixture="$REPO_ROOT/cuda/kernels/cudnn/rnn_lstm_backward_f32"
 verify_sha256 "$rnn_fixture.ptx" deab2b1124472f03af6866fb2192f4989c3dc99a5202bb68bd28efba59896da7
-verify_sha256 "$rnn_fixture.sm_86.cubin" 2263e86ffbd21ad1a69ec5aec46944f2b24daa3b1b39e8d6295dcd37965d1061
+verify_sha256 "$rnn_fixture.sm_86.cubin" a8d9de73120ac1d426124df87e8cc742e0a66881dd6225c134f8a3dfcf6e5016
 verify_sha256 "$rnn_backward_fixture.ptx" 30b6fb831c87cd3720b5f43297c3a4f00035e44303d5f87111ade33c1b43c284
-verify_sha256 "$rnn_backward_fixture.sm_86.cubin" dea47163ced3202abc8ec1e387c7d16aab5591a82baad3fd0371c560d6f9e863
+verify_sha256 "$rnn_backward_fixture.sm_86.cubin" 2d73e66474bb5fce3cdc2e65493221279418f2d5a409dabe61865d91db11e763
 if grep -Eq '(^|[[:space:]])\.local([[:space:]]|$)|%SP([^[:alnum:]_]|$)' \
         "$rnn_fixture.ptx" "$rnn_backward_fixture.ptx"; then
     fail 'cuDNN RNN LSTM PTX has unsupported local stack storage'
@@ -2762,21 +2763,21 @@ done
 
 fft_causal_fixture="$REPO_ROOT/cuda/kernels/cudnn/fft_causal_conv1d_f32"
 verify_sha256 "$fft_causal_fixture.ptx" f3d5e7583943aabe13f6fd28c7c74c4fcbd793a66e79037d8042faad94c70c10
-verify_sha256 "$fft_causal_fixture.sm_86.cubin" f1bfa6bbf6659110b7fc59ae53247af867ac26ad25a205d42e7b789ef2231468
+verify_sha256 "$fft_causal_fixture.sm_86.cubin" be81f343f3639ad16fc4a67aa53ef918ef7825136fc7126f9961c9972ae9582a
 python3 "$REPO_ROOT/cuda/kernels/cudnn/verify_fft_causal_conv1d_f32_cubin.py" \
     --ptx "$fft_causal_fixture.ptx" --cubin "$fft_causal_fixture.sm_86.cubin" ||
     fail 'cuDNN FFT causal Conv1d ABI verification failed'
 
 fft_causal_backward_fixture="$REPO_ROOT/cuda/kernels/cudnn/fft_causal_conv1d_backward_f32"
 verify_sha256 "$fft_causal_backward_fixture.ptx" 1a025eb5b1c666333738d5d980d62c32a0da53163b213298b9a74ecec97b816e
-verify_sha256 "$fft_causal_backward_fixture.sm_86.cubin" be6b1fd69b50817301f1e6d6b066d6d3bb1281df01c39c05a554acc2904f486a
+verify_sha256 "$fft_causal_backward_fixture.sm_86.cubin" c360916eaaa1f2d53b4ad1dd57562e94366fac366125dc315497579e0e0de2a5
 python3 "$REPO_ROOT/cuda/kernels/cudnn/verify_fft_causal_conv1d_backward_f32_cubin.py" \
     --ptx "$fft_causal_backward_fixture.ptx" --cubin "$fft_causal_backward_fixture.sm_86.cubin" ||
     fail 'cuDNN FFT causal Conv1d backward ABI verification failed'
 
 longfft_causal_fixture="$REPO_ROOT/cuda/kernels/cudnn/longfft_causal_conv1d_f32"
 verify_sha256 "$longfft_causal_fixture.ptx" 5cbaaf39f4405eadd4f45714a056af82a8bfe4edc3533b152b2d8d5fc737ae21
-verify_sha256 "$longfft_causal_fixture.sm_86.cubin" 9717f216494ff70e33a96f67cbdf270dc730b6ac2b1d0266f49394314500746c
+verify_sha256 "$longfft_causal_fixture.sm_86.cubin" dd23e446ab93ad9b94a3a146083e4ad8c2214d8f9b45d1d73da3aec694d50bca
 python3 "$REPO_ROOT/cuda/kernels/cudnn/verify_longfft_causal_conv1d_f32_cubin.py" \
     --ptx "$longfft_causal_fixture.ptx" --cubin "$longfft_causal_fixture.sm_86.cubin" ||
     fail 'cuDNN LongFFT causal Conv1d ABI verification failed'
@@ -2786,7 +2787,7 @@ sh "$REPO_ROOT/cuda/kernels/cudnn/verify_bn_finalize_f32.sh" ||
 
 b2b_fixture="$REPO_ROOT/cuda/kernels/cudnn/b2b_causal_conv1d_f32"
 verify_sha256 "$b2b_fixture.ptx" 029b38dd55366dcd04dc7968f6aecd2ae059a86cdf48ae6cfd99920457275576
-verify_sha256 "$b2b_fixture.sm_86.cubin" d7272e8584174030442ee7d811453a3f4cba435af632ea1e3d6dc92b6476f47f
+verify_sha256 "$b2b_fixture.sm_86.cubin" b09d8d98f1f138ad3fa539b2b249711e683f213b7c40ef9f617e8691a39bbb81
 for precision in f32 f64 16bit; do
     entry="nvk_cudnn_b2b_causal_conv1d_forward_${precision}_v1"
     verify_nvptx_fixture "$b2b_fixture.ptx" "$entry"
@@ -2808,14 +2809,14 @@ done
 
 tanh_fixture="$REPO_ROOT/cuda/kernels/cudnn/rnn_tanh_f32"
 verify_sha256 "$tanh_fixture.ptx" 73ff84758985ab1a5a334b272623d66d5db6c2e98f3b4a4a1a852e8d32d25cfb
-verify_sha256 "$tanh_fixture.sm_86.cubin" d42bba64884bd7bd87437b719731387214e15d507bdaa43da3ed953400b719bd
+verify_sha256 "$tanh_fixture.sm_86.cubin" 1c5bb13b346a3f5f5b7c5a0403ae77f66226b9598de50314e59ee98ab93ee4a8
 python3 "$REPO_ROOT/cuda/kernels/cudnn/verify_rnn_tanh_f32_cubin.py" \
     --ptx "$tanh_fixture.ptx" --cubin "$tanh_fixture.sm_86.cubin" ||
     fail 'cuDNN TANH RNN PTX/cubin ABI verification failed'
 
 gat_fixture="$REPO_ROOT/cuda/kernels/cudnn/gnn_mha_gat_f32"
 verify_sha256 "$gat_fixture.ptx" d2869cc136df21e8387c948695c2c213040b706c194f010b8224a1473fbb49a3
-verify_sha256 "$gat_fixture.sm_86.cubin" 12c66493705256a11affec2ce8f30c40117c36bb2d0f5ce65c4c0151d4ac8d98
+verify_sha256 "$gat_fixture.sm_86.cubin" 62565bc6f7c7081a028c5455846f3b154333f0a7e7b045cc23ac9d6e4226a4d7
 for pass in scores output; do
     entry="nvk_cudnn_gnn_mha_gat_${pass}_f32_v1"
     verify_nvptx_fixture "$gat_fixture.ptx" "$entry"
@@ -2827,7 +2828,7 @@ done
 
 gat_backward_fixture="$REPO_ROOT/cuda/kernels/cudnn/gnn_mha_gat_backward_f32"
 verify_sha256 "$gat_backward_fixture.ptx" ee6ce1adf669cb5dcb1493ff44f570784bb16fd67a14c4a87d2636ae44a9f796
-verify_sha256 "$gat_backward_fixture.sm_86.cubin" ace2c5f4977951627300c6f7000bf667a41ba4c56ac6139a0d4f6a40b908f683
+verify_sha256 "$gat_backward_fixture.sm_86.cubin" c5be3d4e1623db6099eb63ccfd5e2ecd3202d76b05cb94404bc74763821fb07f
 for pass in zero scores features reduce_source reduce_weights; do
     entry="nvk_cudnn_gnn_mha_gat_backward_${pass}_f32_v1"
     verify_nvptx_fixture "$gat_backward_fixture.ptx" "$entry"
@@ -2839,7 +2840,7 @@ done
 
 gat_v2_fixture="$REPO_ROOT/cuda/kernels/cudnn/gnn_mha_gat_v2_f32"
 verify_sha256 "$gat_v2_fixture.ptx" 9bd461446c36f699348b6c2b0a6d834f636177ca7362175fdc108d51b8e9a86c
-verify_sha256 "$gat_v2_fixture.sm_86.cubin" 1b0c16d2574a3021f286dbfe6c6dac8214aabba72e7ff40291e34d7945eb04c6
+verify_sha256 "$gat_v2_fixture.sm_86.cubin" d4437a15ca256f8193fac11c54d4548db43d894805a5c058426e4f69863f359e
 for pass in scores output; do
     entry="nvk_cudnn_gnn_mha_gat_v2_${pass}_f32_v1"
     verify_nvptx_fixture "$gat_v2_fixture.ptx" "$entry"
@@ -2851,7 +2852,7 @@ done
 
 gat_v2_backward_fixture="$REPO_ROOT/cuda/kernels/cudnn/gnn_mha_gat_v2_backward_f32"
 verify_sha256 "$gat_v2_backward_fixture.ptx" 2eea68873ee6bc80d5047483e21ab8467528689f5e1dea8640db0009511f394d
-verify_sha256 "$gat_v2_backward_fixture.sm_86.cubin" 5d05fd5126825a5df8a730cb4a6b5311d8c78c22e7532765923024a6ada73267
+verify_sha256 "$gat_v2_backward_fixture.sm_86.cubin" e5c3a7dfc7633d27cfa6b3d4cb31146868a5c8a6f2927c91ef8d9de1a07fbb43
 for pass in zero scores features reduce_source reduce_weights; do
     entry="nvk_cudnn_gnn_mha_gat_v2_backward_${pass}_f32_v1"
     verify_nvptx_fixture "$gat_v2_backward_fixture.ptx" "$entry"
@@ -2863,7 +2864,7 @@ done
 
 mha_training_fixture="$REPO_ROOT/cuda/kernels/cudnn/mha_training_f32"
 verify_sha256 "$mha_training_fixture.ptx" 2a16123cd3524fbfb710155af921f9611ce0878563728b4d934d40dac1aba00a
-verify_sha256 "$mha_training_fixture.sm_86.cubin" 21a3ccda1a494b3256e000595a5a7f7519e905946b8ead435005e5df601bf224
+verify_sha256 "$mha_training_fixture.sm_86.cubin" ac2673070d054f29b359250f430dd3d90402c913929b5807a648dc87ad0ecb0b
 for pass in project_kv forward output bwd_query bwd_kv bwd_reduce_q bwd_reduce_k bwd_reduce_v bwd_weights; do
     entry="nvk_cudnn_mha_train_${pass}_v2"
     verify_nvptx_fixture "$mha_training_fixture.ptx" "$entry"
@@ -2875,7 +2876,7 @@ done
 
 attn_fixture="$REPO_ROOT/cuda/kernels/cudnn/multihead_attn_f32"
 verify_sha256 "$attn_fixture.ptx" bd6d9cea331baf83ad403725573c51be3c637cff3c2fe83d466cb933df73360a
-verify_sha256 "$attn_fixture.sm_86.cubin" b7bcd0bf78e4462100a514ba4cfecdc96046decc67882200b3ebc76b5d20d139
+verify_sha256 "$attn_fixture.sm_86.cubin" 639dd4d669b1ba3fe47d5db058228314424eea38717ac63c0bf9b1d01a4d4c5b
 verify_nvptx_fixture "$attn_fixture.ptx" nvk_cudnn_attn_f32_forward_v1
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_attn_f32_forward_v1 --parameter-size 344 \
@@ -2884,7 +2885,7 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
 
 lrn_fixture="$REPO_ROOT/cuda/kernels/cudnn/lrn_f32"
 verify_sha256 "$lrn_fixture.ptx" ea7a195e1c86a5e381c86a8271e59d0542067d657eb95880626af101055d1c9d
-verify_sha256 "$lrn_fixture.sm_86.cubin" 892a507428a04497bc7c2f65a15452d8e5664b91cebfd93b9896d20344a3045c
+verify_sha256 "$lrn_fixture.sm_86.cubin" 2c61e72057ba2cb6a5eca89ae1583263e16cfdbdeab656abf65a80f4388ffa13
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_lrn_f32 --parameter-size 144 \
     --ptx "$lrn_fixture.ptx" --cubin "$lrn_fixture.sm_86.cubin" ||
@@ -2892,7 +2893,7 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
 
 reduce_fixture="$REPO_ROOT/cuda/kernels/cudnn/reduce_f32"
 verify_sha256 "$reduce_fixture.ptx" 6042dd5172f57807c130e3164cf97d7774bd2fce25809b855d69940f57a95328
-verify_sha256 "$reduce_fixture.sm_86.cubin" ffa97a60de0d78d8927b168c2181d1cd5e5b9134dda778f49f54402e93395803
+verify_sha256 "$reduce_fixture.sm_86.cubin" 520a320c4adb61fa0748121dadf9a4521c03ae5c53d879e9265786153e2fea32
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_reduce_f32_v3 --parameter-size 160 \
     --ptx "$reduce_fixture.ptx" --cubin "$reduce_fixture.sm_86.cubin" ||
@@ -2924,7 +2925,7 @@ verify_sha256 "$pointwise_fixture.cu" ce5795bb3f764cf102ec852749eafdc58991100f44
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/fp8_convert.cuh" d5d1221bf5fafd9bf0973a988727aeba7bd9132ee291581425cc3b122ffd4584
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/pointwise_abi.h" 83c6c0948a83ea1bb4eb790e9d7896faecb88d048bd8426bd3bcab7ad9b32547
 verify_sha256 "$pointwise_fixture.ptx" 1368922e095f513b8062c6ad2281c07258b1e706596ee667f1dde84462ce9f22
-verify_sha256 "$pointwise_fixture.sm_86.cubin" c91856dafb2dcd8b0fe6c109915be2ed703d6509775a68c3e0eb8ea37e4781f8
+verify_sha256 "$pointwise_fixture.sm_86.cubin" f8389f162b19cf17f3a79b309e7a96690d05ee6ba34d9d4309846b907b4d120e
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_pointwise_strided_v3 --parameter-size 160 \
     --ptx "$pointwise_fixture.ptx" --cubin "$pointwise_fixture.sm_86.cubin" ||
@@ -2972,7 +2973,7 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
 spmm_fixture="$REPO_ROOT/cuda/kernels/cusparse/spmm"
 verify_nvptx_fixture "$spmm_fixture.ptx" nvk_cusparse_spmm
 verify_sha256 "$spmm_fixture.ptx" a130fa4d72a3e7ef32c708115b364d1bdecb4eee6231e60a367541ad6d2dcc20
-verify_sha256 "$spmm_fixture.sm_86.cubin" 307c7a386bab1c5b1eade5aa796c014d6d1792fb3946b5c09933571b50dd8704
+verify_sha256 "$spmm_fixture.sm_86.cubin" dec283fdfa5ddf156369651ee1601ab8f32bc5e0b85f0852c42476b912d69ed2
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cusparse_spmm --parameter-size 200 \
     --ptx "$spmm_fixture.ptx" --cubin "$spmm_fixture.sm_86.cubin" ||
@@ -2981,7 +2982,7 @@ coo_fixtures="$REPO_ROOT/cuda/kernels/cusparse"
 verify_sha256 "$coo_fixtures/spmv_coo.ptx" c585bd205948000eea0a1bd071853b59e18aa1d7622cd111e7231105ba5cefdc
 verify_sha256 "$coo_fixtures/spmv_coo.sm_86.cubin" ead4233fe420e1f10ff7c3bfe082b3e1412875fcee17721926d456ceb5da958f
 verify_sha256 "$coo_fixtures/spmm_coo.ptx" 3d9f3ce6adb87323fce28530a1149372a1507f412629bf496f1df165da03995e
-verify_sha256 "$coo_fixtures/spmm_coo.sm_86.cubin" fb758c38df7549d10124acf30f28bcc28997b23fa9437430d18106651ce8a9ac
+verify_sha256 "$coo_fixtures/spmm_coo.sm_86.cubin" 245eee96350975fd4f75a28b9661025f4466c2fd4809e3b67ef046866ae43ade
 for fixture in spmv_coo:120 spmm_coo:200; do
     kernel=${fixture%:*}
     parameter_size=${fixture#*:}
@@ -2993,7 +2994,7 @@ for fixture in spmv_coo:120 spmm_coo:200; do
 done
 spsv_fixture="$REPO_ROOT/cuda/kernels/cusparse/spsv"
 verify_sha256 "$spsv_fixture.ptx" 7a028a7b8a38b4aeaba9e51b3e8d9875cdce73b7e07ea24c99caaab60bdda138
-verify_sha256 "$spsv_fixture.sm_86.cubin" 597d9b246ecc652ecad0e07eb39d2e7f775b8e14cdd74da575830270b318c313
+verify_sha256 "$spsv_fixture.sm_86.cubin" b7bccbf61155b93c1637bfbb26214f273e97bfb213cd31392619ce9d7f05a5b7
 for mode in host device; do
     verify_nvptx_fixture "$spsv_fixture.ptx" "nvk_cusparse_spsv_$mode"
     python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
@@ -3016,7 +3017,7 @@ done
 
 bsrmm_fixture="$REPO_ROOT/cuda/kernels/cusparse/bsrmm_expand.sm_86"
 verify_sha256 "$bsrmm_fixture.ptx" 3e0b3241eea13e7862c623ca4bdb1d2752fe1dcc681f38b2ff6fdfa27f3a33c0
-verify_sha256 "$bsrmm_fixture.cubin" cea4cf57c47389d91573321871e60ea6086d522bffd73ff42b14b8c62827e9e3
+verify_sha256 "$bsrmm_fixture.cubin" b8eb7ee736fdcfbf6fafdd902f96a6e87e143ff7387c765a2739c90f870faacd
 for spec in validate_row_offsets:8,8,4,4,4 expand_row_offsets:8,8,8,4,4,4,4 \
     expand_values_f32:8,8,8,8,8,8,8,4,4,4,4,4,4 \
     expand_values_f64:8,8,8,8,8,8,8,4,4,4,4,4,4; do
@@ -3039,7 +3040,7 @@ done
 
 bsrsv2_fixture="$REPO_ROOT/cuda/kernels/cusparse/bsrsv2"
 verify_sha256 "$bsrsv2_fixture.ptx" 0e5576e68aa3b6a9d130fce91441c2ba47bffcf60c0735ff3c216ecdce6167b7
-verify_sha256 "$bsrsv2_fixture.sm_86.cubin" cac91afbff5a2e847aab9451517064b84a2c1b760636789b175ad21194e062b2
+verify_sha256 "$bsrsv2_fixture.sm_86.cubin" 8f488edd138ee61adb6823048a799eddff279cdfb99d1dbaa6611aed2f928a7b
 for spec in analysis solve_f32 solve_f64; do
     entry="nvk_cusparse_bsrsv2_$spec"
     verify_nvptx_fixture "$bsrsv2_fixture.ptx" "$entry"
@@ -3051,7 +3052,7 @@ done
 
 bsrsv2_complex_fixture="$REPO_ROOT/cuda/kernels/cusparse/bsrsv2_complex"
 verify_sha256 "$bsrsv2_complex_fixture.ptx" 0e6fbe2053ee124f96ba7caf21e5b0857df1e25b7527ac96e6a61e609690d445
-verify_sha256 "$bsrsv2_complex_fixture.sm_86.cubin" 38399a0c427cec89ba340c91ff309d0fd5b2fecf20d6fe042b22828163572f00
+verify_sha256 "$bsrsv2_complex_fixture.sm_86.cubin" bf6db424bcce0290f2e008b85deaa256b5fb24b5f7257c617bbd8e99a2b84a49
 for spec in c32 c64; do
     entry="nvk_cusparse_bsrsv2_solve_$spec"
     verify_nvptx_fixture "$bsrsv2_complex_fixture.ptx" "$entry"
@@ -3064,7 +3065,7 @@ done
 
 bsrsm2_fixture="$REPO_ROOT/cuda/kernels/cusparse/bsrsm2"
 verify_sha256 "$bsrsm2_fixture.ptx" 45f4c72e2189b244b774d6f1259b283b440a4f96a58b8359ab547982cb66371e
-verify_sha256 "$bsrsm2_fixture.sm_86.cubin" 0e00fc63f2bbf60c80640e4907d9feda7a865b3a125afd3892e23c243667cc89
+verify_sha256 "$bsrsm2_fixture.sm_86.cubin" e63f91abe3a37d8283e77060d762bd5ade0cab41eca2872e3bcacd167cd6a413
 for spec in analysis solve_f32 solve_f64 solve_c32 solve_c64; do
     entry="nvk_cusparse_bsrsm2_$spec"
     verify_nvptx_fixture "$bsrsm2_fixture.ptx" "$entry"
@@ -3104,7 +3105,7 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     fail 'cuSPARSE SpGEMM PTX/cubin ABI verification failed'
 cusolver_fixture="$REPO_ROOT/cuda/kernels/cusolver/cholesky"
 verify_sha256 "$cusolver_fixture.ptx" d5c7fcd8018b9f369da5843fd820e3411c200d8ec84d1fec5d165a0ddb71b8c3
-verify_sha256 "$cusolver_fixture.sm_86.cubin" ed8153694f095105b8ca23a70bf4f2d762b12f5fb0770a9f45c18dc13ae0ffc4
+verify_sha256 "$cusolver_fixture.sm_86.cubin" 6ef51139b2c4e659f12924073fdb658db1d13d1bf45661c0448b29d37d3393d4
 for precision in s d; do
     verify_nvptx_fixture "$cusolver_fixture.ptx" "nvk_cusolver_${precision}potrf" 8
     verify_nvptx_fixture "$cusolver_fixture.ptx" "nvk_cusolver_${precision}potrs" 8
@@ -3127,7 +3128,7 @@ for spec in spotrf:32 dpotrf:32 spotrs:48 dpotrs:48; do
 done
 complex_cholesky_fixture="$REPO_ROOT/cuda/kernels/cusolver/complex_cholesky"
 verify_sha256 "$complex_cholesky_fixture.ptx" 5e509a57de2115fc94c0cd2788c4ae99ab3ecf99017c2b98d7f7ed9ff48eb358
-verify_sha256 "$complex_cholesky_fixture.sm_86.cubin" f1db23c2f156fa2031b2df8f0886338680840fec9f7b1269db16e33856e3d78b
+verify_sha256 "$complex_cholesky_fixture.sm_86.cubin" 6aaf5a0f570ab2500d5c289629eafe56408565446066eb32e13d8e11e023febe
 for precision in c z; do
     for spec in potrf:32 potrs:48 potrf_batched:32 potrs_batched:48; do
         entry="nvk_cusolver_${precision}${spec%%:*}"
@@ -3140,7 +3141,7 @@ for precision in c z; do
 done
 lu_fixture="$REPO_ROOT/cuda/kernels/cusolver/lu"
 verify_sha256 "$lu_fixture.ptx" 81e20c4396d571f74433f9574596a6967e445bdaaa64a38d01b521bebd6fca77
-verify_sha256 "$lu_fixture.sm_86.cubin" 93cacacc21739a12e07a98bad1e4e5b938355ed9c6a51d3550b9be36fe7be46f
+verify_sha256 "$lu_fixture.sm_86.cubin" 9f6cc925f2c1fc965b8bc0c6dffd6de35da97a5d62359b60f10ae2a4ba92f201
 for precision in s d c z; do
     verify_nvptx_fixture "$lu_fixture.ptx" "nvk_cusolver_${precision}getrf" 8
     verify_nvptx_fixture "$lu_fixture.ptx" "nvk_cusolver_${precision}getrs" 8
@@ -3155,7 +3156,7 @@ for precision in s d c z; do
 done
 geqrf_fixture="$REPO_ROOT/cuda/kernels/cusolver/geqrf"
 verify_sha256 "$geqrf_fixture.ptx" 47d087f972c9895a307a169f9c2607831941c20b98c415c160d4835bc0fb43b6
-verify_sha256 "$geqrf_fixture.sm_86.cubin" b02b6fa2a8d566018661a553b2fbcb78e90a2c520f793c7387f09a5a154b2d20
+verify_sha256 "$geqrf_fixture.sm_86.cubin" 2c1ca7cc969b1486521c95a7062b153242f974c63d4535675eda67c3391ec862
 for precision in s d; do
     verify_nvptx_fixture "$geqrf_fixture.ptx" "nvk_cusolver_${precision}geqrf" 8
     python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
@@ -3165,7 +3166,7 @@ for precision in s d; do
 done
 potri_fixture="$REPO_ROOT/cuda/kernels/cusolver/potri"
 verify_sha256 "$potri_fixture.ptx" e81f06889b72350086def77c9a20b692bc43b3caa218f4255b6b62a6c9e72365
-verify_sha256 "$potri_fixture.sm_86.cubin" 1c909446fe05d8651c9a3c5ef5651a03b0746743efd9e638e17d93122398dbe8
+verify_sha256 "$potri_fixture.sm_86.cubin" 16150014cf103b8ec8bd8e92deebcb4a737652866b2e69e5a73e824fc88bc08d
 for precision in s d; do
     kernel="nvk_cusolver_${precision}potri"
     verify_nvptx_fixture "$potri_fixture.ptx" "$kernel" 8
@@ -3187,7 +3188,7 @@ done
 
 complex_qr_fixture="$REPO_ROOT/cuda/kernels/cusolver/complex_geqrf"
 verify_sha256 "$complex_qr_fixture.ptx" c0d8a61be52141e75edd3813540e5a7899c90f0b5afc16a18ca8d2a6ecfa0ddd
-verify_sha256 "$complex_qr_fixture.sm_86.cubin" 69673bfffd71daa42dd226944eaf407e68576141838b7587e4a6dfa8b8994ad9
+verify_sha256 "$complex_qr_fixture.sm_86.cubin" c67260a95a373bf6608c22ee9d472a5773aa3d51cbd4b934ef4f93e9c36041f3
 for precision in c z; do
     entry="nvk_cusolver_${precision}geqrf"
     verify_nvptx_fixture "$complex_qr_fixture.ptx" "$entry" 8
@@ -3198,7 +3199,7 @@ for precision in c z; do
 done
 ungqr_fixture="$REPO_ROOT/cuda/kernels/cusolver/complex_ungqr"
 verify_sha256 "$ungqr_fixture.ptx" 92517a0e7e6c291a3ae9f9f49150cc494fd90eb3087e01e6c5d75039c80b5178
-verify_sha256 "$ungqr_fixture.sm_86.cubin" 424526b1d4db669a8241b7194f3ed05f420b105e59b77a77472d4352120032fe
+verify_sha256 "$ungqr_fixture.sm_86.cubin" 804091c608b9413e223d21ca638b1cb455ee758444772a2844bfc1c5c98d6414
 for precision in c z; do
     for spec in ungqr_copy:32 ungqr:48; do
         entry="nvk_cusolver_${precision}${spec%:*}"
@@ -3212,7 +3213,7 @@ done
 
 orgqr_fixture="$REPO_ROOT/cuda/kernels/cusolver/orgqr"
 verify_sha256 "$orgqr_fixture.ptx" 9de16ae400717442b31b422ce179405796f907a969cba1e6d7ed0a122796a4d7
-verify_sha256 "$orgqr_fixture.sm_86.cubin" 0ade5da2932296749af8b58d852664004b4fec11effd5a82989a784278fc929f
+verify_sha256 "$orgqr_fixture.sm_86.cubin" a57c8ff49be594df0143531a9071d5f55da8158e920b95e35f66811f06de1125
 for precision in s d; do
     for fixture in orgqr_copy:32 orgqr:48; do
         kernel="nvk_cusolver_${precision}${fixture%:*}"
@@ -3237,7 +3238,7 @@ done
 curand_fixture="$REPO_ROOT/cuda/kernels/curand/curand_philox"
 verify_nvptx_fixture "$curand_fixture.ptx" nvk_curand_philox_generate
 verify_sha256 "$curand_fixture.ptx" 8c82ea7ae9842f5d3708de86f83937d6d2b03b7432ad0592eeb44d16eaa97abc
-verify_sha256 "$curand_fixture.sm_86.cubin" 5892279caaeca9fb8957f258a1a41403a3317e9bd8971f8a9b2719379fa1bbbb
+verify_sha256 "$curand_fixture.sm_86.cubin" 655a6a3675fcfdb107d280fd7dff5183244776a80aa53192d3ce1351c0e0b6b1
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_curand_philox_generate --parameter-size 48 \
     --ptx "$curand_fixture.ptx" --cubin "$curand_fixture.sm_86.cubin" ||
@@ -3289,11 +3290,11 @@ done
 verify_sha256 "$REPO_ROOT/cuda/kernels/cufft/fft_lowp_abi.h" 288d656f62de613bcb07379680f20e2117e5d34b1618156d8faae6a6a0ec4e0c
 verify_sha256 "$fft_fixture.cu" 30820ba43faf9cdb7b0dd8a3e1ebc33faa39df01ad01b09f008972ed32fb6eff
 verify_sha256 "$fft_fixture.ptx" 77a1d04750d14ce3811d7f8edd9b2b66e5ec9eda532358aa4a2840d378e8a0eb
-verify_sha256 "$fft_fixture.sm_86.cubin" 0ba575c62bee12bbed1bc72a0311376e782efcb956647ccf9f1ba3fa221fef15
+verify_sha256 "$fft_fixture.sm_86.cubin" 82300a59995f99f858a4514c30ca6a1bf4890cdeecac7022e944861c0a81d93a
 op_tensor_fixture="$REPO_ROOT/cuda/kernels/cudnn/op_tensor_f32"
 verify_nvptx_fixture "$op_tensor_fixture.ptx" nvk_cudnn_op_tensor_f32
 verify_sha256 "$op_tensor_fixture.ptx" 8a0f0f8e31b81f658f22dea4ef4f5841d48a0faa44cca22d4f69ca5da9e5bb8a
-verify_sha256 "$op_tensor_fixture.sm_86.cubin" 82506e9700a3980536aef11afa44c28f4f2f907e7e1d457a23d14fc9d5b5ccb9
+verify_sha256 "$op_tensor_fixture.sm_86.cubin" 5cf658017ab4ee75ea0fb74e2292456ffde021ac9e4b3cb5e445b94770f00d53
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_op_tensor_f32 --parameter-size 136 \
     --ptx "$op_tensor_fixture.ptx" --cubin "$op_tensor_fixture.sm_86.cubin" ||
@@ -3474,11 +3475,10 @@ on the renderer selected by that process. A separately packaged SDK can bundle
 either the official NullMoth 3.1 renderer or a source-identified self-built
 renderer.
 
-The strict stock-NVVM Numba `--libdevice --nextafter` test requires a native
-renderer that accepts the type-58 R_CUDA_ABS47_34 relocation. This system-only
-package does not include that renderer. Use a bundled renderer variant or set
-CUDA_VK_ICD_LIBRARY to an independently verified type-58-capable NVK renderer
-for that process.
+For sm_86, the SDK's PTX linker emits position-independent calls by default.
+Run bin/driver_link --require-pic-call with NVK_CUDA_NVJITLINK set. Prebuilt
+application cubins with type-58 relocations still need a matching NVK renderer
+or a rebuild with the SDK linker.
 
 EOF
 fi
@@ -4763,6 +4763,7 @@ for relative_file in \
     tests/cuda-rdc/device.cu \
     cuda/kernels/rebuild-fixture-nvjitlink.sh \
     cuda/kernels/ptxjit.c \
+    cuda/kernels/nvjitlink_pic.h \
     cuda/cubin_elf.h \
     cuda/device_target.h \
     dlss/elfhost.c \

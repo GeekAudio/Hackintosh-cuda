@@ -309,11 +309,16 @@ CUresult nvk_cuda_cubin_nvk_import_view(const uint8_t *image, size_t size,
         return CUDA_SUCCESS;
 
     const size_t count = nvk_import_section_count(&table);
-    if (count != table.count) {
+    const unsigned physical_sm = nvk_cubin_elf_physical_sm(image, size);
+    const bool legacy_sm_field = image[7] == 0x33 &&
+        image[8] == NVK_CUDA_ELF_ABI_VERSION_V1 && image[0x32] != physical_sm;
+    if (count != table.count || legacy_sm_field) {
         *view = malloc(size);
         if (!*view)
             return CUDA_ERROR_OUT_OF_MEMORY;
         memcpy(*view, image, size);
+        if (legacy_sm_field)
+            (*view)[0x32] = (uint8_t)physical_sm;
         (*view)[0x3c] = (uint8_t)count;
         (*view)[0x3d] = (uint8_t)(count >> 8);
     }

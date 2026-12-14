@@ -31,6 +31,10 @@ CLIENTS points either to cuda/tests/pytorch-toolchain in the source tree or test
 
 源码树中 CLIENTS 指向 cuda/tests/pytorch-toolchain；解压 SDK 中指向 tests/pytorch-toolchain。TORCH_PYTHON_ROOT 包含构建出的 torch 包；TORCH_EGG_BASE 放置从对应 PyTorch 源码生成的 torch.egg-info 元数据。正常安装的 PyTorch 已包含发行包元数据，可跳过 egg-info 步骤。
 
+For a staged build, set `TORCH_RUNTIME_LIBS` to the directory containing the matching `libtorch_cuda.dylib` and its dependencies. A stage with a `rebased` directory can use `TORCH_RUNTIME_LIBS="$TORCH_PYTHON_ROOT/rebased"`. Check the loaded libraries with `DYLD_PRINT_LIBRARIES=1` on the Python process. The CUDA Driver, Runtime and cuDNN dylibs should come from the same SDK. Older embedded cubins with type-58 calls or large section tables need a compatible renderer. The prebuilt Qwen3 client passed with renderer SHA-256 `54fb8911dd66510b84292792aabccd78a877f8bb1fda5b0604a4caea0f9ccf0c`.
+
+使用分阶段构建的 PyTorch 时，将 `TORCH_RUNTIME_LIBS` 指向包含配套 `libtorch_cuda.dylib` 及其依赖的目录。若已有 `rebased` 目录，可设置 `TORCH_RUNTIME_LIBS="$TORCH_PYTHON_ROOT/rebased"`。对 Python 进程设置 `DYLD_PRINT_LIBRARIES=1`，核对 CUDA Driver、Runtime 和 cuDNN 动态库都来自同一份 SDK。旧版内嵌 cubin 如含类型 58 重定位或较大的节表，需要使用兼容的渲染器。已通过 Qwen3 预编译客户端验证的渲染器 SHA-256 为 `54fb8911dd66510b84292792aabccd78a877f8bb1fda5b0604a4caea0f9ccf0c`。
+
 ~~~sh
 # From an extracted SDK. Set SDK_ROOT to the absolute path to that directory.
 CLIENTS="$SDK_ROOT/tests/pytorch-toolchain"

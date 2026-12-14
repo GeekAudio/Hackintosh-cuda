@@ -12,7 +12,7 @@ supported release workload and hardware.
 | `batchnorm_inference_f32` | Legacy rank-4 and rank-5 BatchNorm with supplied statistics. The original entries keep the rank-4 ABI, and `_v2` entries carry the rank-5 ABI. FP16 data use FP32 parameters. BF16 data use BF16 parameters. |
 | `transform_tensor_f32` | Legacy Tensor Transform for rank-4 and rank-5 FP32, FP16 and BF16 tensors. `v1` keeps the 80-byte rank-4 ABI and `v2` uses a 96-byte rank-5 ABI. |
 | `op_tensor_f32` | OpTensor and strided tensor fill/update kernels. `nvk_cudnn_tensor_fill_u16_v1` shares the 64-byte tensor-fill parameter ABI and writes the low 16 bits stored at byte offset 56. |
-| `softmax_f32`, `activation_f32`, `resample_f32`, `resample3d_f32` | Softmax, legacy activation and pooling cases covered by the SDK's forward tests. `activation_f32` keeps the rank-4 `v3` ABI and adds rank-5 `v4` entries for FP32, FP16 and BF16. |
+| `softmax_f32`, `activation_f32`, `resample_f32`, `resample3d_f32` | Legacy Softmax accepts ranks 4–8 with packed spatial axes above rank 5. Standalone Backend Softmax uses rank-4 tensors. `activation_f32` keeps the rank-4 `v3` ABI and adds rank-5 `v4` entries for FP32, FP16 and BF16. |
 | `sdpa_forward` | Scaled dot-product attention with the tested masks, broadcast additive bias, attention sinks, and CUDA Graph replay. |
 
 See the [kernel ABI and historical test records](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/experiments/CUDNN-KERNELS.md)
@@ -29,7 +29,7 @@ for launch layouts, rebuild commands, hashes, and experimental operations.
 | `batchnorm_inference_f32` | 使用给定统计量的传统四维和五维 BatchNorm。原有入口保留四维 ABI，`_v2` 入口使用五维 ABI。FP16 数据配 FP32 参数，BF16 数据配 BF16 参数。 |
 | `transform_tensor_f32` | 传统 Tensor Transform，支持四维和五维 FP32、FP16、BF16 张量。`v1` 保留 80-byte 四维 ABI，`v2` 使用 96-byte 五维 ABI。 |
 | `op_tensor_f32` | OpTensor 和带步幅的张量填充/更新内核。`nvk_cudnn_tensor_fill_u16_v1` 沿用 64-byte 张量填充参数 ABI，并写入字节偏移 56 处所存数值的低 16 位。 |
-| `softmax_f32`、`activation_f32`、`resample_f32`、`resample3d_f32` | SDK 前向测试覆盖的 Softmax、传统激活和池化。`activation_f32` 保留四维 `v3` ABI，并为 FP32、FP16 和 BF16 增加五维 `v4` 入口。 |
+| `softmax_f32`、`activation_f32`、`resample_f32`、`resample3d_f32` | 传统 Softmax 支持 4 至 8 维，超过 5 维时空间轴须紧密排列。独立的 Backend Softmax 使用 4 维张量。`activation_f32` 保留四维 `v3` ABI，并为 FP32、FP16 和 BF16 增加五维 `v4` 入口。 |
 | `sdpa_forward` | 缩放点积注意力，覆盖实测掩码、广播加性偏置、attention sink 和 CUDA Graph 回放。 |
 
 启动参数布局、重建命令、哈希和实验算子见

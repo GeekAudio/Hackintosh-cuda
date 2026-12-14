@@ -70,6 +70,7 @@ nvJitLink 同样从经过核验的用户缓存使用匹配的外部 NVIDIA 12.9.
   ./bin/driver_proc_address ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/driver_library ./cuda/kernels/vector_add.sm_86.cubin --lazy
   ./bin/driver_module_introspection ./cuda/kernels/vector_add.sm_86.cubin
+  ./bin/driver_module_introspection --catalog cuda/kernels/*.sm_86.cubin cuda/kernels/*/*.sm_86.cubin
   ./bin/stream_metadata_identity_gpu
   ./bin/stream_metadata_identity_gpu_ptds
   ./bin/driver_library ./cuda/kernels/vector_add.sm_86.cubin --eager --file
@@ -261,7 +262,9 @@ nvJitLink 同样从经过核验的用户缓存使用匹配的外部 NVIDIA 12.9.
   ./bin/cudnn_convolution_bias_activation
   ./bin/host_register ./cuda/kernels/vector_add.sm_86.cubin
 
-每个可执行文件都有一个@ loader_path 路径，通往 ./bin. cuBLAS、 cuDNN、 cuFFT、 cuSPARSE 和 cuSOLVER 库的库。 NVK_CUFFT_CUBIN、 NVK_CUSPARSE_SPMV_CUBIN、 NVK_CUSPARSE_SPMM_CUBIN、 NVK_CUSOLVER_CUBIN、 NVK_CUSOLVER_LU_CUBIN 和 NVK_CUSOLVER_COMPLEX_GESVD_CUBIN 在进行 SDK 工作区测试时，明确设置 NVK_CUSOLVER_CUBIN、 NVK_CUSOLVER_LU_CUBIN 和 NVK_CUSOLVER_COMPLEX_GESVD_CUBIN。驱动程序库直接打开 NVK ICD。 选择优先级是传递到上下文创建的明确的 ICD 路径，CUDA_VK_ICD_LIBRARY、 SDK ' s ../renderer/libvulkan_nouveau.dylib 键，然后 / Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib. Set CUDA_VK_ICD_LIBRARY 到一个绝对的 dilib 路径，以选择此进程的创建者。 VK_DRIVER_FILES 不选择此直接的库查找。使用 58 型迁移支持连接设备电话取决于选择的原生 NVK 型转换器；CUDA 兼容性 SDK 本身不执行该迁移。
+每个工具从 @loader_path 所在的 bin 目录加载动态库。cuBLAS、cuDNN、cuFFT、cuSPARSE 和 cuSOLVER 按动态库的位置查找配套镜像。NVK_CUFFT_CUBIN、NVK_CUSPARSE_SPMV_CUBIN、NVK_CUSPARSE_SPMM_CUBIN、NVK_CUSOLVER_CUBIN、NVK_CUSOLVER_LU_CUBIN 和 NVK_CUSOLVER_COMPLEX_GESVD_CUBIN 可指定镜像路径。运行 SDK 工作区测试时显式设置后三项。
+
+Driver 直接加载 NVK ICD，依次检查创建上下文时指定的路径、CUDA_VK_ICD_LIBRARY、SDK 附带的 renderer/libvulkan_nouveau.dylib 和系统的 /Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib。可用 CUDA_VK_ICD_LIBRARY 指定绝对路径，为单个进程选择渲染器。sm_86 PTX 默认链接为位置无关代码。预先编译的类型 58 重定位仍需要渲染器支持。
 
 Clang 主机启动样本嵌入已检入的 NVIDIA - 生成的fatbin桶，并通过 Runtime API 提交其内核。 cuda/kernels/vector_add.clang.ptx 是由 vector_add. cu 生成的另外一张 PTX 镜像，供检查；样本使用在fatbin桶中嵌入的预建的 cubin。 包包括构建脚本和源，但是没有 LLVM 工具链或 NVIDIA .so 文件。
 
@@ -299,7 +302,13 @@ Clang 主机启动样本嵌入已检入的 NVIDIA - 生成的fatbin桶，并通�
     -L/path/to/sdk/bin -lcudart -lcublasLt -lcublas -lcuda \
     -Wl,-rpath,/path/to/sdk/bin -o app
 
-执行支持一个所有者线索。 明确串列在一条上的内核 NVK 计算队列和基于事件的排序和完成。 挂载主机的传输、 设备复制和填充可以在流中提交。 在访问结果前使用事件或同步。 普通可调阅主机在调用返回前完成下载。 cudaHostRegister 普通主机内存，可移植和 ReadOnly 。 HtoD 在返回前将副本上传到后端中位，DtoH 在返回前完成下载。 IoMemory 不支持登记。 cudaHostGetDevicePointer 返回仅用于 SDK 属于自己的 Vulkan - 后卫 cudaHostAlloc 缓冲剂；它不为外部注册的指针伪造别名。 cuFFT 子集执行批次、 毗连 FP32 和 FP64 1D 转换在 GPU ,包括实际变换 cuFFT 垫子 cuBLAS 子集提供 FP32 , FP16 ,并 BF16 GEMM ,包括批次和 `cublasGemmBatchedEx` 设备指针阵列。 指针阵列支持 FP32 / FP16 / BF16 投入与 FP32 累积， FP32 输出，主机 alpha/beta ,以及默认算法； `cublasSgemmBatched` 股份 FP32 呼叫器提供有效的设备 A/B/C 矩阵和不重叠 C 输出。见 `tests/cublas_gemm_batched_ex.c` 和 `cuda/kernels/cublaslt/README.md` 。 cuBLAS 子集还提供 FP32 `cublasStrsmBatched` 下使用 left/right , upper/lower , N/T/C 和 unit/non-unit 三角解决。 A/B 指针数组仍然为设备所在，并被消耗在选定的流中。 `tests/cublas_strsm_batched.c` 和 `cuda/kernels/cublas/README.md` 。 cuDNN 子集提供 FP32 / FP16 / BF16 2D 和 3D 向前、向后和向后过滤器 FP32 积聚、正向数据计数和包装 OIHW / OHWI 或 OIDHW / ODHWI 过滤器。 遗产 v7 查询选择已执行 FMA 算法。 查找 FindEx 以下列方式衡量它们： GPU 活动，以及 FindEx 覆盖了调用方的目的地。 FP32 减少额 FP32 / FP16 / BF16 投入。它也提供 FP32 Softmax forward/backward 下使用 INSTANCE 和 CHANNEL 模式， FP32 / FP16 / BF16 2D 和 3D 集合 forward/backward 和 FP32 rank-4 批量正常化推理和带有输入和参数梯度的训练。 API 执行 FP32 / FP16 / BF16 变迁，支持 FP32 利用狭窄的变速投入，提供混合储存点操作， INT32 指数生成和与包装的前提、二进制选择的比较 FP32 矩阵乘法， FP32 / FP16 / BF16 2D 和 3D 重标集合和批量正常化推理和训练图。 tests/cudnn_graph.c 用于批量广播、投放矩阵和虚拟中间体。 sm_86 遗产共享和后端复制 PTX /孵化器装置。 SDK 根，供应 LLVM , NVIDIA 林努斯语 nvJitLink 库和 SDK 捆绑 `ptxjit` 帮手
+显式流向同一 NVK 计算队列提交内核，使用事件表达依赖和完成状态。读取结果前须等待事件或同步对应流。锁页内存传输、设备端复制和填充可按流排队。cudaHostRegister 支持普通、Portable 和 ReadOnly 主机内存。对普通主机内存，HtoD 在返回前将数据复制到上传暂存区，DtoH 在返回前完成下载。cudaHostGetDevicePointer 仅为 SDK 通过 cudaHostAlloc 分配、由 Vulkan 缓冲区支持的内存提供设备别名。
+
+cuFFT 支持 FP32 和 FP64 的批量复数和实数变换，实数原位变换须留出频域输出所需的填充。cuBLAS GEMM 支持 FP32、FP16 和 BF16，以及设备端批量矩阵指针数组。输出矩阵之间须避免重叠。SGEMM 验证了设备端 alpha 和 beta。FP32 cublasStrsmBatched 支持左侧或右侧、上三角或下三角、N/T/C 和单位或非单位对角线，在选定流内读取设备端矩阵指针数组。可参阅 tests/cublas_gemm_batched_ex.c、tests/cublas_strsm_batched.c 和 cuda/kernels/cublas/README.md。
+
+cuDNN 支持 FP32、FP16 和 BF16 的二维及三维卷积、数据和滤波器梯度、偏置归约和池化。卷积采用 FP32 累加，支持正步幅数据及紧密排列的 OIHW、OHWI、OIDHW 和 ODHWI 滤波器。传统 v7 查询选择 FMA 算法，Find 和 FindEx 使用 GPU 事件计时，FindEx 会覆盖目标张量。传统 Softmax 支持 4 至 8 维张量的 INSTANCE 和 CHANNEL 前向、反向计算，超过 5 维时空间轴须紧密排列。批量归一化覆盖 4 维和 5 维张量。
+
+Backend 图支持混合精度卷积、逐点运算、INT32 索引和压缩谓词比较、二元选择、FP32 矩阵乘法、二维和三维 Resample 及批量归一化。tests/cudnn_graph.c 包含批次广播、带步幅矩阵和虚拟中间张量的示例。以下命令从 SDK 根目录使用 LLVM、NVIDIA 的 Linux nvJitLink 库和 SDK 附带的 ptxjit，重建并核验池化及 Resample 的 sm_86 镜像。
 
   CLANG=/path/to/llvm/bin/clang LLC=/path/to/llvm/bin/llc \
   PTXJIT="$PWD/bin/ptxjit" NVJITLINK=/path/to/libnvJitLink.so.12 \
@@ -416,7 +425,12 @@ SDK 也提供有限的本地 nvJitLink API 包件。 它们会通过一个siblin
   NVK_CUDA_NVJITLINK=/path/to/libnvJitLink.so.12 \
     ./bin/nvvm_vector --arch compute_86 --expect-target sm_86
 
-供应商编译器默认的虚拟 sm_52 cubin 不被在这里测试的 NVK 制导器所接受。 type-58 R_CUDA_ABS47_34 外部调用行为取决于选中的制导器。 使用 -- 要求- 外部调用来要求外部设备功能实际执行。 要使用 NVIDIA 原编译器运行 Numba, 重复上面的外部路径并运行 libdevice 和后续检查
+sm_86 的 PTX 链接器默认生成位置无关代码。设好上述库路径后，用以下命令验证 NVIDIA 编译器默认的虚拟 sm_52 标记及跨模块调用。
+
+  ./bin/nvvm_vector --expect-target sm_52
+  ./bin/driver_link --require-pic-call
+
+对于已经包含类型 58 重定位的镜像，使用 --require-external-call 检查渲染器自身的支持。使用 NVIDIA 编译器验证 Numba 时，运行以下测试。
 
   NVK_CUDA_LIBNVVM=/path/to/libnvvm.so \
   NVK_CUDA_LIBDEVICE=/path/to/libdevice.10.bc \

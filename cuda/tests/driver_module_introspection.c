@@ -57,6 +57,50 @@ static int check_resolver(const char *name, int version, void *expected)
     return 1;
 }
 
+static int check_module(const char *path, int target, size_t *total_functions)
+{
+    CUmodule module = NULL;
+    CUfunction *entries = NULL;
+    unsigned int count = 0;
+    int passed = 0;
+    if (!check(cuModuleLoad(&module, path), "cuModuleLoad") ||
+        !check(cuModuleGetFunctionCount(&count, module), "cuModuleGetFunctionCount") ||
+        count == 0)
+        goto cleanup;
+    entries = calloc(count, sizeof(*entries));
+    if (!entries || !check(cuModuleEnumerateFunctions(entries, count, module),
+                           "cuModuleEnumerateFunctions"))
+        goto cleanup;
+    for (unsigned int index = 0; index < count; ++index) {
+        const char *name = NULL;
+        CUmodule owner = NULL;
+        CUfunction named = NULL;
+        int binary_version = 0;
+        if (!check(cuFuncGetName(&name, entries[index]), "cuFuncGetName") ||
+            !name || !name[0] ||
+            !check(cuFuncGetModule(&owner, entries[index]), "cuFuncGetModule") ||
+            owner != module ||
+            !check(cuModuleGetFunction(&named, module, name), "cuModuleGetFunction") ||
+            named != entries[index] ||
+            !check(cuFuncGetAttribute(&binary_version, CU_FUNC_ATTRIBUTE_BINARY_VERSION,
+                                      named), "cuFuncGetAttribute(BINARY_VERSION)") ||
+            binary_version != target) {
+            fprintf(stderr, "invalid entry %u (%s), binary version %d, expected %d\n",
+                    index, name ? name : "unknown", binary_version, target);
+            goto cleanup;
+        }
+    }
+    *total_functions += count;
+    passed = 1;
+cleanup:
+    free(entries);
+    if (module && !check(cuModuleUnload(module), "cuModuleUnload"))
+        passed = 0;
+    if (!passed)
+        fprintf(stderr, "FAIL module import or enumeration for %s\n", path);
+    return passed;
+}
+
 int main(int argc, char **argv)
 {
     CUdevice device = 0;
@@ -74,11 +118,13 @@ int main(int argc, char **argv)
     unsigned int count = UINT32_MAX;
     int passed = 0;
 
-    if (argc != 2) {
-        fprintf(stderr, "usage: %s vector_add.sm_86.cubin\n", argv[0]);
+    const int catalog = argc >= 2 && strcmp(argv[1], "--catalog") == 0;
+    if (catalog ? argc < 3 : argc != 2) {
+        fprintf(stderr, "usage: %s vector_add.sm_86.cubin | --catalog image.cubin [...]\n",
+                argv[0]);
         return EXIT_FAILURE;
     }
-    if (!read_image(argv[1], &image, &image_size)) {
+    if (!catalog && !read_image(argv[1], &image, &image_size)) {
         perror(argv[1]);
         goto cleanup;
     }
@@ -86,8 +132,27 @@ int main(int argc, char **argv)
         !check(cuDeviceGet(&device, 0), "cuDeviceGet") ||
         !check(cuDevicePrimaryCtxRetain(&context, device),
                "cuDevicePrimaryCtxRetain") ||
-        !check(cuCtxSetCurrent(context), "cuCtxSetCurrent") ||
-        !check(cuModuleLoadData(&module, image), "cuModuleLoadData"))
+        !check(cuCtxSetCurrent(context), "cuCtxSetCurrent"))
+        goto cleanup;
+
+    if (catalog) {
+        int major = 0, minor = 0;
+        size_t total_functions = 0;
+        if (!check(cuDeviceGetAttribute(&major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
+                                        device), "compute capability major") ||
+            !check(cuDeviceGetAttribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
+                                        device), "compute capability minor"))
+            goto cleanup;
+        const int target = major * 10 + minor;
+        int loaded = 0;
+        for (int index = 2; index < argc; ++index)
+            loaded += check_module(argv[index], target, &total_functions);
+        passed = loaded == argc - 2;
+        printf("%s sm_%d module import and enumeration: %d/%d images, %zu kernel entries\n",
+               passed ? "PASS" : "FAIL", target, loaded, argc - 2, total_functions);
+        goto cleanup;
+    }
+    if (!check(cuModuleLoadData(&module, image), "cuModuleLoadData"))
         goto cleanup;
 
     if (!check_resolver("cuModuleGetFunctionCount", 12040,

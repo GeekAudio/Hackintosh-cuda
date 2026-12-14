@@ -203,12 +203,24 @@ main(void)
                       3, 1.0e-6f))
         goto cleanup;
 
-    if (cublasSgemm_v2(handle, CUBLAS_OP_N, CUBLAS_OP_N,
-                       0, 0, 0, &alpha_gemv, NULL, 1, NULL, 1,
-                       &beta_gemv, NULL, 1) != CUBLAS_STATUS_NOT_SUPPORTED) {
-        fprintf(stderr, "legacy GEMM accepted device pointer mode unexpectedly\n");
+    BLAS_TRY(cublasSgemm_v2(handle, CUBLAS_OP_N, CUBLAS_OP_N,
+                            0, 0, 0, device_alpha, NULL, 1, NULL, 1,
+                            device_beta, NULL, 1));
+    if (cublasSgemm_v2(handle, CUBLAS_OP_N, CUBLAS_OP_N, 3, 1, 2,
+                       &alpha_gemv, device_a, 5, device_x, 2,
+                       device_beta, device_y, 3) != CUBLAS_STATUS_INVALID_VALUE) {
+        fprintf(stderr, "SGEMM accepted a host scalar in device pointer mode\n");
         goto cleanup;
     }
+    CUDA_TRY(cudaMemcpy(device_y, initial_y_device, sizeof(initial_y_device),
+                        cudaMemcpyHostToDevice));
+    BLAS_TRY(cublasSgemm_v2(handle, CUBLAS_OP_N, CUBLAS_OP_N, 3, 1, 2,
+                            device_alpha, device_a, 5, device_x, 2,
+                            device_beta, device_y, 3));
+    STREAM_SYNC("stream sync after device-scalar SGEMM");
+    CUDA_TRY(cudaMemcpy(actual, device_y, sizeof(initial_y_device), cudaMemcpyDeviceToHost));
+    if (!check_values("device-scalar SGEMM", actual, expected_y_device, 3, 1.0e-6f))
+        goto cleanup;
     if (cublasStrsmBatched(handle, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER,
                            CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT, 1, 1,
                            &alpha_gemv, NULL, 1, NULL, 1, 1) !=
@@ -235,6 +247,6 @@ cleanup:
         (void)cudaFree(device_x);
     if (!passed)
         return EXIT_FAILURE;
-    puts("cuBLAS SAXPY, SSCAL, and SGEMV checks passed");
+    puts("PASS cuBLAS SAXPY, SSCAL, SGEMV and device-scalar SGEMM");
     return EXIT_SUCCESS;
 }

@@ -6,7 +6,7 @@ PTX=${1:-"$SCRIPT_DIR/bn_finalize_f32.ptx"}
 CUBIN=${2:-"$SCRIPT_DIR/bn_finalize_f32.sm_86.cubin"}
 VERIFY_CUBIN="$SCRIPT_DIR/../cublaslt/verify_cubin.py"
 EXPECTED_PTX_SHA256=da842c5b71e9019bc033b668c7957d5d333d2b3326421c066c4ebd153e05c0a4
-EXPECTED_CUBIN_SHA256=66467f7a4dd5c38ff3297f67a49401bc2797ccc494acf18a41a3bbaa58948662
+EXPECTED_CUBIN_SHA256=000c67da332511e501daebd4092347b7fda440f28f9de9fdadcd6148f49d63dd
 
 if grep -Eq '^[[:space:]]*\.local([[:space:]]|$)|%SP|\b(ld|st|cvta)\.local\b' "$PTX"; then
   echo "PTX contains local-memory/stack storage" >&2

@@ -86,9 +86,9 @@ fixture=./cuda/kernels/cudnn/conv_bias
 
 ## Softmax forward and backward
 
-`nvk_cudnn_softmax_v2` takes one 160-byte parameter block by value. Each block of 256 threads reduces one INSTANCE or CHANNEL group. Forward subtracts the group maximum before computing the exponential sum. LOG returns the shifted input minus the log of that sum. Given forward output `y` and incoming gradient `dy`, backward computes `y * (dy - sum(y * dy))` for ordinary Softmax and `dy - exp(y) * sum(dy)` for LOG. The host accepts rank-4 FP32, FP16, and BF16 descriptors with independent element strides. Reduction and scaling use FP32, and narrow outputs round to nearest even. Zero beta skips the destination read.
+`nvk_cudnn_softmax_v2` takes one 160-byte parameter block by value. Each block of 256 threads reduces one INSTANCE or CHANNEL group. Forward subtracts the group maximum before computing the exponential sum. LOG returns the shifted input minus the log of that sum. Given forward output `y` and incoming gradient `dy`, backward computes `y * (dy - sum(y * dy))` for ordinary Softmax and `dy - exp(y) * sum(dy)` for LOG. The legacy API accepts FP32, FP16 and BF16 descriptors of rank 4 through 8. Rank 5 keeps independent D, H and W strides. Higher ranks fold packed spatial axes into W after checking each descriptor, including channels-last layouts and singleton dimensions. Reduction and scaling use FP32, and narrow outputs round to nearest even. Zero beta skips the destination read.
 
-The checked-in PTX and cubin reproduced byte-for-byte with Apple Clang 21.0.0 (clang-2100.1.1.101), NVPTX-enabled LLVM `llc` 22.1.8, and NVIDIA nvJitLink 12.9.86. From the repository root, select those compiler executables when rebuilding.
+The checked-in PTX and cubin reproduced byte-for-byte with Apple Clang 21.0.0 (clang-2100.1.1.101), NVPTX-enabled LLVM `llc` 22.1.8, and NVIDIA nvJitLink 12.9.86 with the SDK’s position-independent `sm_86` default. From the repository root, select those compiler executables when rebuilding.
 
 ```sh
 CLANG=/usr/bin/clang LLC=/path/to/llvm-22/bin/llc ./cuda/kernels/cudnn/build_softmax_ptx.sh
@@ -98,7 +98,7 @@ CLANG=/usr/bin/clang LLC=/path/to/llvm-22/bin/llc ./cuda/kernels/cudnn/build_sof
 | File | SHA-256 |
 | --- | --- |
 | `softmax_f32.ptx` | `56bfa5842e3d8324b5b115e50e6718f2fe2efde60da5e6af52dd106573a10d97` |
-| `softmax_f32.sm_86.cubin` | `62bbe934e2f82018a49eca5714f460ed2de4013f0e62fc221f874708818460ee` |
+| `softmax_f32.sm_86.cubin` | `b8f59378c4055f3fe52ad97d617303f42a0add4a952dfe8b63bd946c182cd966` |
 
 The `nvk_cudnn_graph_softmax_fwd_v1` entry takes a 232-byte parameter block
 describing rank-four score and probability tensors and up to three FP32 row
@@ -232,7 +232,7 @@ SHA-256:
 
 - Activation CUDA C: `960913d6e0eac96654b4049c35550f3f5818d961a8b2685e3b4e904cb06c58a5`
 - Activation PTX: `5c4d924d7e87065baae84bae90d105ce8ffd11f18d7d6646f14f679ff15436d2`
-- Activation sm_86 cubin: `074df03dbf9f62c356b7e6f2b094f1394a587c6d4e9c07cfd847a035d4c0da16`
+- Activation sm_86 cubin: `5d8d1b0b1778213bc5f4eb1092b6510c0c0cb5d901acf84b8f87fd5cffff9976`
 - Activation ABI header: `0e533c739ad007b57c91c7aa813976b29db6d9cca99f090f6c40f134b0793ec0`
 - Rank-5 activation ABI header: `093d5985ce5549a2f94ba62c37afa2253bb31992fffa45c5760ca3cccb9a9764`
 
@@ -434,4 +434,4 @@ execution remains a separate validation gate.
 | File | SHA-256 |
 | --- | --- |
 | `bn_finalize_f32.ptx` | `da842c5b71e9019bc033b668c7957d5d333d2b3326421c066c4ebd153e05c0a4` |
-| `bn_finalize_f32.sm_86.cubin` | `66467f7a4dd5c38ff3297f67a49401bc2797ccc494acf18a41a3bbaa58948662` |
+| `bn_finalize_f32.sm_86.cubin` | `000c67da332511e501daebd4092347b7fda440f28f9de9fdadcd6148f49d63dd` |

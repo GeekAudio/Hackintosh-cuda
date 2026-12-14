@@ -2,6 +2,7 @@
  * the repository's ELF loader. */
 #include "elfhost.h"
 #include "../cubin_elf.h"
+#include "nvjitlink_pic.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -782,10 +783,12 @@ static int link_inputs(const char *library_path, const char *directory,
     if (!initialize_nvjitlink_api(library_path))
         return 2;
 
-    const char *options[5];
+    const char *options[6];
     char max_registers_option[48];
     size_t option_count = 0;
     options[option_count++] = arch_option;
+    if (nvk_nvjitlink_default_pic(options, option_count))
+        options[option_count++] = NVK_NVJITLINK_PIC_OPTION;
     if (verbose)
         options[option_count++] = "-verbose";
     if (generate_debug_info)
@@ -856,7 +859,7 @@ static int link_ptx_kernels_used(const char *library_path,
     }
 
     size_t option_count = names.count + 2u;
-    options = calloc(option_count, sizeof(*options));
+    options = calloc(option_count + 1u, sizeof(*options));
     owned_options = calloc(names.count, sizeof(*owned_options));
     if (!options || !owned_options) {
         fprintf(stderr, "ptxjit: out of memory building nvJitLink options\n");
@@ -885,6 +888,9 @@ static int link_ptx_kernels_used(const char *library_path,
                names.items[index], name_size + 1u);
         options[index + 2u] = owned_options[index];
     }
+
+    if (nvk_nvjitlink_default_pic(options, option_count))
+        options[option_count++] = NVK_NVJITLINK_PIC_OPTION;
 
     link_input input = {
         .type = JL_INPUT_PTX,

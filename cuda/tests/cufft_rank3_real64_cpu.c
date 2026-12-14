@@ -59,6 +59,8 @@ static int check_workspace(int z_size, int batch_count)
     const int forward_output[3] = {x_size, y_size, half_z};
     const int inverse_input[3] = {x_size, y_size, half_z};
     const int inverse_output[3] = {x_size, y_size, z_size};
+    const int invalid_forward_input[3] = {x_size, y_size, z_size - 1};
+    const int invalid_forward_output[3] = {x_size, y_size, half_z - 1};
     struct nvk_cufft_rank3_geometry geometry;
     cufftResult status = nvk_cufft_rank3_geometry(
         dimensions, batch_count, sizeof(cufftDoubleComplex), &geometry);
@@ -98,8 +100,23 @@ static int check_workspace(int z_size, int batch_count)
     status = nvk_cufft_estimate_many(
         3, dimensions, forward_input, 1, volume,
         inverse_output, 1, volume, CUFFT_D2Z, batch_count, &work_bytes);
-    if (!expect_estimate(status, CUFFT_NOT_SUPPORTED, work_bytes, 0,
-                         "rank-3 D2Z incorrect packed embed"))
+    if (!expect_estimate(status, CUFFT_SUCCESS, work_bytes, workspace_bytes,
+                         "rank-3 D2Z padded frequency embed"))
+        ok = 0;
+    work_bytes = SIZE_MAX;
+    status = nvk_cufft_estimate_many(
+        3, dimensions, invalid_forward_input, 1, volume,
+        forward_output, 1, packed_volume, CUFFT_D2Z, batch_count, &work_bytes);
+    if (!expect_estimate(status, CUFFT_INVALID_SIZE, work_bytes, 0,
+                         "rank-3 D2Z undersized input embed"))
+        ok = 0;
+    work_bytes = SIZE_MAX;
+    status = nvk_cufft_estimate_many(
+        3, dimensions, forward_input, 1, volume,
+        invalid_forward_output, 1, packed_volume, CUFFT_D2Z, batch_count,
+        &work_bytes);
+    if (!expect_estimate(status, CUFFT_INVALID_SIZE, work_bytes, 0,
+                         "rank-3 D2Z undersized frequency embed"))
         ok = 0;
     (void)packed_count;
     return ok;

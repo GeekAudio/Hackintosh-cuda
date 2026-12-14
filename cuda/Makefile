@@ -195,7 +195,6 @@ DNN_LEGACY_TESTS = $(addprefix $(OUT)/,cudnn_metadata cudnn_transform_tensor cud
 DNN_LEGACY_TESTS += $(OUT)/cudnn_im2col $(OUT)/cudnn_normalization $(OUT)/cudnn_derive_filter_regression $(OUT)/cudnn_rnn_descriptor
 DNN_LEGACY_TESTS += $(OUT)/cudnn_batchnorm_inference_mixed_gpu
 DNN_LEGACY_TESTS += $(OUT)/cudnn_spatial_transformer_gpu $(OUT)/cudnn_runtime_error
-DNN_LEGACY_TESTS += $(OUT)/cudnn_divnorm_cpu_oracle $(OUT)/cudnn_divnorm_gpu
 DNN_LEGACY_TESTS += $(OUT)/cudnn_gnn_agg_simple_cuda $(OUT)/cudnn_gnn_agg_maxmin_cuda $(OUT)/cudnn_ctc_gpu_regression
 DNN_LEGACY_TESTS += $(OUT)/cudnn_reorder_filter_gpu
 DNN_LEGACY_TESTS += $(OUT)/cudnn_causal_conv1d_gpu_regression $(OUT)/cudnn_causal_conv1d_nwh_gpu_regression
@@ -254,7 +253,7 @@ all: $(OUT)/cusolver_gesvd_gpu
 all: $(OUT)/cusolver_complex_gesvd_gpu
 all: $(OUT)/driver_vmm $(OUT)/runtime_graph_dependencies $(OUT)/graph_dot $(OUT)/fft_xt_workarea $(OUT)/cufft_xt_low_precision
 all: $(OUT)/cufft_xt_size_many
-all: $(DNN_LEGACY_TESTS)
+all: $(DNN_LEGACY_TESTS) $(OUT)/cudnn_divnorm_cpu_oracle $(OUT)/cudnn_divnorm_gpu
 all: $(OUT)/cudnn_folded_conv_backward_data_probe $(OUT)/cudnn_conv2d_backward_fft_gpu
 all: $(OUT)/cusparse_legacy_gpu $(OUT)/cusparse_sddmm_gpu $(OUT)/cusparse_legacy_sort_gpu
 all: $(OUT)/cudnn_graph_cuda
@@ -707,7 +706,7 @@ $(CUPTI): Makefile $(CUPTI_SOURCES) $(CUPTI_HEADERS) cuda_subset.h cupti/public_
 $(OUT)/libcupti.dylib: $(CUPTI)
 	ln -sfn libcupti_nvk.dylib "$@"
 
-$(NVJITLINK_WORKER): Makefile kernels/nvjitlink_worker.c nvjitlink_internal.h nvjitlink_wire.h kernels/nvvm_locale.c kernels/nvvm_locale.h $(ELF_HOST) $(ELF_HEADERS) | $(OUT)
+$(NVJITLINK_WORKER): Makefile kernels/nvjitlink_worker.c kernels/nvjitlink_pic.h nvjitlink_internal.h nvjitlink_wire.h kernels/nvvm_locale.c kernels/nvvm_locale.h $(ELF_HOST) $(ELF_HEADERS) | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I. -Iinclude -Ikernels -I../dlss -D_DARWIN_C_SOURCE -std=gnu11 $(WARNINGS) \
 	    kernels/nvjitlink_worker.c kernels/nvvm_locale.c $(ELF_HOST) -liconv -pthread $(LDFLAGS) -o "$@"
 
@@ -919,8 +918,15 @@ test-generic-address-spaces: $(OUT)/generic_address_spaces $(GENERIC_ADDRESS_KER
 test-driver-proc-address: $(OUT)/driver_proc_address
 	"$(OUT)/driver_proc_address" "$(KERNEL)"
 
+.PHONY: test-module-catalog
+test-module-catalog: $(OUT)/driver_module_introspection
+	"$(OUT)/driver_module_introspection" --catalog $(wildcard kernels/*.sm_$(KERNEL_CUBIN_SM).cubin kernels/*/*.sm_$(KERNEL_CUBIN_SM).cubin)
+
 test-link: $(OUT)/driver_link $(OUT)/ptxjit
 	"$(OUT)/driver_link"
+ifeq ($(KERNEL_SM),86)
+	"$(OUT)/driver_link" --require-pic-call
+endif
 	env -u NVK_CUDA_NVJITLINK "$(OUT)/driver_link" --expect-no-compiler
 
 test-external-call: $(OUT)/driver_link $(OUT)/ptxjit
@@ -1174,6 +1180,11 @@ $(OUT)/cudnn_forward $(OUT)/cudnn_backward $(OUT)/cudnn_softmax $(OUT)/cudnn_act
 
 $(OUT)/cudnn_graph_cuda: CUDNN_TEST_LIBS = -lcuda
 $(OUT)/cudnn_graph_cuda: $(OUT)/libcuda.dylib include/cuda.h
+
+$(OUT)/cudnn_softmax: tests/cudnn_test_float16.h $(DNN_KERNEL) $(DNN_SOFTMAX_KERNEL)
+.PHONY: test-cudnn-softmax
+test-cudnn-softmax: $(OUT)/cudnn_softmax
+	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_SOFTMAX_CUBIN="$(abspath $(DNN_SOFTMAX_KERNEL))" "$(OUT)/cudnn_softmax"
 
 $(OUT)/cudnn_rnn_lstm_f32_cuda: tests/cudnn_rnn_lstm_f32_cuda.c tests/cudnn_rnn_lstm_f32_oracle.c tests/cudnn_rnn_lstm_f32_oracle.h tests/cudnn_rnn_lstm_f32_test_data.h $(DNN_HEADERS) $(OUT)/libcudnn.dylib $(OUT)/libcudart.dylib $(DNN_RNN_LSTM_KERNEL)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" tests/cudnn_rnn_lstm_f32_oracle.c \
@@ -1558,7 +1569,7 @@ $(OUT)/library_streams: tests/library_streams.c include/cublas_v2.h include/libr
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcudart -lcublas -lcudnn $(LDFLAGS) -o "$@"
 
-$(OUT)/ptxjit: kernels/ptxjit.c cubin_elf.h $(ELF_HOST) $(ELF_HEADERS) | $(OUT)
+$(OUT)/ptxjit: kernels/ptxjit.c kernels/nvjitlink_pic.h cubin_elf.h $(ELF_HOST) $(ELF_HEADERS) | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I../dlss kernels/ptxjit.c $(ELF_HOST) -liconv $(LDFLAGS) -o "$@"
 
 $(OUT)/make_nvfatbin: tests/make_nvfatbin.c cubin_elf.h $(ELF_HOST) $(ELF_HEADERS) | $(OUT)
@@ -1616,7 +1627,7 @@ test-context-thread-state-host:
 	CC="$(CC)" sh tests/run_context_thread_state_host.sh
 
 test-stream-metadata-host:
-	CC="$(CC)" sh tests/run_stream_metadata_cpu.sh
+	CC="$(CC)" sh tests/run_stream_metadata_cpu.sh $(if $(OFFICIAL_CUDA_12_9_INCLUDE),"$(OFFICIAL_CUDA_12_9_INCLUDE)")
 
 $(OUT)/stream_capture_dependencies_cpu: tests/stream_capture_dependencies_cpu.c stream_capture_dependencies_internal.h cuda_subset.h | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -I. "$<" $(LDFLAGS) -o "$@"
@@ -1677,6 +1688,7 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	"$(OUT)/stream_metadata_identity_gpu_ptds"
 	"$(OUT)/driver_library" "$(KERNEL)" --lazy
 	"$(OUT)/driver_module_introspection" "$(KERNEL)"
+	$(MAKE) test-module-catalog
 	"$(OUT)/driver_library" "$(KERNEL)" --eager --file
 	"$(OUT)/runtime_library" "$(KERNEL)" --set-attribute
 	"$(OUT)/cuda_profiler_control"
@@ -1725,7 +1737,7 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEMM_GROUPED_CUBIN="$(abspath $(BLAS_GEMM_GROUPED_KERNEL))" "$(OUT)/cublas_gemm_grouped_gpu"
 	NVK_CUBLAS_GEMM_COMPLEX_CUBIN="$(abspath $(BLAS_GEMM_COMPLEX_KERNEL))" "$(OUT)/cublas_complex_gemm_gpu"
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEMM_BATCHED_EX_CUBIN="$(abspath $(BLAS_BATCHED_KERNEL))" "$(OUT)/cublas_gemm_batched_ex"
-	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEMM_BATCHED_EX_CUBIN="$(abspath $(BLAS_BATCHED_KERNEL))" NVK_CUBLAS_GEMM_BATCHED_WIDE_CUBIN="$(abspath $(BLAS_BATCHED_WIDE_KERNEL))" NVK_CUBLAS_GEMM_I8_CUBIN="$(abspath $(BLAS_GEMM_I8_KERNEL))" "$(OUT)/cublas_gemm_batched_wide_gpu"
+	$(MAKE) test-cublas-batched-wide
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_STRSM_BATCHED_CUBIN="$(abspath $(BLAS_STRSM_BATCHED_KERNEL))" "$(OUT)/cublas_strsm_batched"
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_VECTORS_CUBIN="$(abspath $(BLAS_VECTORS_KERNEL))" "$(OUT)/cublas_vectors"
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_VECTORS_DOUBLE_CUBIN="$(abspath $(BLAS_VECTORS_DOUBLE_KERNEL))" "$(OUT)/cublas_vectors_double"
@@ -1740,7 +1752,7 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	NVK_CUBLAS_LU_BATCHED_CUBIN="$(abspath $(BLAS_LU_BATCHED_KERNEL))" "$(OUT)/cublas_lu_batched_gpu"
 	NVK_CUBLASLT_GEMM_CUBIN="$(abspath $(BLASLT_KERNEL))" "$(OUT)/cublaslt_matmul"
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" "$(OUT)/cudnn_forward"
-	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_SOFTMAX_CUBIN="$(abspath $(DNN_SOFTMAX_KERNEL))" "$(OUT)/cudnn_softmax"
+	$(MAKE) test-cudnn-softmax
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_ACTIVATION_CUBIN="$(abspath $(DNN_ACTIVATION_KERNEL))" "$(OUT)/cudnn_activation"
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_BATCHNORM_CUBIN="$(abspath $(DNN_BATCHNORM_KERNEL))" NVK_CUDNN_BATCHNORM_TRAINING_CUBIN="$(abspath $(DNN_BATCHNORM_TRAINING_KERNEL))" "$(OUT)/cudnn_batchnorm"
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_BATCHNORM_TRAINING_CUBIN="$(abspath $(DNN_BATCHNORM_TRAINING_KERNEL))" "$(OUT)/cudnn_batchnorm_ex"

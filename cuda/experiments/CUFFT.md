@@ -168,4 +168,4 @@ SHA-256:
 - embedded layout ABI header `fft_embedded_abi.h`: `3859b103d13b14191286a2387840bf637614fbcc7d49d1367dfa1710bf14b78d`
 - low-precision ABI header `fft_lowp_abi.h`: `288d656f62de613bcb07379680f20e2117e5d34b1618156d8faae6a6a0ec4e0c`
 - PTX `fft_kernels.ptx`: `77a1d04750d14ce3811d7f8edd9b2b66e5ec9eda532358aa4a2840d378e8a0eb`
-- sm_86 cubin: `0ba575c62bee12bbed1bc72a0311376e782efcb956647ccf9f1ba3fa221fef15`
+- sm_86 cubin: `82300a59995f99f858a4514c30ca6a1bf4890cdeecac7022e944861c0a81d93a`
