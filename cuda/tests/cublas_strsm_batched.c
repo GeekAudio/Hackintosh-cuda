@@ -67,19 +67,20 @@ solution_value(int batch, int row, int column)
 static int
 run_case(cublasHandle_t handle, cudaStream_t stream,
          cublasSideMode_t side, cublasFillMode_t uplo,
-         cublasOperation_t trans, cublasDiagType_t diag)
+         cublasOperation_t trans, cublasDiagType_t diag, int device_mode)
 {
     const int order = side == CUBLAS_SIDE_LEFT ? kM : kN;
     const size_t a_stride = (size_t)kLda * (size_t)order + kGap;
     const size_t b_stride = (size_t)kLdb * (size_t)kN + kGap;
     const size_t a_elements = kBatch * a_stride;
     const size_t b_elements = kBatch * b_stride;
-    const float alpha = 0.625f;
+    const float host_alpha = 0.625f;
     float *host_a = NULL;
     float *host_b = NULL;
     float *actual_b = NULL;
     float *device_a = NULL;
     float *device_b = NULL;
+    float *device_alpha_storage = NULL;
     const float *host_a_array[kBatch];
     float *host_b_array[kBatch];
     const float **device_a_array = NULL;
@@ -123,7 +124,7 @@ run_case(cublasHandle_t handle, cudaStream_t stream,
                     for (int inner = 0; inner < kM; ++inner)
                         value += op_value(batch, uplo, diag, trans, row, inner) *
                                  solution_value(batch, inner, column);
-                    b[row + (size_t)column * kLdb] = value / alpha;
+                    b[row + (size_t)column * kLdb] = value / host_alpha;
                 }
             }
         } else {
@@ -133,7 +134,7 @@ run_case(cublasHandle_t handle, cudaStream_t stream,
                     for (int inner = 0; inner < kN; ++inner)
                         value += solution_value(batch, row, inner) *
                                  op_value(batch, uplo, diag, trans, inner, column);
-                    b[row + (size_t)column * kLdb] = value / alpha;
+                    b[row + (size_t)column * kLdb] = value / host_alpha;
                 }
             }
         }
@@ -146,6 +147,8 @@ run_case(cublasHandle_t handle, cudaStream_t stream,
     CUDA_TRY(cudaMalloc((void **)&device_b, b_elements * sizeof(*device_b)));
     CUDA_TRY(cudaMalloc((void **)&device_a_array, kBatch * sizeof(*device_a_array)));
     CUDA_TRY(cudaMalloc((void **)&device_b_array, kBatch * sizeof(*device_b_array)));
+    if (device_mode)
+        CUDA_TRY(cudaMalloc((void **)&device_alpha_storage, sizeof(host_alpha)));
 
     for (int batch = 0; batch < kBatch; ++batch) {
         host_a_array[batch] = device_a + (size_t)batch * a_stride;
@@ -157,13 +160,31 @@ run_case(cublasHandle_t handle, cudaStream_t stream,
                         kBatch * sizeof(*device_a_array), cudaMemcpyHostToDevice));
     CUDA_TRY(cudaMemcpy(device_b_array, host_b_array,
                         kBatch * sizeof(*device_b_array), cudaMemcpyHostToDevice));
+    if (device_mode) {
+        CUDA_TRY(cudaMemcpy(device_alpha_storage, &host_alpha, sizeof(host_alpha),
+                            cudaMemcpyHostToDevice));
+    }
 
-    if (!check_blas(cublasStrsmBatched(handle, side, uplo, trans, diag,
-                                       kM, kN, &alpha,
+    if (!check_blas(cublasSetPointerMode_v2(
+                        handle, device_mode ? CUBLAS_POINTER_MODE_DEVICE
+                                            : CUBLAS_POINTER_MODE_HOST),
+                    "set STRSM pointer mode") ||
+        !check_blas(cublasStrsmBatched(handle, side, uplo, trans, diag,
+                                       kM, kN, device_mode ? device_alpha_storage : &host_alpha,
                                        device_a_array, kLda,
                                        device_b_array, kLdb, kBatch),
                     "cublasStrsmBatched"))
         goto cleanup;
+    if (device_mode) {
+        if (cublasStrsmBatched(handle, side, uplo, trans, diag,
+                               kM, kN, &host_alpha,
+                               device_a_array, kLda,
+                               device_b_array, kLdb, kBatch) !=
+            CUBLAS_STATUS_INVALID_VALUE) {
+            fprintf(stderr, "STRSM device alpha pointer validation failed\n");
+            goto cleanup;
+        }
+    }
     CUDA_TRY(cudaStreamSynchronize(stream));
     CUDA_TRY(cudaMemcpy(actual_b, device_b, b_elements * sizeof(*actual_b),
                         cudaMemcpyDeviceToHost));
@@ -196,6 +217,102 @@ run_case(cublasHandle_t handle, cudaStream_t stream,
             }
     }
 
+    if (device_mode && side == CUBLAS_SIDE_LEFT &&
+        uplo == CUBLAS_FILL_MODE_UPPER && trans == CUBLAS_OP_N &&
+        diag == CUBLAS_DIAG_NON_UNIT) {
+        cudaGraph_t graph = NULL;
+        cudaGraphExec_t executable = NULL;
+        size_t node_count = 0;
+        if (!check_cuda(cudaMemcpy(device_b, host_b, b_elements * sizeof(*host_b),
+                                   cudaMemcpyHostToDevice), "restore B before capture"))
+            goto cleanup;
+        if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal) != cudaSuccess) {
+            fprintf(stderr, "STRSM device-alpha graph begin-capture failed\n");
+            goto cleanup;
+        }
+        if (!check_blas(cublasStrsmBatched(handle, side, uplo, trans, diag,
+                                           kM, kN, device_alpha_storage,
+                                           device_a_array, kLda,
+                                           device_b_array, kLdb, kBatch),
+                        "capture device-alpha STRSM"))
+            goto cleanup_capture;
+        {
+            cudaError_t capture_status = cudaStreamEndCapture(stream, &graph);
+            if (capture_status != cudaSuccess) {
+                fprintf(stderr, "STRSM graph end-capture failed: %s\n",
+                        cudaGetErrorName(capture_status));
+                goto cleanup_graph;
+            }
+        }
+        if (!check_cuda(cudaGraphGetNodes(graph, NULL, &node_count),
+                        "cudaGraphGetNodes(STRSM)") || node_count != 1 ||
+            !check_cuda(cudaGraphInstantiate(&executable, graph, 0),
+                        "cudaGraphInstantiate(STRSM)") ||
+            !check_cuda(cudaGraphDestroy(graph), "cudaGraphDestroy(STRSM)"))
+            goto cleanup_graph;
+        graph = NULL;
+
+        for (int replay = 0; replay < 2; ++replay) {
+            const float alpha_value = replay == 0 ? host_alpha : 0.0f;
+            if (!check_cuda(cudaMemcpy(device_alpha_storage, &alpha_value,
+                                       sizeof(alpha_value), cudaMemcpyHostToDevice),
+                            "update device alpha before replay") ||
+                !check_cuda(cudaMemcpy(device_b, host_b,
+                                       b_elements * sizeof(*host_b),
+                                       cudaMemcpyHostToDevice),
+                            "restore B before graph replay") ||
+                !check_cuda(cudaGraphLaunch(executable, stream),
+                            "cudaGraphLaunch(STRSM)") ||
+                !check_cuda(cudaStreamSynchronize(stream),
+                            "cudaStreamSynchronize(STRSM replay)") ||
+                !check_cuda(cudaMemcpy(actual_b, device_b,
+                                       b_elements * sizeof(*actual_b),
+                                       cudaMemcpyDeviceToHost),
+                            "read B after graph replay"))
+                goto cleanup_graph;
+            for (int batch = 0; batch < kBatch; ++batch) {
+                const float *b = actual_b + (size_t)batch * b_stride;
+                for (int column = 0; column < kN; ++column) {
+                    for (int row = 0; row < kM; ++row) {
+                        const float expected = replay == 0
+                            ? solution_value(batch, row, column) : 0.0f;
+                        const float value = b[row + (size_t)column * kLdb];
+                        if (!isfinite(value) || fabsf(value - expected) > kTolerance) {
+                            fprintf(stderr, "STRSM replay %d mismatch at batch=%d row=%d column=%d\n",
+                                    replay, batch, row, column);
+                            goto cleanup_graph;
+                        }
+                    }
+                    for (int row = kM; row < kLdb; ++row)
+                        if (b[row + (size_t)column * kLdb] != kGuard) {
+                            fprintf(stderr, "STRSM replay overwrote B padding\n");
+                            goto cleanup_graph;
+                        }
+                }
+                for (size_t index = (size_t)kLdb * kN; index < b_stride; ++index)
+                    if (b[index] != kGuard) {
+                        fprintf(stderr, "STRSM replay overwrote a B batch gap\n");
+                        goto cleanup_graph;
+                    }
+            }
+        }
+        if (!check_cuda(cudaGraphExecDestroy(executable),
+                        "cudaGraphExecDestroy(STRSM)"))
+            goto cleanup;
+        puts("PASS STRSM device-scalar graph replay, changed alpha, guards and pointer validation");
+        passed = 1;
+        goto cleanup;
+
+cleanup_capture:
+        (void)cudaStreamEndCapture(stream, &graph);
+cleanup_graph:
+        if (executable)
+            (void)cudaGraphExecDestroy(executable);
+        if (graph)
+            (void)cudaGraphDestroy(graph);
+        goto cleanup;
+    }
+
     passed = 1;
 cleanup:
     if (device_b_array)
@@ -204,6 +321,8 @@ cleanup:
         (void)cudaFree(device_a_array);
     if (device_b)
         (void)cudaFree(device_b);
+    if (device_alpha_storage)
+        (void)cudaFree(device_alpha_storage);
     if (device_a)
         (void)cudaFree(device_a);
     free(actual_b);
@@ -309,7 +428,11 @@ main(void)
                     if (!run_case(handle, stream, (cublasSideMode_t)side,
                                   (cublasFillMode_t)uplo,
                                   (cublasOperation_t)trans,
-                                  (cublasDiagType_t)diag))
+                                  (cublasDiagType_t)diag, 0) ||
+                        !run_case(handle, stream, (cublasSideMode_t)side,
+                                  (cublasFillMode_t)uplo,
+                                  (cublasOperation_t)trans,
+                                  (cublasDiagType_t)diag, 1))
                         goto cleanup;
                 }
             }
@@ -333,6 +456,7 @@ cleanup:
     }
     if (!passed)
         return 1;
-    puts("PASS: cublasStrsmBatched left/right, upper/lower, N/T/C, unit/non-unit, batching and guards");
+    puts("PASS cublasStrsmBatched host/device scalars, left/right, upper/lower, "
+         "N/T/C, unit/non-unit, batch arrays, graph replay and guards");
     return 0;
 }

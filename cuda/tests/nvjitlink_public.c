@@ -42,7 +42,8 @@ static const char kCallerPtx[] =
     "{\n"
     "    .reg .pred %p<2>;\n"
     "    .reg .b32 %r<8>;\n"
-    "    .reg .b64 %rd<6>;\n"
+    "    .reg .b64 %rd<9>;\n"
+    "    .shared .align 4 .b8 scratch[512];\n"
     "    .param .b32 call_input;\n"
     "    .param .b32 call_result;\n"
     "    ld.param.u64 %rd1, [input];\n"
@@ -58,6 +59,12 @@ static const char kCallerPtx[] =
     "    add.s64 %rd4, %rd1, %rd3;\n"
     "    add.s64 %rd5, %rd2, %rd3;\n"
     "    ld.global.u32 %r6, [%rd4];\n"
+    "    @!%p1 cvta.shared::cta.u64 %rd6, scratch;\n"
+    "    mul.wide.u32 %rd7, %r4, 4;\n"
+    "    add.u64 %rd7, %rd6, %rd7;\n"
+    "    st.volatile.u32 [%rd7], %r6;\n"
+    "    cvta.to.shared.u64 %rd8, %rd7;\n"
+    "    ld.volatile.shared.u32 %r6, [%rd8];\n"
     "    st.param.b32 [call_input], %r6;\n"
     "    call.uni (call_result), nvk_link_transform, (call_input);\n"
     "    ld.param.b32 %r7, [call_result];\n"
@@ -74,7 +81,14 @@ static const char kCalleePtx[] =
     "    .param .b32 transform_input)\n"
     "{\n"
     "    .reg .b32 %r<3>;\n"
+    "    .reg .b64 %rd<5>;\n"
+    "    .local .align 8 .b8 slot[16];\n"
     "    ld.param.b32 %r1, [transform_input];\n"
+    "    cvta.local.u64 %rd2, slot + 8;\n"
+    "    st.volatile.u32 [%rd2], %r1;\n"
+    "    cvta.to.local.u64 %rd3, %rd2;\n"
+    "    cvta.local.u64 %rd4, %rd3;\n"
+    "    ld.volatile.u32 %r1, [%rd4];\n"
     "    mul.lo.u32 %r2, %r1, 3;\n"
     "    add.u32 %r2, %r2, 7;\n"
     "    st.param.b32 [transform_result], %r2;\n"
@@ -486,6 +500,11 @@ static int add_relative_ptx_file(nvJitLinkHandle handle,
         fprintf(stderr, "cannot restore current directory after AddFile: %s\n",
                 strerror(restore_errno));
         return 0;
+    }
+    if (status != NVJITLINK_SUCCESS) {
+        LinkDiagnostics diagnostics;
+        if (get_diagnostics(handle, &diagnostics))
+            print_diagnostics(&diagnostics);
     }
     return require_link(status, "nvJitLinkAddFile(relative callee PTX)");
 }

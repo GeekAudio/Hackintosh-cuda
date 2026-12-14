@@ -2,8 +2,9 @@
 
 #include <stdint.h>
 
-extern "C" __global__ void
-nvk_cublas_strsm_batched(nvk_cublas_strsm_batched_params params)
+static __device__ __forceinline__ void
+nvk_cublas_strsm_batched_solve(const nvk_cublas_strsm_batched_params &params,
+                               const float alpha)
 {
     const uint32_t order = params.side == 0 ? params.m : params.n;
     const uint32_t rhs_count = params.side == 0 ? params.n : params.m;
@@ -24,7 +25,7 @@ nvk_cublas_strsm_batched(nvk_cublas_strsm_batched_params params)
     const bool effective_upper = (params.uplo == 1) ^ transpose_a;
     const bool unit_diagonal = params.diag == 1;
 
-    if (params.alpha == 0.0f) {
+    if (alpha == 0.0f) {
         for (uint32_t i = 0; i < order; ++i) {
             const uint64_t b_index = params.side == 0
                 ? (uint64_t)i + (uint64_t)rhs * params.ldb
@@ -39,7 +40,7 @@ nvk_cublas_strsm_batched(nvk_cublas_strsm_batched_params params)
         const uint64_t b_i = params.side == 0
             ? (uint64_t)i + (uint64_t)rhs * params.ldb
             : (uint64_t)rhs + (uint64_t)i * params.ldb;
-        float value = params.alpha * ((float *)(uintptr_t)b)[b_i];
+        float value = alpha * ((float *)(uintptr_t)b)[b_i];
 
         if (effective_upper) {
             for (uint32_t j = i + 1u; j < order; ++j) {
@@ -71,4 +72,17 @@ nvk_cublas_strsm_batched(nvk_cublas_strsm_batched_params params)
         }
         ((float *)(uintptr_t)b)[b_i] = value;
     }
+}
+
+extern "C" __global__ void
+nvk_cublas_strsm_batched(nvk_cublas_strsm_batched_params params)
+{
+    nvk_cublas_strsm_batched_solve(params, params.alpha);
+}
+
+extern "C" __global__ void
+nvk_cublas_strsm_batched_v2(nvk_cublas_strsm_batched_params_v2 params)
+{
+    const float alpha = ((const float *)(uintptr_t)params.alpha_address)[0];
+    nvk_cublas_strsm_batched_solve(params.base, alpha);
 }

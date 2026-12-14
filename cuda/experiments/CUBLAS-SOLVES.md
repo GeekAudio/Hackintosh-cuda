@@ -8,9 +8,12 @@ Archived development reference. See the [experiment index](README.md) for scope.
 hand side. The thread performs forward or backward substitution using the
 device-resident A and B pointer arrays, which are read in the handle's selected
 stream. FP32 supports left and right solves, upper and lower matrices, N/T/C
-operations, and unit or non-unit diagonals. The inverse operation is not
-scaled; STRSM applies the supplied `alpha` to B before solving, as specified
-by cuBLAS.
+operations, and unit or non-unit diagonals. The kernel scales B by `alpha`
+before solving. The 56-byte entry takes a host scalar by value. In device
+pointer mode the 64-byte `nvk_cublas_strsm_batched_v2` entry reads `alpha`
+from device memory at execution time, including during CUDA Graph replay.
+The RTX 3080 tests cover 24 combinations per pointer mode and a replay
+with zero `alpha`, with leading-dimension and batch-gap guards.
 
 The current kernel targets sm_86. It does not copy pointer-array entries to
 the host or use a CPU fallback. Callers must supply valid device matrices in

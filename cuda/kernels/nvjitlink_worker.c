@@ -12,6 +12,7 @@
 #include "../nvjitlink_internal.h"
 #include "../nvjitlink_wire.h"
 #include "nvjitlink_pic.h"
+#include "ptx_address_windows.h"
 #include "nvvm_locale.h"
 
 #include "../../dlss/elfhost.h"
@@ -77,6 +78,7 @@ struct nvjitlink_server {
     char **options;
     uint32_t option_count;
     bool options_are_null;
+    bool sm86;
     struct {
         void *data;
         char *name;
@@ -436,6 +438,8 @@ static bool process_open(int fd,
                               "nvJitLink options exceed transport limits");
         }
         total_options += option_size;
+        if (option && !strncmp(option, "-arch=", 6))
+            server->sm86 = !strcmp(option, "-arch=sm_86");
         server->options[index] = option;
     }
     if (!input_done(input)) {
@@ -518,6 +522,45 @@ static bool process_version(int fd,
     return sent;
 }
 
+static nvJitLinkResult add_owned_input(struct nvjitlink_server *server,
+                                      nvJitLinkInputType type, void *data,
+                                      size_t size, char *name)
+{
+    if (server->sm86 && type == NVJITLINK_INPUT_PTX && data) {
+        unsigned char *translation = NULL;
+        size_t translated_size;
+        if (!nvk_ptx_address_windows(data, size, NVK_NVJITLINK_MAX_INPUT_BYTES,
+                                     &translation, &translated_size)) {
+            free(data);
+            free(name);
+            return NVJITLINK_ERROR_INTERNAL;
+        }
+        if (translation) {
+            free(data);
+            data = translation;
+            size = translated_size;
+        }
+    }
+
+    if (size > NVK_NVJITLINK_MAX_TOTAL_INPUT_BYTES - server->retained_bytes) {
+        free(data);
+        free(name);
+        return NVJITLINK_ERROR_INVALID_INPUT;
+    }
+    nvJitLinkResult result = server->api.add_data(
+        server->handle, type, data, size, name);
+    if (result == NVJITLINK_SUCCESS) {
+        server->retained[server->input_count].data = data;
+        server->retained[server->input_count].name = name;
+        ++server->input_count;
+        server->retained_bytes += size;
+    } else {
+        free(data);
+        free(name);
+    }
+    return result;
+}
+
 static bool process_add_data(int fd,
                              struct nvjitlink_input *input,
                              struct nvjitlink_server *server)
@@ -573,22 +616,52 @@ static bool process_add_data(int fd,
                           NVK_NVJITLINK_WIRE_ERROR,
                           "nvJitLink AddData request has trailing bytes");
     }
-    nvJitLinkResult result = server->api.add_data(
-        server->handle, (nvJitLinkInputType)type, data, (size_t)wire_size,
-        name_is_null ? NULL : name);
-    if (result == NVJITLINK_SUCCESS) {
-        server->retained[server->input_count].data = data;
-        server->retained[server->input_count].name = name;
-        ++server->input_count;
-        name = NULL;
-        server->retained_bytes += (size_t)wire_size;
-    } else {
-        free(data);
-    }
-    free(name);
+    nvJitLinkResult result = add_owned_input(
+        server, (nvJitLinkInputType)type, data, (size_t)wire_size, name);
     return send_response(fd, NVK_NVJITLINK_WIRE_ADD_DATA,
                          NVK_NVJITLINK_WIRE_SUCCESS,
                          (int32_t)result, NULL, 0);
+}
+
+static nvJitLinkResult add_vendor_file(struct nvjitlink_server *server,
+                                       nvJitLinkInputType type, char *path)
+{
+    const nvJitLinkResult result = server->api.add_file(server->handle, type, path);
+    if (result == NVJITLINK_SUCCESS)
+        server->retained[server->input_count++].name = path;
+    else
+        free(path);
+    return result;
+}
+
+static nvJitLinkResult add_ptx_file(struct nvjitlink_server *server, char *path)
+{
+    struct stat info;
+    if (stat(path, &info) != 0 || !S_ISREG(info.st_mode))
+        return add_vendor_file(server, NVJITLINK_INPUT_PTX, path);
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return add_vendor_file(server, NVJITLINK_INPUT_PTX, path);
+    if (fstat(fileno(file), &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_size < 0 ||
+        (uint64_t)info.st_size >= NVK_NVJITLINK_MAX_INPUT_BYTES ||
+        (uint64_t)info.st_size >= NVK_NVJITLINK_MAX_TOTAL_INPUT_BYTES -
+                                   server->retained_bytes) {
+        fclose(file);
+        free(path);
+        return NVJITLINK_ERROR_INVALID_INPUT;
+    }
+    const size_t size = (size_t)info.st_size;
+    unsigned char *data = malloc(size + 1);
+    if (!data || fread(data, 1, size, file) != size) {
+        free(data);
+        free(path);
+        fclose(file);
+        return NVJITLINK_ERROR_INTERNAL;
+    }
+    fclose(file);
+    data[size] = '\0';
+    return add_owned_input(server, NVJITLINK_INPUT_PTX, data, size + 1, path);
 }
 
 static bool process_add_file(int fd,
@@ -611,15 +684,10 @@ static bool process_add_file(int fd,
                           NVK_NVJITLINK_WIRE_ERROR,
                           "nvJitLink input count exceeds transport limits");
     }
-    nvJitLinkResult result = server->api.add_file(
-        server->handle, (nvJitLinkInputType)type, is_null ? NULL : path);
-    if (result == NVJITLINK_SUCCESS) {
-        server->retained[server->input_count].data = NULL;
-        server->retained[server->input_count].name = path;
-        ++server->input_count;
-        path = NULL;
-    }
-    free(path);
+    const nvJitLinkResult result =
+        server->sm86 && type == NVJITLINK_INPUT_PTX && !is_null
+        ? add_ptx_file(server, path)
+        : add_vendor_file(server, (nvJitLinkInputType)type, path);
     return send_response(fd, NVK_NVJITLINK_WIRE_ADD_FILE,
                          NVK_NVJITLINK_WIRE_SUCCESS,
                          (int32_t)result, NULL, 0);

@@ -32,6 +32,7 @@ nvJitLink 同样从经过核验的用户缓存使用匹配的外部 NVIDIA 12.9.
 从解压后的开发 SDK 根目录运行以下命令。
 
   ./bin/vector_add ./cuda/kernels/vector_add.sm_86.cubin
+  ./bin/generic_address_spaces ./cuda/kernels/generic_address_spaces.sm_86.cubin both
   ./bin/function_resources ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/matmul ./cuda/kernels/macuda/gemm.sm_86.cubin
   ./bin/runtime_vector_add ./cuda/kernels/vector_add.sm_86.cubin
@@ -102,6 +103,7 @@ nvJitLink 同样从经过核验的用户缓存使用匹配的外部 NVIDIA 12.9.
   NVK_CUDNN_SOFTMAX_CUBIN=./cuda/kernels/cudnn/softmax_f32.sm_86.cubin ./bin/cudnn_softmax
   NVK_CUDNN_ACTIVATION_CUBIN=./cuda/kernels/cudnn/activation_f32.sm_86.cubin \
     ./bin/cudnn_activation
+  ./bin/cudnn_activation_rank5_gpu
   NVK_CUDNN_POOLING_CUBIN=./cuda/kernels/cudnn/pooling_f32.sm_86.cubin \
     NVK_CUDNN_RESAMPLE_CUBIN=./cuda/kernels/cudnn/resample_f32.sm_86.cubin \
     ./bin/cudnn_pooling
@@ -304,7 +306,8 @@ Clang 主机启动样本嵌入已检入的 NVIDIA - 生成的fatbin桶，并通�
 
 显式流向同一 NVK 计算队列提交内核，使用事件表达依赖和完成状态。读取结果前须等待事件或同步对应流。锁页内存传输、设备端复制和填充可按流排队。cudaHostRegister 支持普通、Portable 和 ReadOnly 主机内存。对普通主机内存，HtoD 在返回前将数据复制到上传暂存区，DtoH 在返回前完成下载。cudaHostGetDevicePointer 仅为 SDK 通过 cudaHostAlloc 分配、由 Vulkan 缓冲区支持的内存提供设备别名。
 
-cuFFT 支持 FP32 和 FP64 的批量复数和实数变换，实数原位变换须留出频域输出所需的填充。cuBLAS GEMM 支持 FP32、FP16 和 BF16，以及设备端批量矩阵指针数组。输出矩阵之间须避免重叠。SGEMM 验证了设备端 alpha 和 beta。FP32 cublasStrsmBatched 支持左侧或右侧、上三角或下三角、N/T/C 和单位或非单位对角线，在选定流内读取设备端矩阵指针数组。可参阅 tests/cublas_gemm_batched_ex.c、tests/cublas_strsm_batched.c 和 cuda/kernels/cublas/README.md。
+cuFFT 支持 FP32 和 FP64 的批量复数和实数变换，实数原位变换须留出频域输出所需的填充。cuBLAS GEMM 支持 FP32、FP16 和 BF16，以及设备端批量矩阵指针数组。输出矩阵之间须避免重叠。SGEMM 验证了设备端 alpha 和 beta。FP32 cublasStrsmBatched 支持左侧或右侧、上三角或下三角、N/T/C 和单位或非单位对角线，在指定流上读取设备端矩阵指针数组，支持主机和设备标量。设备指针模式在每次执行时读取 alpha，包括图重放。可参阅 tests/cublas_gemm_batched_ex.c、tests/cublas_strsm_batched.c 和 cuda/kernels/cublas/README.md。
+激活和张量工具测试包含六至八维 FP32、FP16、BF16 张量。超过五维时，激活和 Softmax 要求空间轴紧密排列。张量工具内核接受独立正步幅。
 
 cuDNN 支持 FP32、FP16 和 BF16 的二维及三维卷积、数据和滤波器梯度、偏置归约和池化。卷积采用 FP32 累加，支持正步幅数据及紧密排列的 OIHW、OHWI、OIDHW 和 ODHWI 滤波器。传统 v7 查询选择 FMA 算法，Find 和 FindEx 使用 GPU 事件计时，FindEx 会覆盖目标张量。传统 Softmax 支持 4 至 8 维张量的 INSTANCE 和 CHANNEL 前向、反向计算，超过 5 维时空间轴须紧密排列。批量归一化覆盖 4 维和 5 维张量。
 

@@ -199,9 +199,9 @@ CLANG=clang LLC=llc ./cuda/kernels/cudnn/build_pointwise_ptx.sh
 ## Legacy activation forward and backward
 
 `cudnnActivationForward` and `cudnnActivationBackward` execute sigmoid,
-ReLU, tanh, clipped ReLU, ELU and Swish on positive-stride rank-4 and rank-5
-tensors. Rank-5 calls use NCDHW-style five-axis descriptors and the same
-storage-type rules as rank-4 calls.
+ReLU, tanh, clipped ReLU, ELU and Swish on positive-stride tensors of ranks
+4–8. For ranks 6–8 the spatial axes must collapse to one constant stride.
+Singleton axes do not affect the offset. Interleaved channels are supported.
 FP32, FP16 and BF16 tensors use FP32 arithmetic, with round-to-nearest-even
 when writing FP16 or BF16.
 Clipped ReLU uses the descriptor's ceiling, ELU uses its alpha, and Swish
@@ -215,9 +215,10 @@ derivative at zero. Standalone IDENTITY remains unsupported.
 The `nvk_cudnn_activation_v3` entry takes one 144-byte parameter block by
 value, uses a flat 128-thread launch, and computes offsets from the four
 descriptor strides. It remains the rank-4 ABI. The `nvk_cudnn_activation_v4`
-entry takes a 160-byte parameter block and computes five-axis offsets for
-rank-5 descriptors. Both entries share the sm_86 image and the same 128-thread
-launch. Rebuild the image with the NVPTX backend and nvJitLink:
+entry takes 160 bytes for the rank-5 layout. Ranks 6–8 use the same entry
+with a flattened spatial index. Inputs and outputs may use distinct layouts.
+Both kernels use 128 threads per block. Rebuild the sm_86 image with NVPTX
+and nvJitLink.
 
 ```sh
 CLANG=clang LLC=llc ./cuda/kernels/cudnn/build_activation_ptx.sh
@@ -238,22 +239,29 @@ SHA-256:
 
 ## Legacy tensor transform
 
-`cudnnTransformTensor` keeps the original `nvk_cudnn_transform_tensor_v1`
-entry for rank-4 tensors with an 80-byte parameter block. The new
-`nvk_cudnn_transform_tensor_v2` entry accepts rank-5 tensors with a 96-byte
-parameter block. Both entries use a flat 128-thread launch, positive
-descriptor strides, FP32 arithmetic and FP32, FP16 or BF16 storage. The
-destination supports alpha/beta accumulation and source and destination
-spans are checked before submission.
+`cudnnTransformTensor` uses the 80-byte `nvk_cudnn_transform_tensor_v1`
+entry for rank 4, the 96-byte `nvk_cudnn_transform_tensor_v2` entry for
+rank 5 and the 136-byte `nvk_cudnn_transform_tensor_nd_v1` entry for ranks
+6–8. The ND entry also implements bit-preserving `cudnnSetTensor` and
+in-place `cudnnScaleTensor`. Each axis has an independent positive stride.
+The transform requires disjoint source and destination spans. All three
+entries use FP32 arithmetic for FP32, FP16 and BF16 storage, skip the old
+destination when beta is zero and use 128 threads per block.
 
-The two entries share the sm_86 image. Rebuild it with the NVPTX backend and
-nvJitLink using the same commands as the activation fixture above.
+Rebuild the shared sm_86 image with the transform scripts.
 
-SHA-256:
+```sh
+./cuda/kernels/cudnn/build_transform_tensor_ptx.sh
+./cuda/kernels/cudnn/build_transform_tensor_cubin.sh \
+  ./cuda/build/ptxjit /path/to/libnvJitLink.so.12
+```
 
-- Tensor transform CUDA C: `3b0873ea3c12dd57ebdb68e7bb3dfabf89dbf4fd8ff3a410421ee3b96a46bb72`
-- Tensor transform PTX: `f63514a1ddb0879bb9c6c96bc78d93b4d94449040d344ca13c247040edcb9f57`
-- Tensor transform sm_86 cubin: `3c0fd0560669a6dc2e00d39b8af7f777d7a39f1c4e0891edb18ed6602d8ba372`
+SHA-256
+
+- Tensor transform CUDA C `33eb423db77380502c833dff01b15e2166ece63d6c6f650f276bece693807836`
+- Tensor transform PTX `c51a500712b4d8d6a6ff87df860006a4b7ed3a7bd06913225bd585f2e0e7753c`
+- Tensor transform sm_86 cubin `65197b372905aebe7f94fd052badd117ccfd0a68cbdd19277c02b766681be580`
+- Rank-4 and ND tensor transform ABI header `a75e9dee51055e59b1edf836377e15ff57573a8bc87924fc41010904a30e4dc4`
 - Rank-5 tensor transform ABI header: `373fff6f227383f503f1661e7b93fef1f41be7859f0df604cecfbf5ca561dd74`
 
 ## Legacy batch normalization inference

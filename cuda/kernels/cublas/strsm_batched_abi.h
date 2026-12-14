@@ -20,11 +20,20 @@ typedef struct nvk_cublas_strsm_batched_params {
     float alpha;
 } nvk_cublas_strsm_batched_params;
 
+typedef struct nvk_cublas_strsm_batched_params_v2 {
+    nvk_cublas_strsm_batched_params base;
+    uint64_t alpha_address;
+} nvk_cublas_strsm_batched_params_v2;
+
 #if defined(__cplusplus)
 static_assert(sizeof(nvk_cublas_strsm_batched_params) == 56,
               "cuBLAS STRSM batched ABI size");
 static_assert(alignof(nvk_cublas_strsm_batched_params) == 8,
               "cuBLAS STRSM batched ABI alignment");
+static_assert(sizeof(nvk_cublas_strsm_batched_params_v2) == 64,
+              "cuBLAS STRSM batched v2 ABI size");
+static_assert(offsetof(nvk_cublas_strsm_batched_params_v2, alpha_address) == 56,
+              "cuBLAS STRSM batched v2 alpha address offset");
 #define NVK_CUBLAS_STRSM_ASSERT_OFFSET(field, value) \
     static_assert(offsetof(nvk_cublas_strsm_batched_params, field) == value, \
                   "cuBLAS STRSM batched ABI offset: " #field)
@@ -33,6 +42,10 @@ _Static_assert(sizeof(nvk_cublas_strsm_batched_params) == 56,
                "cuBLAS STRSM batched ABI size");
 _Static_assert(_Alignof(nvk_cublas_strsm_batched_params) == 8,
                "cuBLAS STRSM batched ABI alignment");
+_Static_assert(sizeof(nvk_cublas_strsm_batched_params_v2) == 64,
+               "cuBLAS STRSM batched v2 ABI size");
+_Static_assert(offsetof(nvk_cublas_strsm_batched_params_v2, alpha_address) == 56,
+               "cuBLAS STRSM batched v2 alpha address offset");
 #define NVK_CUBLAS_STRSM_ASSERT_OFFSET(field, value) \
     _Static_assert(offsetof(nvk_cublas_strsm_batched_params, field) == value, \
                    "cuBLAS STRSM batched ABI offset: " #field)

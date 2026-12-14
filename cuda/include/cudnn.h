@@ -689,7 +689,7 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSpatialTfSamplerBackward(
     const void *beta, const cudnnTensorDescriptor_t dx_desc, void *dx,
     const void *alpha_dgrid, const cudnnTensorDescriptor_t dy_desc,
     const void *dy, const void *grid, const void *beta_dgrid, void *dgrid);
-/* Legacy transform subset: rank-4 and rank-5 FP32/FP16/BF16 tensors with
+/* Legacy transform subset: rank-4 to rank-8 FP32/FP16/BF16 tensors with
  * matching dimensions and data type. Source/destination strides may differ,
  * but their device-memory ranges must not overlap. Scaling parameters are
  * host floats. */
@@ -731,58 +731,11 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnAddTensor(
     cudnnHandle_t handle, const void *alpha,
     const cudnnTensorDescriptor_t a_desc, const void *a,
     const void *beta, const cudnnTensorDescriptor_t c_desc, void *c);
+/* Set and scale support rank-4 to rank-8 FP32, FP16 and BF16 tensors. */
 CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnScaleTensor(
     cudnnHandle_t handle, const cudnnTensorDescriptor_t y_desc, void *y,
     const void *alpha);
 /* value is a host scalar with the storage type specified by y_desc. */
-CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSetTensor(
-    cudnnHandle_t handle, const cudnnTensorDescriptor_t y_desc, void *y,
-    const void *value);
-/* Legacy transform subset: rank-4 and rank-5 FP32/FP16/BF16 tensors with
- * matching dimensions and data type. Source/destination strides may differ,
- * but their device-memory ranges must not overlap. Scaling parameters are
- * host floats. */
-CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnTransformTensor(
-    cudnnHandle_t handle, const void *alpha,
-    const cudnnTensorDescriptor_t xDesc, const void *x, const void *beta,
-    const cudnnTensorDescriptor_t yDesc, void *y);
-CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnTransformFilter(
-    cudnnHandle_t handle,
-    const cudnnTensorTransformDescriptor_t transform_desc,
-    const void *alpha, const cudnnFilterDescriptor_t src_desc,
-    const void *src_data, const void *beta,
-    const cudnnFilterDescriptor_t dest_desc, void *dest_data);
-CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnCreateTensorTransformDescriptor(
-    cudnnTensorTransformDescriptor_t *transform_desc);
-CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSetTensorTransformDescriptor(
-    cudnnTensorTransformDescriptor_t transform_desc, const uint32_t nb_dims,
-    const cudnnTensorFormat_t dest_format, const int32_t pad_before[],
-    const int32_t pad_after[], const uint32_t fold[],
-    const cudnnFoldingDirection_t direction);
-CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnGetTensorTransformDescriptor(
-    cudnnTensorTransformDescriptor_t transform_desc,
-    uint32_t nb_dims_requested, cudnnTensorFormat_t *dest_format,
-    int32_t pad_before[], int32_t pad_after[], uint32_t fold[],
-    cudnnFoldingDirection_t *direction);
-CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnDestroyTensorTransformDescriptor(
-    cudnnTensorTransformDescriptor_t transform_desc);
-CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnInitTransformDest(
-    const cudnnTensorTransformDescriptor_t transform_desc,
-    const cudnnTensorDescriptor_t src_desc,
-    cudnnTensorDescriptor_t dest_desc, size_t *dest_size_in_bytes);
-CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnTransformTensorEx(
-    cudnnHandle_t handle,
-    const cudnnTensorTransformDescriptor_t transform_desc,
-    const void *alpha, const cudnnTensorDescriptor_t src_desc,
-    const void *src_data, const void *beta,
-    const cudnnTensorDescriptor_t dest_desc, void *dest_data);
-CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnAddTensor(
-    cudnnHandle_t handle, const void *alpha,
-    const cudnnTensorDescriptor_t a_desc, const void *a,
-    const void *beta, const cudnnTensorDescriptor_t c_desc, void *c);
-CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnScaleTensor(
-    cudnnHandle_t handle, const cudnnTensorDescriptor_t y_desc, void *y,
-    const void *alpha);
 CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnSetTensor(
     cudnnHandle_t handle, const cudnnTensorDescriptor_t y_desc, void *y,
     const void *value);
@@ -1061,7 +1014,8 @@ cudnnDropoutBackward(cudnnHandle_t handle,
                      const cudnnTensorDescriptor_t dx_desc, void *dx,
                      void *reserve_space,
                      size_t reserve_space_size_in_bytes);
-/* The NVK legacy activation path accepts FP32, FP16 and BF16 rank-4 tensors.
+/* The NVK legacy activation path accepts FP32, FP16 and BF16 rank-4 to rank-8
+ * tensors. Ranks above five require packed spatial axes.
  * It computes and blends alpha/beta in FP32, then rounds to the tensor type. */
 CUDNNAPI cudnnStatus_t CUDNNWINAPI
 cudnnActivationForward(cudnnHandle_t handle,

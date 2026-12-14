@@ -16,4 +16,7 @@ DYLD_LIBRARY_PATH= "$PTXJIT" "$NVJITLINK" "$PTX_INPUT" "$OUTPUT"
 python3 "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
     --entry nvk_cublas_strsm_batched --parameter-size 56 \
     --ptx "$PTX_INPUT" --cubin "$OUTPUT"
+python3 "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
+    --entry nvk_cublas_strsm_batched_v2 --parameter-size 64 \
+    --ptx "$PTX_INPUT" --cubin "$OUTPUT"
 shasum -a 256 "$OUTPUT"

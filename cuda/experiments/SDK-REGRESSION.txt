@@ -36,6 +36,7 @@ Use the test programs
 From this extracted directory, run:
 
   ./bin/vector_add ./cuda/kernels/vector_add.sm_86.cubin
+  ./bin/generic_address_spaces ./cuda/kernels/generic_address_spaces.sm_86.cubin both
   ./bin/function_resources ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/matmul ./cuda/kernels/macuda/gemm.sm_86.cubin
   ./bin/runtime_vector_add ./cuda/kernels/vector_add.sm_86.cubin
@@ -106,6 +107,7 @@ From this extracted directory, run:
   NVK_CUDNN_SOFTMAX_CUBIN=./cuda/kernels/cudnn/softmax_f32.sm_86.cubin ./bin/cudnn_softmax
   NVK_CUDNN_ACTIVATION_CUBIN=./cuda/kernels/cudnn/activation_f32.sm_86.cubin \
     ./bin/cudnn_activation
+  ./bin/cudnn_activation_rank5_gpu
   NVK_CUDNN_POOLING_CUBIN=./cuda/kernels/cudnn/pooling_f32.sm_86.cubin \
     NVK_CUDNN_RESAMPLE_CUBIN=./cuda/kernels/cudnn/resample_f32.sm_86.cubin \
     ./bin/cudnn_pooling
@@ -351,10 +353,13 @@ accumulation, FP32 output, host alpha/beta, and the default algorithm;
 `cublasSgemmBatched` shares its FP32 implementation. The caller supplies valid
 device-resident A/B/C arrays and non-overlapping C outputs. See
 `tests/cublas_gemm_batched_ex.c` and `cuda/kernels/cublaslt/README.md`.
-The cuBLAS subset also provides FP32 `cublasStrsmBatched` for left/right,
-upper/lower, N/T/C and unit/non-unit triangular solves. Its A/B pointer arrays
-remain device-resident and are consumed in the selected stream. See
-`tests/cublas_strsm_batched.c` and `cuda/kernels/cublas/README.md`.
+The FP32 batched triangular solver covers left/right, upper/lower, N/T/C and
+unit/non-unit diagonals in both scalar modes. The GPU reads the A and B
+pointer arrays in the handle stream. Device pointer mode reads alpha at
+execution, including on graph replay. See tests/cublas_strsm_batched.c.
+The activation and tensor utility tests include ranks 6–8 in FP32, FP16 and
+BF16. Only the activation and Softmax tests require packed spatial axes
+above rank 5. The tensor utility kernel accepts independent positive strides.
 The cuDNN subset
 provides FP32/FP16/BF16 2D and 3D convolution forward, backward-data and
 backward-filter with FP32 accumulation, positive-stride data tensors and

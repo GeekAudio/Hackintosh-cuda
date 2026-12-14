@@ -84,7 +84,31 @@ Pinned architecture: Qwen3ForCausalLM, hidden/intermediate sizes 1024/3072, 28 l
 
 固定模型配置：Qwen3ForCausalLM，hidden/intermediate size 为 1024/3072，28 层、16 个 attention heads、8 个 KV heads、head dimension 128、词表 151936，不重复参数共 596,049,920。
 
-## 3. Extract only the renderer / 只提取 renderer
+## 3. Select one renderer / 选择一种渲染器
+
+### System NVK with rebuilt sm_86 kernels / 系统 NVK 与重新编译的 sm_86 内核
+
+Build the SDK tools before compiling the PyTorch CUDA objects. Use the matching `ptxjit` for all sm_86 objects with device entries, keep the default position-independent calls enabled and relink `libtorch_cuda.dylib`. Select the matching PyTorch library directory in `TORCH_RUNTIME_LIBS`. A cached cubin bypasses the PTX local/shared address conversion. Changing only the host libraries leaves old cubins intact.
+
+先构建 SDK 工具，再用配套的 `ptxjit` 编译所有含设备入口的 sm_86 PyTorch 对象，保留默认的位置无关设备函数调用，重新链接 `libtorch_cuda.dylib`。将 `TORCH_RUNTIME_LIBS` 指向配套的 PyTorch 库目录。缓存的 cubin 会跳过 PTX 局部及共享地址转换。只更换主机端库无法更新这些镜像。
+
+~~~sh
+RENDERER=/Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib
+test -r "$RENDERER"
+shasum -a 256 "$RENDERER"
+CUDA_VK_ICD_LIBRARY="$RENDERER" "$SDK_ROOT/bin/generic_address_spaces" \
+  "$SDK_ROOT/cuda/kernels/generic_address_spaces.sm_86.cubin" both
+~~~
+
+The tested Intel Mac used an RTX 3080 and a system NVK library with SHA-256 `d442aac9328f2938d21f18748bb2c8844594835f06c8ed871aa246b1cc8d6ca8`. The probe checks 256 GPU results, including the cross-lane shared reads and local pointers passed through a device function. The model, Python packages and PyTorch build are separate from the SDK archive.
+
+实测环境为 Intel Mac 和 RTX 3080，系统 NVK 库的 SHA-256 如上。探针检查 256 个 GPU 结果，覆盖跨线程读取共享内存，以及向设备函数传递局部指针。模型、Python 依赖和 PyTorch 构建产物须单独准备，SDK 压缩包不包含这些组件。
+
+### Optional renderer for older images / 旧镜像可选的渲染器
+
+Skip this subsection when using the system library. For comparison with older images, the following commands select a standalone renderer for this process.
+
+使用系统库时跳过本小节。与旧镜像进行对照时，可用以下命令选择独立的渲染器，仅在运行测试的进程中使用。
 
 Source: the public [RTX 5060 v4 test release](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/rtx5060-warmup-test-v4). Extract only its x86_64 renderer member. The release is a test kit for RTX 5060; Mach-O architecture alone does not prove compatibility with any GPU.
 
@@ -164,19 +188,34 @@ The pretrained client asserts the full pinned config and 596,049,920 parameters 
 
 ### Forced cuDNN result / cuDNN 强制分派实测
 
-On the RTX 3080 (sm_86), the pinned Qwen3-0.6B forced-cuDNN runs matched CPU greedy token IDs. The profiler recorded `aten::_scaled_dot_product_cudnn_attention` for every attention call and no math or alternative SDPA backend:
+The following two requests extend the short English and Chinese checks with a natural stop and a 64-token decode. The minimum length is checked after generation. It does not suppress EOS.
 
-- English factual prompt, 25 prompt tokens: prefill Q/KV 25/25 × 28 calls; cached decode Q/KV 1/26 × 28 calls; 56 cuDNN calls total. Generated IDs `59604, 151645` matched CPU and decoded to `Paris`. Worst relative logit RMSE was 0.00275884; minimum cosine was 0.99999624.
-- Chinese prompt from the command above, 28 prompt tokens: prefill Q/KV 28/28 × 28 calls; cached decode Q=1 at KV lengths 29–33, 28 calls per length; 168 cuDNN calls total. All six generated IDs matched CPU. Worst relative logit RMSE was 0.00130528; minimum cosine was 0.99999947.
+以下两组请求在中英文短测之外增加自然结束和连续 64 个 token 的解码。最低长度只在生成后检查，不会抑制 EOS。
 
-Both runs kept all 596,049,920 model parameters and 56 KV tensors on CUDA.
+~~~sh
+env CUDA_VK_ICD_LIBRARY="$RENDERER" NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
+  HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+  python3.12 "$CLIENTS/pytorch_qwen3_pretrained.py" --model "$MODEL_DIR" \
+    --attention-backend cudnn --new-tokens 32 --require-new-tokens 16 \
+    --prompt '请用中文写一句完整的话，说明为什么天空看起来是蓝色的。'
 
-RTX 3080（sm_86）上的固定 Qwen3-0.6B 强制 cuDNN 运行与 CPU greedy token ID 一致。profiler 每次都记录到 `aten::_scaled_dot_product_cudnn_attention`，没有 math 或其他 SDPA backend：
+env CUDA_VK_ICD_LIBRARY="$RENDERER" NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
+  HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+  python3.12 "$CLIENTS/pytorch_qwen3_pretrained.py" --model "$MODEL_DIR" \
+    --attention-backend cudnn --new-tokens 64 --require-new-tokens 64 \
+    --prompt 'List the integers from 1 through 50 in ascending order, separated by commas. Output only the list.'
+~~~
 
-- 英文事实问答提示，输入 25 token：prefill Q/KV 25/25，共 28 次；缓存解码 Q/KV 1/26，共 28 次；cuDNN 调用总计 56 次。生成 ID `59604, 151645` 与 CPU 一致，解码文本为 `Paris`。最大 relative logit RMSE 为 0.00275884，最低 cosine 为 0.99999624。
-- 上述中文提示，输入 28 token：prefill Q/KV 28/28，共 28 次；缓存解码 Q=1、KV 长度 29–33，每个长度各 28 次；cuDNN 调用总计 168 次。生成的 6 个 ID 均与 CPU 一致。最大 relative logit RMSE 为 0.00130528，最低 cosine 为 0.99999947。
+The RTX 3080 system NVK run used 213 rebuilt CUDA objects containing device entries. Each test matched every CPU FP32 greedy token ID. The profiler saw only `aten::_scaled_dot_product_cudnn_attention` for SDPA, with all 596,049,920 parameters and 56 KV tensors on CUDA. This checks numerical agreement. The model's factual accuracy is outside this test.
 
-两次运行中，596,049,920 个模型参数和 56 个 KV tensor 均留在 CUDA 设备上。profiler 未记录到 math 或其他 SDPA backend 回退。
+RTX 3080 系统 NVK 实测使用 213 个重新编译的含设备入口的 CUDA 对象。各组生成的 token ID 均与 CPU FP32 贪心解码逐个相同。分析器记录到的 SDPA 调用全部为 `aten::_scaled_dot_product_cudnn_attention`，596,049,920 个模型参数和 56 个 KV 张量均位于 CUDA 设备。该测试检查计算一致性，未评估模型回答的事实准确性。
+
+| Prompt / 提示词 | Input / 输入 | Exact tokens / 一致的 token | Final KV length / 最终 KV 长度 | cuDNN calls / 调用次数 | Max relative logit RMSE / 最大相对均方根误差 | Min cosine / 最低余弦相似度 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| English, natural EOS / 英文自然结束 | 25 | 2/2 | 26 | 56 | 0.00275958 | 0.99999624 |
+| Chinese, short / 中文短测 | 28 | 6/6 | 33 | 168 | 0.00130545 | 0.99999947 |
+| Chinese, natural EOS / 中文自然结束 | 28 | 23/23 | 50 | 644 | 0.00635119 | 0.99998942 |
+| Integer list / 数字列表 | 35 | 64/64 | 98 | 1,792 | 0.00434978 | 0.99999471 |
 
 The existing RTX 3080 numerical record below used the default `auto` attention selection. It validates generated IDs and logits but does not identify which SDPA backend was selected. The seeded client's FP32 and FP16 modes also passed; it uses random weights and is a separate framework regression.
 

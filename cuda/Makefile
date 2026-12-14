@@ -706,7 +706,7 @@ $(CUPTI): Makefile $(CUPTI_SOURCES) $(CUPTI_HEADERS) cuda_subset.h cupti/public_
 $(OUT)/libcupti.dylib: $(CUPTI)
 	ln -sfn libcupti_nvk.dylib "$@"
 
-$(NVJITLINK_WORKER): Makefile kernels/nvjitlink_worker.c kernels/nvjitlink_pic.h nvjitlink_internal.h nvjitlink_wire.h kernels/nvvm_locale.c kernels/nvvm_locale.h $(ELF_HOST) $(ELF_HEADERS) | $(OUT)
+$(NVJITLINK_WORKER): Makefile kernels/nvjitlink_worker.c kernels/nvjitlink_pic.h kernels/ptx_address_windows.h nvjitlink_internal.h nvjitlink_wire.h kernels/nvvm_locale.c kernels/nvvm_locale.h $(ELF_HOST) $(ELF_HEADERS) | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I. -Iinclude -Ikernels -I../dlss -D_DARWIN_C_SOURCE -std=gnu11 $(WARNINGS) \
 	    kernels/nvjitlink_worker.c kernels/nvvm_locale.c $(ELF_HOST) -liconv -pthread $(LDFLAGS) -o "$@"
 
@@ -928,6 +928,16 @@ ifeq ($(KERNEL_SM),86)
 	"$(OUT)/driver_link" --require-pic-call
 endif
 	env -u NVK_CUDA_NVJITLINK "$(OUT)/driver_link" --expect-no-compiler
+
+.PHONY: test-ptx-address-windows-host test-ptx-address-spaces
+$(OUT)/ptx_address_windows: tests/ptx_address_windows.c kernels/ptx_address_windows.h | $(OUT)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Ikernels "$<" $(LDFLAGS) -o "$@"
+
+test-ptx-address-windows-host: $(OUT)/ptx_address_windows
+	"$(OUT)/ptx_address_windows"
+
+test-ptx-address-spaces: $(OUT)/generic_address_spaces $(OUT)/ptxjit kernels/generic_address_spaces.ptx
+	NVK_CUDA_NVJITLINK="$(NVK_CUDA_NVJITLINK)" "$(OUT)/generic_address_spaces" kernels/generic_address_spaces.ptx
 
 test-external-call: $(OUT)/driver_link $(OUT)/ptxjit
 	"$(OUT)/driver_link" --require-external-call
@@ -1364,7 +1374,7 @@ $(OUT)/cudnn_op_tensor: tests/cudnn_op_tensor.c include/cudnn.h include/cuda_run
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcudart -lcudnn $(LDFLAGS) -o "$@"
 
-$(OUT)/cudnn_tensor_utilities: tests/cudnn_tensor_utilities.c tests/cudnn_test_float16.h include/cudnn.h include/cuda_runtime_api.h $(OUT)/libcudnn.dylib $(OUT)/libcudart.dylib $(DNN_OP_TENSOR_KERNEL) $(DNN_POINTWISE_KERNEL)
+$(OUT)/cudnn_tensor_utilities: tests/cudnn_tensor_utilities.c tests/cudnn_test_float16.h include/cudnn.h include/cuda_runtime_api.h $(OUT)/libcudnn.dylib $(OUT)/libcudart.dylib $(DNN_OP_TENSOR_KERNEL) $(DNN_POINTWISE_KERNEL) $(DNN_TRANSFORM_TENSOR_KERNEL)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcudart -lcudnn $(LDFLAGS) -o "$@"
 
@@ -1569,7 +1579,7 @@ $(OUT)/library_streams: tests/library_streams.c include/cublas_v2.h include/libr
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcudart -lcublas -lcudnn $(LDFLAGS) -o "$@"
 
-$(OUT)/ptxjit: kernels/ptxjit.c kernels/nvjitlink_pic.h cubin_elf.h $(ELF_HOST) $(ELF_HEADERS) | $(OUT)
+$(OUT)/ptxjit: kernels/ptxjit.c kernels/nvjitlink_pic.h kernels/ptx_address_windows.h cubin_elf.h $(ELF_HOST) $(ELF_HEADERS) | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I../dlss kernels/ptxjit.c $(ELF_HOST) -liconv $(LDFLAGS) -o "$@"
 
 $(OUT)/make_nvfatbin: tests/make_nvfatbin.c cubin_elf.h $(ELF_HOST) $(ELF_HEADERS) | $(OUT)
@@ -1680,6 +1690,7 @@ test: test-cusolver-host-registry-threads test-cusparse-host-threads test-cublas
 test: test-stream-metadata-host test-stream-capture-dependencies-host test-cufft-rank3-cpu test-cufft-rank3-real-cpu test-cufft-rank3-real64-cpu test-cufft-rank3-real64-abi
 test: test-graph-user-object-host test-graph-add-kernel-runtime-host test-graph-runtime-kernel-node-params-host
 test: $(KERNEL) $(BLAS_KERNEL) $(BLASLT_KERNEL) $(BLAS_BATCHED_KERNEL) $(BLAS_STRSM_BATCHED_KERNEL) $(BLAS_TRSM_TYPED_KERNEL) $(BLAS_LU_BATCHED_KERNEL)
+test: test-ptx-address-windows-host
 test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlation-public-launch-cpu
 	"$(OUT)/device_reset" "$(KERNEL)"
 	"$(OUT)/driver_proc_address" "$(KERNEL)"
@@ -1689,6 +1700,9 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	"$(OUT)/driver_library" "$(KERNEL)" --lazy
 	"$(OUT)/driver_module_introspection" "$(KERNEL)"
 	$(MAKE) test-module-catalog
+ifeq ($(KERNEL_CUBIN_SM),86)
+	$(MAKE) test-generic-address-spaces
+endif
 	"$(OUT)/driver_library" "$(KERNEL)" --eager --file
 	"$(OUT)/runtime_library" "$(KERNEL)" --set-attribute
 	"$(OUT)/cuda_profiler_control"
@@ -1765,7 +1779,7 @@ test: test-calibrated-clock-cpu test-kernel-trace-queue-cpu test-trace-correlati
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_POOLING_CUBIN="$(abspath $(DNN_POOLING_KERNEL))" NVK_CUDNN_RESAMPLE_CUBIN="$(abspath $(DNN_RESAMPLE_KERNEL))" "$(OUT)/cudnn_pooling"
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_BACKWARD_CUBIN="$(abspath $(DNN_BACKWARD_KERNEL))" "$(OUT)/cudnn_backward"
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_OP_TENSOR_CUBIN="$(abspath $(DNN_OP_TENSOR_KERNEL))" "$(OUT)/cudnn_op_tensor"
-	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_OP_TENSOR_CUBIN="$(abspath $(DNN_OP_TENSOR_KERNEL))" "$(OUT)/cudnn_tensor_utilities"
+	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_OP_TENSOR_CUBIN="$(abspath $(DNN_OP_TENSOR_KERNEL))" NVK_CUDNN_TRANSFORM_TENSOR_CUBIN="$(abspath $(DNN_TRANSFORM_TENSOR_KERNEL))" NVK_CUDNN_POINTWISE_CUBIN="$(abspath $(DNN_POINTWISE_KERNEL))" "$(OUT)/cudnn_tensor_utilities"
 	"$(OUT)/cudnn_metadata"
 	"$(OUT)/cudnn_rnn_descriptor"
 	NVK_CUDNN_POINTWISE_CUBIN="$(abspath $(DNN_POINTWISE_KERNEL))" "$(OUT)/cudnn_graph_cuda"

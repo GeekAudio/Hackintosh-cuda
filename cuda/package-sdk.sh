@@ -1080,6 +1080,7 @@ copy_source cuda/tests/cuda_device_discovery_threads.c tests/cuda_device_discove
 copy_source cuda/tests/cuda_host_function.c tests/cuda_host_function.c
 copy_source cuda/tests/cuda_multihost_graph.c tests/cuda_multihost_graph.c
 copy_source cuda/tests/generic_address_spaces.c tests/generic_address_spaces.c
+copy_source cuda/tests/ptx_address_windows.c tests/ptx_address_windows.c
 copy_source cuda/tests/init_coordinator_host.c tests/init_coordinator_host.c
 copy_source cuda/tests/run_init_coordinator_host.sh tests/run_init_coordinator_host.sh 755
 copy_source cuda/tests/context_thread_state_host.c tests/context_thread_state_host.c
@@ -1324,6 +1325,7 @@ copy_source cuda/kernels/cublas/rebuild_gels_batched.sh \
 copy_source cuda/kernels/README.md cuda/kernels/README.md
 copy_source cuda/kernels/ptxjit.c cuda/kernels/ptxjit.c
 copy_source cuda/kernels/nvjitlink_pic.h cuda/kernels/nvjitlink_pic.h
+copy_source cuda/kernels/ptx_address_windows.h cuda/kernels/ptx_address_windows.h
 copy_source cuda/cubin_elf.h cuda/cubin_elf.h
 copy_source cuda/device_target.h cuda/device_target.h
 for file in reductions_double_abi.h reductions_double.cu reductions_double.ptx reductions_double.sm_86.cubin; do
@@ -2041,6 +2043,17 @@ verify_nvptx_fixture() {
     grep -Fq ".visible .entry $kernel(" "$path" || fail "fixture is missing kernel entry $kernel: $path"
 }
 
+address_fixture="$REPO_ROOT/cuda/kernels/generic_address_spaces"
+verify_sha256 "$address_fixture.ptx" 24d8133c711495bff437c0514b65759672e6d1551c1d78da8f2b2858b98d674e
+verify_sha256 "$address_fixture.sm_86.cubin" 0fda2967a7ef1a70d9de9703d613797949f1c6522f4a33156143b42913639852
+for entry in generic_local generic_shared; do
+    verify_nvptx_fixture "$address_fixture.ptx" "$entry" 8
+    python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+        --entry "$entry" --scalar-widths 8 \
+        --ptx "$address_fixture.ptx" --cubin "$address_fixture.sm_86.cubin" ||
+        fail "generic address PTX/cubin ABI verification failed: $entry"
+done
+
 eigen_fixture="$REPO_ROOT/cuda/kernels/cusolver/eigen"
 verify_sha256 "$eigen_fixture.ptx" 4eef2e3e86305e7cddc976619f0b8833750d077851e9eeae5062216a536a21e6
 verify_sha256 "$eigen_fixture.sm_86.cubin" 5154534700aa8f7996e0cf424dabc9b22074e297d39b8d6e97a0ffdaafe30892
@@ -2239,7 +2252,7 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --ptx "$gemm_i8_fixture.ptx" --cubin "$gemm_i8_fixture.sm_86.cubin" ||
     fail 'cuBLASLt integer GEMM PTX/cubin ABI verification failed'
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublas/strsm_batched.ptx" \
-    ee9a8308001caec9e6e13499fe52e459e1b03e063a8a468ba4fe6f0228b1751b
+    2387fa354d2d1d25bf1b39b4ee7e469d5994726f0e68d156c60f77bdccb80260
 trsm_fixture="$REPO_ROOT/cuda/kernels/cublas/trsm_typed"
 verify_sha256 "$trsm_fixture.ptx" 04a81d7db7f4908162b764bd6d751e975ccb2c074b6c04950f02f1a040c44107
 verify_sha256 "$trsm_fixture.sm_86.cubin" 4ae2037544eb49d48edc375c9a14f7dd6f98f4a3ff322765fa43754e524afe84
@@ -2281,12 +2294,17 @@ for precision in s d c z; do
 done
 
 verify_sha256 "$REPO_ROOT/cuda/kernels/cublas/strsm_batched.sm_86.cubin" \
-    4b162eb9d558880f45a3011cd77e906e7c322af5ec64e7643793eaa17810d210
+    2aca4deea4baf720783b3cde332bc72a03bd24c84473833d63cc3155a82dcf07
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublas_strsm_batched --parameter-size 56 \
     --ptx "$REPO_ROOT/cuda/kernels/cublas/strsm_batched.ptx" \
     --cubin "$REPO_ROOT/cuda/kernels/cublas/strsm_batched.sm_86.cubin" ||
     fail 'batched STRSM PTX/cubin ABI verification failed'
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cublas_strsm_batched_v2 --parameter-size 64 \
+    --ptx "$REPO_ROOT/cuda/kernels/cublas/strsm_batched.ptx" \
+    --cubin "$REPO_ROOT/cuda/kernels/cublas/strsm_batched.sm_86.cubin" ||
+    fail 'batched STRSM device scalar PTX/cubin ABI verification failed'
 geqrf_batched_fixture="$REPO_ROOT/cuda/kernels/cublas/geqrf_batched"
 verify_sha256 "$geqrf_batched_fixture.ptx" \
     0cdd920907ecf51a3fe651dfcd33f839090ba515600e8ea1ac29c28435e12ee7
@@ -2658,8 +2676,9 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
 transform_fixture="$REPO_ROOT/cuda/kernels/cudnn/transform_tensor_f32"
 verify_nvptx_fixture "$transform_fixture.ptx" nvk_cudnn_transform_tensor_v1
 verify_nvptx_fixture "$transform_fixture.ptx" nvk_cudnn_transform_tensor_v2
-verify_sha256 "$transform_fixture.ptx" f63514a1ddb0879bb9c6c96bc78d93b4d94449040d344ca13c247040edcb9f57
-verify_sha256 "$transform_fixture.sm_86.cubin" 3c0fd0560669a6dc2e00d39b8af7f777d7a39f1c4e0891edb18ed6602d8ba372
+verify_nvptx_fixture "$transform_fixture.ptx" nvk_cudnn_transform_tensor_nd_v1
+verify_sha256 "$transform_fixture.ptx" c51a500712b4d8d6a6ff87df860006a4b7ed3a7bd06913225bd585f2e0e7753c
+verify_sha256 "$transform_fixture.sm_86.cubin" 65197b372905aebe7f94fd052badd117ccfd0a68cbdd19277c02b766681be580
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_transform_tensor_v1 --parameter-size 80 \
     --ptx "$transform_fixture.ptx" --cubin "$transform_fixture.sm_86.cubin" ||
@@ -2668,6 +2687,10 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_transform_tensor_v2 --parameter-size 96 \
     --ptx "$transform_fixture.ptx" --cubin "$transform_fixture.sm_86.cubin" ||
     fail 'cuDNN rank-5 tensor transform PTX/cubin ABI verification failed'
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cudnn_transform_tensor_nd_v1 --parameter-size 136 \
+    --ptx "$transform_fixture.ptx" --cubin "$transform_fixture.sm_86.cubin" ||
+    fail 'cuDNN ND tensor transform PTX/cubin ABI verification failed'
 
 im2col_fixture="$REPO_ROOT/cuda/kernels/cudnn/im2col_f32"
 verify_nvptx_fixture "$im2col_fixture.ptx" nvk_cudnn_im2col_f32_v1
@@ -4265,6 +4288,7 @@ for relative_file in \
     tests/cuda_host_function.c \
     tests/cuda_multihost_graph.c \
     tests/generic_address_spaces.c \
+    tests/ptx_address_windows.c \
     cuda/kernels/generic_address_spaces.ptx \
     cuda/kernels/generic_address_spaces.sm_86.cubin \
     tests/init_coordinator_host.c \
@@ -4764,6 +4788,7 @@ for relative_file in \
     cuda/kernels/rebuild-fixture-nvjitlink.sh \
     cuda/kernels/ptxjit.c \
     cuda/kernels/nvjitlink_pic.h \
+    cuda/kernels/ptx_address_windows.h \
     cuda/cubin_elf.h \
     cuda/device_target.h \
     dlss/elfhost.c \

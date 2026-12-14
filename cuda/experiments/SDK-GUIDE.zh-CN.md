@@ -25,7 +25,9 @@ SDK 在调用过程中加载其可选的 `renderer/libvulkan_nouveau.dylib`。 �
 
 CUDA 模块- 全球地址和符号副本需要 NVK 模块- 全球桥。 [制造者补丁](../renderer/nvk-module-globals.patch) 适用于 `ba557f12bf1d53748a5167f1bdc46b970c906e74` 上的 HighDelay / nvidia- macos- driver- nvk。 从驱动器检查中构建它，然后在运行 [设备- 全球回归](../tests/device_globals/README.md) 时选择生成器。
 
-同一个转换器对 SM86 CUDA 通用共享本地地址窗口进行初始化。 运行 `make -C cuda test-generic-address-spaces` , 使用选中的转换器来校验跨行共享内存，一个本地指针通过一个设备函数。
+针对 sm_86，SDK 编译工具会把通用地址与局部内存、线程块共享内存之间的 [PTX `cvta` 转换](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-cvta) 编译为使用 NVK 地址窗口基址的加减运算。即使实测的系统渲染器未初始化 CUDA 窗口常量，也能正确访问这两类内存。工具不会改写现有 cubin。依赖这些常量的旧镜像需要从 PTX 重新构建。模块全局变量仍需独立的渲染器支持。
+
+运行 `make -C cuda test-generic-address-spaces` 检查内置 cubin。设置 `NVK_CUDA_NVJITLINK` 后，运行 `make -C cuda test-ptx-address-spaces test-nvjitlink-public`，验证 PTX 运行时编译、内存和文件输入的跨模块链接。前两项地址测试各检查 128 个逆序读取的共享内存数值，以及传给另一个设备函数的 128 个局部指针。
 
 <a id="build-and-run"></a>
 ## 构建和运行
@@ -50,9 +52,9 @@ CUPTI启动活动可通过`libcupti_nvk.dylib`和`libcupti.dylib`别名获得。
 | `libnvrtc_nvk.dylib` | macOS客户端可以用 NVIDIA NVRTC 编译 CUDA C++, 查询其支持的架构，并检索 PTX、 CUBIN、 LTO IR 设备、 日志和降低模板名称。 |
 | `libnvJitLink_nvk.dylib` | macOS 客户端可以将单独编译的 GPU 代码与 NVIDIA 12.9 设备链接器连接。 公共库及其工作人员在用户空间运行。 |
 | `libnvvm_nvk.dylib` | 公共 NVVM 程序、 模块、 校验、 编译、 结果和诊断 APIs。 默认工人使用Darwin LLVM NVPTX。 设置 `NVK_CUDA_LIBNVVM` 选择 NVIDIA 的 Linux x86-64 编译器。 |
-| `libcublas_nvk.dylib` | `cublasSgemm_v2`、`cublasGemmEx`、`cublasSgemmStridedBatched`和`cublasGemmStridedBatchedEx`使用共享的GEMM内核。 `GemmEx`支持FP32、FP16和BF16输入存储，同时使用`CUBLAS_COMPUTE_32F`和有限的output/algorithm组合。 `cublasStrsmBatched`支持FP32 left/right三角解答、upper/lower矩阵、N/T/C操作、unit/non-unit对角、设备-居住点阵列和处理流。 |
+| `libcublas_nvk.dylib` | `cublasSgemm_v2`、`cublasGemmEx`、`cublasSgemmStridedBatched` 和 `cublasGemmStridedBatchedEx` 共用 GEMM 内核。`GemmEx` 支持 FP32、FP16、BF16 输入和 `CUBLAS_COMPUTE_32F`，输出类型与算法组合有限。`cublasStrsmBatched` 支持 FP32 左侧或右侧求解、上三角或下三角矩阵、N/T/C 操作、单位或非单位对角线、设备端指针数组和主机或设备端 `alpha`。图重放时，GPU 在句柄指定的流上读取设备标量。 |
 | `libcublasLt_nvk.dylib` | 提供 16 个 cuBLASLt 入口，覆盖句柄、矩阵布局、运算描述符与偏好、启发式查询和 `cublasLtMatmul`。GEMM 支持 FP32、FP16、BF16 和 sm_86 上逐张量缩放的 FP8，使用 FP32 计算，并支持行/列主序、转置及步长分批/广播。FP8 的 BIAS 范围见下文。 |
-| `libcudnn_nvk.dylib` | cuDNN 9 遗留 C API 子集，并提供有限的 Backend C 操作图路径，支持批量归一化、卷积、矩阵乘法和逐点运算。卷积支持带独立正步幅的 rank-4/rank-5 FP32、FP16、BF16 数据，以及 OIHW/OHWI 或 OIDHW/ODHWI 滤波器；矩阵乘法支持 rank-2 至 rank-4 张量和广播批次轴。遗留批量归一化支持 rank-4/rank-5 FP32、FP16、BF16 推理、训练和反向，并支持 `CUDNN_BATCHNORM_OPS_BN` BatchNorm Ex 子集。六种遗留激活模式支持正步幅 rank-4/rank-5 张量及 FP32、FP16、BF16 存储。池化和 Softmax 的数据类型及维度范围见验证记录。图执行计划支持虚拟中间结果、engine/heuristic 选择、工作区和 variant pack。 |
+| `libcudnn_nvk.dylib` | cuDNN 9 遗留 C API 子集，并提供有限的 Backend C 操作图路径，支持批量归一化、卷积、矩阵乘法和逐点运算。卷积支持带独立正步幅的 rank-4/rank-5 FP32、FP16、BF16 数据，以及 OIHW/OHWI 或 OIDHW/ODHWI 滤波器；矩阵乘法支持 rank-2 至 rank-4 张量和广播批次轴。遗留批量归一化支持 rank-4/rank-5 FP32、FP16、BF16 推理、训练和反向，并支持 `CUDNN_BATCHNORM_OPS_BN` BatchNorm Ex 子集。六种激活模式支持 4 至 8 维的 FP32、FP16、BF16 张量。超过 5 维时，空间轴须紧密排列。池化和 Softmax 的数据类型及维度范围见验证记录。图执行计划支持虚拟中间结果、engine/heuristic 选择、工作区和 variant pack。 |
 | `libcufft_nvk.dylib` | 已验证范围覆盖 FP32/FP64 rank 1–3 变换、单设备 Xt 计划、调用方工作区和流选择。FP16/BF16 Xt 输入输出存储也已在一张 RTX 3080（`sm_86`）上验证，变换使用 FP32 阶段和蝶形运算。低精度范围仅限单设备，其他 GPU 架构尚无结果。限制和 PyTorch FP16 覆盖见[兼容性矩阵](SDK-API-VALIDATION.zh-CN.md#cufft-low-precision-and-pytorch-fft)。 |
 | `libcusolver_nvk.dylib` | 用于打字、 X 和折旧的通用 APIs 的 Real FP32 / FP64 密密库尔斯基和 LU。 LU 支持以可选的 1-based 支流和方解法进行矩形因子化，包括多右侧和 N/T/C 操作。 GPU 测试是 `bin/cusolver_cholesky` 和 `bin/cusolver_lu`。 |
 | `libcusparse_nvk.dylib` | 通用的 FP32 / FP64 CSR 和 CSC SpMV 和斜纹- 批次 SpMM、 矩阵和矢量描述符、 host/device 弧和 CUDA 流选择。 运行 `bin/cusparse_spmv` 和 `bin/cusparse_spmm` 以检查硬件路径。 |
@@ -152,15 +154,15 @@ RTX 3080 上，使用 SDK 自带头文件和 NVIDIA CUDA 12.9 官方头文件的
 
 遗留 BatchNorm 推理和训练支持 rank-4、rank-5 数据张量。推理支持 FP32 数据配 FP32 参数、FP16 数据配 FP32 参数，以及 BF16 数据配 BF16 参数。训练使用设备端批量归约。Spatial 模式按通道分组，Per-activation 模式按通道和空间坐标分组。`cudnnDeriveBNTensorDescriptor` 提供参数形状。训练路径支持可选运行均值和样本方差、可选保存统计量，以及输入和参数梯度的独立混合系数。BatchNorm Ex 接口支持 `CUDNN_BATCHNORM_OPS_BN`，使用零工作区和零保留空间并复用训练内核。`bin/cudnn_batchnorm` 测试覆盖带填充的 rank-4 张量、别名、CPU 有限差分和流间同步。`bin/cudnn_batchnorm_rank5_gpu` 测试覆盖 NCDHW 的 FP32、FP16、BF16 前向、反向和 Ex 调用。[批量归一化覆盖率](SDK-API-VALIDATION.md#cudnn-api-coverage)
 
-`cudnnActivationForward` 和 `cudnnActivationBackward` 支持正步幅 rank-4 和 rank-5 张量的 FP32、FP16、BF16 sigmoid、tanh、ReLU、Clipped ReLU、ELU 和 Swish，并使用 FP32 计算。Clipped ReLU 使用描述符上限，ELU 使用 alpha，Swish beta 默认值为 1。两个接口支持 alpha/beta 累积，以及匹配布局的原地前向或 dy/dx 反向调用。独立 IDENTITY 不支持。`bin/cudnn_activation` 检查 rank-4 混合 NCHW/NHWC 步幅，`bin/cudnn_activation_rank5_gpu` 检查 NCDHW 的六种模式与三种存储类型，共 18 个前向和反向组合。`NVK_CUDNN_ACTIVATION_CUBIN` 可覆盖内置 sm_86 镜像。
+`cudnnActivationForward` 和 `cudnnActivationBackward` 支持正步幅的 4 至 8 维 FP32、FP16、BF16 张量，覆盖 Sigmoid、Tanh、ReLU、Clipped ReLU、ELU 和 Swish。6 至 8 维张量的第 2 轴到末轴（从 0 编号）须能按固定步幅展平，允许通道交错。Clipped ReLU 使用描述符上限，ELU 使用 alpha，Swish 的 beta 默认为 1。两个接口使用 FP32 进行 alpha/beta 累积，beta 为零时跳过目标读取。布局匹配时支持前向输入输出共用缓冲区和反向 dy 与 dx 共用缓冲区。暂不支持独立的 IDENTITY。`bin/cudnn_activation` 检查四维 NCHW/NHWC、CPU 参考值和有限差分梯度。`bin/cudnn_activation_rank5_gpu` 验证五至八维下的六种模式、两种通道顺序、原位运算以及销毁描述符后两次重放图。`NVK_CUDNN_ACTIVATION_CUBIN` 可指定替代的 sm_86 镜像。
 
 ### cuDNN Tensor Transform
 
-`cudnnTransformTensor` 支持 rank-4 和 rank-5 的 FP32、FP16、BF16 张量，接受独立正步幅与 alpha/beta 缩放。四维调用使用原有 80-byte ABI，五维调用使用 96-byte ABI 并保持源数据不变。`bin/cudnn_transform_tensor` 和 `bin/cudnn_transform_tensor_rank5_gpu` 覆盖填充布局、存储保护区和 beta 为零的写入行为。`NVK_CUDNN_TRANSFORM_TENSOR_CUBIN` 可覆盖内置 sm_86 镜像。
+`cudnnTransformTensor` 支持 4 至 8 维 FP32、FP16、BF16 张量。源和目标的形状及类型须相同，内存范围不能重叠，正步幅可分别设置。四维、五维、六至八维入口的参数块分别为 80、96、136 字节。`bin/cudnn_transform_tensor`、`bin/cudnn_transform_tensor_rank5_gpu` 和 `bin/cudnn_tensor_utilities` 检查带填充的布局、源数据保留、保护区和 alpha/beta 缩放。`NVK_CUDNN_TRANSFORM_TENSOR_CUBIN` 可指定替代的 sm_86 镜像。
 
 `cudnnTransformTensorEx` 增加 rank-4 和 rank-5 的零填充与裁剪路径，匹配的 FP32、FP16 或 BF16 存储格式均要求 alpha=1、beta=0，同时保留复用 Tensor Transform alpha/beta 路径的 rank-5 无填充调用。rank-5 支持带独立正步幅的 FP32、FP16 和 BF16 D/H/W folding 与 unfolding。`bin/cudnn_transform_tensor_ex` 回归测试覆盖两种 rank、独立步幅、带保护区的三种存储格式混合填充/裁剪和 rank-5 D/H/W folding 与 unfolding，并在写入前拒绝无效调用。
 
-遗留 `cudnnScaleTensor` 通过低精度 pointwise 路径和 FP32 主机标量原地缩放 FP16、BF16 张量。`cudnnSetTensor` 使用与张量描述符数据类型一致的 16 位主机标量，填充带独立步幅的 FP16 或 BF16 张量。Tensor Utilities 回归测试覆盖两种低精度格式，并检查步幅空隙和保护区保持不变。
+`cudnnScaleTensor` 使用 FP32 主机标量原位缩放 4 至 8 维 FP32、FP16、BF16 张量。`cudnnSetTensor` 按位复制与张量存储类型相同的主机标量。六至八维时，两者共用带步幅的变换内核。`bin/cudnn_tensor_utilities` 检查填充区、分配空间不足、布局重叠以及输入变化后的图重放。
 
 <a id="cudnn-2d-pooling"></a>
 ### cuDNN 2D 池塘

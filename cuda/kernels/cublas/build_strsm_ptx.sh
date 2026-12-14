@@ -16,6 +16,8 @@ mkdir -p "$(dirname -- "$OUTPUT")"
 
 "$CLANG" --cuda-device-only --cuda-gpu-arch=sm_86 -nocudainc -nocudalib \
     '-D__global__=__attribute__((global))' \
+    '-D__device__=__attribute__((device))' \
+    '-D__forceinline__=inline __attribute__((always_inline))' \
     -include __clang_cuda_builtin_vars.h -I "$SCRIPT_DIR" \
     -O2 -S -emit-llvm "$SCRIPT_DIR/strsm_batched.cu" \
     -o "$TEMP_DIR/device.ll"
@@ -24,4 +26,6 @@ mkdir -p "$(dirname -- "$OUTPUT")"
 
 python3 "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
     --entry nvk_cublas_strsm_batched --parameter-size 56 --ptx "$OUTPUT"
+python3 "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
+    --entry nvk_cublas_strsm_batched_v2 --parameter-size 64 --ptx "$OUTPUT"
 shasum -a 256 "$OUTPUT"

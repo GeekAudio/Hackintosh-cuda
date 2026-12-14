@@ -156,11 +156,13 @@ CLANG=clang LLC=llc ./cuda/kernels/cudnn/build_pointwise_ptx.sh
 | `pointwise_f32.sm_86.cubin` | `1941076ca4b6f8c3ee517b3cc553c6020bc2e16da384283ca20acdab2a4aba14` |
 
 <a id="legacy-activation-forward-and-backward"></a>
-## 遗产前向后向激活
+## 传统激活函数的前向和反向计算
 
-`cudnnActivationForward` 和 `cudnnActivationBackward` 支持正步幅的 rank-4 和 rank-5 张量，并执行 Sigmoid、ReLU、Tanh、裁剪 ReLU、ELU 和 Swish。FP32、FP16 和 BF16 使用 FP32 计算，写回 FP16 或 BF16 时按目标类型舍入。裁剪 ReLU 使用描述符上限，ELU 使用 alpha，Swish 使用单独的 beta（默认值为 1）。两次调用都支持 alpha/beta 累积，原地调用要求布局匹配，beta 为零时跳过目标读取。独立 IDENTITY 仍不支持。rank-4 使用 `v3` ABI，rank-5 使用新的 `v4` ABI。
+`cudnnActivationForward` 和 `cudnnActivationBackward` 支持正步幅的 4 至 8 维张量，可执行 Sigmoid、ReLU、Tanh、Clipped ReLU、ELU 和 Swish。六至八维张量的空间轴须能以固定步幅展平。大小为 1 的轴不影响偏移，允许通道交错。存储可用 FP32、FP16、BF16，计算采用 FP32，写回低精度结果时舍入到最接近的值，遇到中点取偶数。
 
-`nvk_cudnn_activation_v3` 按值接收 144-byte 参数块，使用 128-thread 启动并根据四个步幅计算 rank-4 偏移。`nvk_cudnn_activation_v4` 按值接收 160-byte 参数块，根据五个步幅计算 rank-5 偏移。两个入口共用 sm_86 镜像。使用 NVPTX 后端和 nvJitLink 重建：
+Clipped ReLU 使用描述符上限，ELU 使用 alpha，Swish 使用独立的 beta，默认值为 1。两种 ReLU 都遵循描述符的 NaN 策略。前向和反向均支持 alpha/beta 累积，beta 为零时跳过目标读取。前向原位调用和反向 dy 与 dx 共用缓冲区时，描述符须匹配。Clipped ReLU 的梯度仅在零与上限之间的开区间内传递，ELU 在零点取右导数。暂不支持独立的 IDENTITY。
+
+`nvk_cudnn_activation_v3` 使用 144 字节参数块计算四维偏移。`nvk_cudnn_activation_v4` 的 160 字节参数块用于五维布局，六至八维张量将空间轴展平后也使用这一入口。输入与输出可使用不同布局。两个内核每个线程块均使用 128 个线程。使用 NVPTX 和 nvJitLink 重建 sm_86 镜像。
 
 ```sh
 CLANG=clang LLC=llc ./cuda/kernels/cudnn/build_activation_ptx.sh
@@ -168,27 +170,34 @@ CLANG=clang LLC=llc ./cuda/kernels/cudnn/build_activation_ptx.sh
   ./cuda/build/ptxjit /path/to/libnvJitLink.so.12
 ```
 
-容器时间从 PTX 和 cubin 中检查了固定值 ABI。 硬件数值验证单记录在兼容性报告内。
+打包时同时校验 PTX 和 cubin 的 ABI，硬件数值验证结果单独记录在兼容性报告中。
 
-SHA - 256 :
+SHA-256
 
-- CUDA C:`960913d6e0eac96654b4049c35550f3f5818d961a8b2685e3b4e904cb06c58a5`
-- 启动 PTX: `5c4d924d7e87065baae84bae90d105ce8ffd11f18d7d6646f14f679ff15436d2`
-- 启动 sm_86 cubin: `5d8d1b0b1778213bc5f4eb1092b6510c0c0cb5d901acf84b8f87fd5cffff9976`
-- 激活 ABI 头文件：`0e533c739ad007b57c91c7aa813976b29db6d9cca99f090f6c40f134b0793ec0`
-- rank-5 激活 ABI 头文件：`093d5985ce5549a2f94ba62c37afa2253bb31992fffa45c5760ca3cccb9a9764`
+- 激活 CUDA C `960913d6e0eac96654b4049c35550f3f5818d961a8b2685e3b4e904cb06c58a5`
+- 激活 PTX `5c4d924d7e87065baae84bae90d105ce8ffd11f18d7d6646f14f679ff15436d2`
+- 激活 sm_86 cubin `5d8d1b0b1778213bc5f4eb1092b6510c0c0cb5d901acf84b8f87fd5cffff9976`
+- 激活 ABI 头文件 `0e533c739ad007b57c91c7aa813976b29db6d9cca99f090f6c40f134b0793ec0`
+- rank-5 激活 ABI 头文件 `093d5985ce5549a2f94ba62c37afa2253bb31992fffa45c5760ca3cccb9a9764`
 
-## 遗留 Tensor Transform
+## 传统张量变换
 
-`cudnnTransformTensor` 保留原有的 `nvk_cudnn_transform_tensor_v1` 四维入口，参数块为 80-byte。新增的 `nvk_cudnn_transform_tensor_v2` 使用 96-byte 参数块处理五维张量。两个入口都使用 128-thread 启动、正步幅、FP32 计算以及 FP32、FP16 或 BF16 存储。目标支持 alpha/beta 累积，提交前会检查源和目标的地址范围。
+`cudnnTransformTensor` 的四维入口 `nvk_cudnn_transform_tensor_v1` 使用 80 字节参数块，五维入口 `nvk_cudnn_transform_tensor_v2` 使用 96 字节，六至八维入口 `nvk_cudnn_transform_tensor_nd_v1` 使用 136 字节。多维入口还负责 `cudnnSetTensor` 的按位填充与 `cudnnScaleTensor` 的原位缩放。每个轴均可独立设置正步幅。变换要求源与目标内存范围不重叠。三个入口均支持 FP32、FP16、BF16 存储，使用 FP32 计算，beta 为零时跳过目标读取，每个线程块有 128 个线程。
 
-两个入口共用 sm_86 镜像，重建命令与上面的激活内核相同。
+使用张量变换脚本重建共用的 sm_86 镜像。
 
-SHA-256：
+```sh
+./cuda/kernels/cudnn/build_transform_tensor_ptx.sh
+./cuda/kernels/cudnn/build_transform_tensor_cubin.sh \
+  ./cuda/build/ptxjit /path/to/libnvJitLink.so.12
+```
 
-- Tensor transform CUDA C：`3b0873ea3c12dd57ebdb68e7bb3dfabf89dbf4fd8ff3a410421ee3b96a46bb72`
-- Tensor transform PTX：`f63514a1ddb0879bb9c6c96bc78d93b4d94449040d344ca13c247040edcb9f57`
-- Tensor transform sm_86 cubin：`3c0fd0560669a6dc2e00d39b8af7f777d7a39f1c4e0891edb18ed6602d8ba372`
+SHA-256
+
+- 张量变换 CUDA C `33eb423db77380502c833dff01b15e2166ece63d6c6f650f276bece693807836`
+- 张量变换 PTX `c51a500712b4d8d6a6ff87df860006a4b7ed3a7bd06913225bd585f2e0e7753c`
+- 张量变换 sm_86 cubin `65197b372905aebe7f94fd052badd117ccfd0a68cbdd19277c02b766681be580`
+- 四维和多维张量变换 ABI 头文件 `a75e9dee51055e59b1edf836377e15ff57573a8bc87924fc41010904a30e4dc4`
 - rank-5 Tensor Transform ABI 头文件：`373fff6f227383f503f1661e7b93fef1f41be7859f0df604cecfbf5ca561dd74`
 
 <a id="legacy-batch-normalization-inference"></a>

@@ -1,70 +1,68 @@
 <a id="cublas-single-precision-batched-strsm"></a>
-# cuBLAS 求解测试记录
+# cuBLAS 单精度批量三角求解
 
 [English](CUBLAS-SOLVES.md)
 
-存档开发参考。 范围请见 [实验索引](README.md)。
+本文记录开发与验证范围，参见[实验索引](README.md)。
 
-`cublasStrsmBatched` 由每个独立的右手侧的 GPU 线程执行。 线程使用设备驻留 A 和 B 指针阵列向前或后向进行替换，鼠标手柄所选的流中读取这些阵列。 FP32 支持左和右的解答、 上和下矩阵、 N/T/C 操作、 单位或非单位对角。 反向操作不缩放 ;STRSM在解析前适用`alpha`至B,如cuBLAS所述。
+`cublasStrsmBatched` 为每个独立的右端项分配一个 GPU 线程。线程在句柄指定的流上读取驻留在设备端的 A、B 指针数组，然后进行前代或回代。FP32 支持左侧和右侧求解、上三角和下三角矩阵、N/T/C 操作以及单位或非单位对角线。求解前先用 `alpha` 缩放 B。
 
-当前内核的目标为 sm_86。 它不向主机复制指针数列条目，也不使用 CPU 后退。 调用者必须在这些数组中提供有效的设备矩阵。 执行时验证了指针数组分配范围，但没有在主机上拆分其成员。
+主机指针模式通过 56 字节入口按值传递标量。设备指针模式使用 64 字节的 `nvk_cublas_strsm_batched_v2` 入口，在执行时读取设备内存中的 `alpha`。CUDA Graph 每次重放都会读取当前值。RTX 3080 测试对两种标量模式各验证 24 种组合，并在重放时将 `alpha` 改为零，检查主维度填充及批次之间的保护区。
 
-重建经核实的固定线，使用
+内核目标为 sm_86，求解在 GPU 上完成。主机端只检查指针数组自身的分配范围，不读取数组成员。调用者须确保每个成员指向有效的设备矩阵。
+
+使用以下脚本重建内核。
 
 ```sh
 cuda/kernels/cublas/rebuild_strsm.sh
 ```
 
-脚本接受 `CLANG`、 `LLC`、 `BUILD_DIR`、 `NVJITLINK`、 `PTX_OUTPUT` 和 `CUBIN_OUTPUT` 的覆盖。 `build_strsm_ptx.sh` 校验条目参数大小；`build_strsm_cubin.sh` 校验链接的 ELF 项和 `KPARAM_INFO`。
+可通过 `CLANG`、`LLC`、`BUILD_DIR`、`NVJITLINK`、`PTX_OUTPUT` 和 `CUBIN_OUTPUT` 指定工具及输入输出路径。`build_strsm_ptx.sh` 检查两个入口的参数大小，`build_strsm_cubin.sh` 检查链接后的 ELF 入口和 `KPARAM_INFO`。
 
 <a id="typed-trsm-entry-points"></a>
-## TRSM型入境点
+## 按类型区分的 TRSM 入口
 
-输入的 TRSM 内核组加上 `cublasStrsm_v2`、 `cublasDtrsm_v2`、 `cublasCtrsm_v2` 和 `cublasZtrsm_v2`, 加上 D/C/Z 分批的入口。 它重新使用单线右侧替代模型。 内核支持左侧和右侧的解析、 N/T/C 操作、 单线和非单线对角以及主机或设备alpha斜体。 复杂的 C 操作将矩阵组合起来；真正的 C 操作遵循 T 语义。
+`cublasStrsm_v2`、`cublasDtrsm_v2`、`cublasCtrsm_v2`、`cublasZtrsm_v2` 和 D/C/Z 批处理入口均采用每个右端项一个线程的求解方式。支持左侧和右侧求解、上三角和下三角矩阵、N/T/C 操作、单位或非单位对角线及主机或设备端 alpha。C 操作对复数矩阵执行共轭转置，对实数矩阵等同于 T。
 
-将 A 和 B 指针数列留在设备上，并在选中的句柄流中读取。 主机验证了指针阵列的分配，但无法验证存储在这些阵列中的每个设备指针。 执行目标 sm_86 ; 其内核构建脚本检查 PTX /cubin 条目布局并拒绝线索本地存储。
-
-重建输入的内核工艺品：
+批处理的 A、B 指针数组保留在设备端，由句柄指定的流读取。主机只检查数组本身的分配范围，无法检查其中每个设备指针。sm_86 构建脚本验证 PTX 和 cubin 的参数布局，并拒绝使用线程局部存储的镜像。
 
 ```sh
 cuda/kernels/cublas/build_trsm_typed.sh
 ```
 
 <a id="batched-lu-factorization-and-solve"></a>
-## 捆绑 LU 系数化和解析
+## 批量 LU 分解与求解
 
-分批的 LU 内核组为 sm_86 执行 `cublasS/D/C/ZgetrfBatched` 和 `cublasS/D/C/ZgetrsBatched`。 它将 `Aarray` 和 `Barray` 保留为 GPU - 居民设备指针阵列。 相连的 `PivotArray` 和 `devIpiv` 缓冲带包含 `n * batchSize` 单基点；一个空点点要求无浮点因数化或解析。 `getrfBatched` 写入一个设备 `infoArray[batch]`; `getrsBatched` 通过单个主机 `info` 输出报告参数状态。复杂解答支持 N/T/C, 包括同源转换。
-
-重建并校验 S/D/C/Z 内核条目
+sm_86 的 `cublasS/D/C/ZgetrfBatched` 和 `cublasS/D/C/ZgetrsBatched` 将 `Aarray`、`Barray` 作为驻留在 GPU 的设备指针数组。`PivotArray` 和 `devIpiv` 各使用连续存储的 `n * batchSize` 个主元索引，索引从 1 开始。传入空指针可跳过选主元。`getrfBatched` 将各批次状态写入设备端 `infoArray[batch]`，`getrsBatched` 通过主机标量 `info` 报告参数状态。复数求解支持 N/T/C，包括共轭转置。
 
 ```sh
 cuda/kernels/cublas/rebuild_lu_batched.sh
 ```
 
-脚本核查 PTX /cubin 的所有八个条目及其 56-byte 参数块。 GPU 比较固定点为 `cuda/tests/cublas_lu_batched_gpu.c` ; 它包含支引系数化、 每批单项信息、 解析、 复杂共和转换和空对流。 在设定正式 CUDA 12.9 包含该脚本描述的指令覆盖符后，构建其主机对象和 cuBLAS ABI 官方的 `cuda/tests/build_cublas_lu_batched_host_fixtures.sh` 声明。
+脚本验证八个 PTX 和 cubin 入口及其 56 字节参数块。`cuda/tests/cublas_lu_batched_gpu.c` 检查选主元分解、各批次的奇异状态、求解、复数共轭转置及空主元指针。按 `cuda/tests/build_cublas_lu_batched_host_fixtures.sh` 的说明设置 CUDA 12.9 官方头文件目录后，运行该脚本编译主机对象并检查 cuBLAS ABI。
 
 <a id="batched-qr-factorization"></a>
-## 捆绑的 QR 乘数化
+## 批量 QR 分解
 
-`cublasSgeqrfBatched` , `cublasDgeqrfBatched` , `cublasCgeqrfBatched` 和 `cublasZgeqrfBatched` 对设备驻留的每个列主矩阵应用Householder QR `Aarray` 设备驻留 `TauArray` 每个矩阵包含一个指针，每个矢量存储 `min(m, n)` 反射系数。 主机 `info` scalar 报告参数校验 ( `0` 对于无效参数和负参数位置；数字级不报告此值 API 。排名不全和零的矩阵仍然酌情获得QR乘数，其中含有零反射器。
+`cublasSgeqrfBatched`、`cublasDgeqrfBatched`、`cublasCgeqrfBatched` 和 `cublasZgeqrfBatched` 对设备端 `Aarray` 中的列主序矩阵执行 Householder QR 分解。设备端 `TauArray` 为每个矩阵提供一个指针，指向含有 `min(m, n)` 个反射系数的向量。主机标量 `info` 只报告参数校验结果，0 表示有效，负数表示无效参数的位置。此接口不报告数值秩，秩亏矩阵和全零矩阵仍会执行分解，必要时反射系数为零。
 
-sm_86内核每矩阵启动一个块，读取句柄流上的指针表，并保存柱状。
+sm_86 内核为每个矩阵启动一个线程块，在句柄指定的流上读取两个指针表，并保留列填充。以下脚本重建四个入口。
 
 ```sh
 cuda/kernels/cublas/rebuild_geqrf_batched.sh
 ```
 
-主机测试用例根据 NVIDIA 的官方 cuBLAS / CUDA 头文件编译，并检查导出 ABI。 数值测试客户端重建 Q 和 R 用于 S/D/C/Z 输入，包括级别不合格和零矩阵，然后校验挂贴、 零批处理和无效参数位置。
+主机测试使用 NVIDIA 官方 cuBLAS 和 CUDA 头文件检查导出 ABI。数值测试针对 S/D/C/Z 输入重建 Q 和 R，覆盖秩亏矩阵、全零矩阵、填充区、零批次及无效参数的位置。
 
 <a id="batched-least-squares-solve"></a>
-## 平方平方平方平方平方平方平面
+## 批量最小二乘求解
 
-`cublasS/D/C/ZgelsBatched` 支持未转换的超定系统( `m >= n` )。 设备指针表格包含列主轴 `Aarray` 和 `Carray` 矩阵。 每个 `Carray` 矩阵为 input/output : 其领先的 `n` 行接收解决方案，其剩余的 `m-n` 行包含已变换的剩余部分。 `Aarray` 被套接器 QR 系数覆盖。主机 `info` 输出报告参数验证；可选设备 `devInfoArray` 汇报每个 `R` 系数中基于一的首个对角。 系统缺陷跳过三角分割，留下转换后的右侧供诊断使用。
+`cublasS/D/C/ZgelsBatched` 支持不转置的超定方程组（`m >= n`）。设备指针表中的 `Aarray` 和 `Carray` 矩阵采用列主序。每个 `Carray` 矩阵同时作为输入和输出，前 `n` 行保存解，剩余 `m-n` 行保存变换后的残差。`Aarray` 被 Householder QR 因子覆盖。主机端 `info` 报告参数状态。可选的设备端 `devInfoArray` 报告各矩阵 R 中第一个零对角元的位置，索引从 1 开始。秩亏时跳过三角除法，保留变换后的右端项供检查。
 
-sm_86 执行程序将 QR 引信，`Q^H` 应用到每个右侧，每批中一个区块的检测和三角背替换。 它接受一个空 `devInfoArray`, 处理 `nrhs == 0`, 并清除 `devInfoArray` 零列系统。 重建和 ABI - 检查所有四个条目
+sm_86 实现为每个批次矩阵分配一个线程块，合并执行 QR 分解、对各右端项应用 `Q^H`、秩检测和三角回代。允许 `devInfoArray` 为空，支持 `nrhs == 0`，并在零列方程组中清零 `devInfoArray`。
 
 ```sh
 cuda/kernels/cublas/rebuild_gels_batched.sh
 ```
 
-GPU测试镜像比较了S/D/C/Z的实际和复杂的最不平方解决办法和剩余规范，检查了低级报告与垫板，并对主机ABI与NVIDIA的正式标头进行了验证。
+GPU 测试比较 S/D/C/Z 的实数与复数最小二乘解及残差范数，检查秩亏报告与填充区，并使用 NVIDIA 官方头文件验证主机 ABI。

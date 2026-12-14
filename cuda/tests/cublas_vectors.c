@@ -221,14 +221,6 @@ main(void)
     CUDA_TRY(cudaMemcpy(actual, device_y, sizeof(initial_y_device), cudaMemcpyDeviceToHost));
     if (!check_values("device-scalar SGEMM", actual, expected_y_device, 3, 1.0e-6f))
         goto cleanup;
-    if (cublasStrsmBatched(handle, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER,
-                           CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT, 1, 1,
-                           &alpha_gemv, NULL, 1, NULL, 1, 1) !=
-        CUBLAS_STATUS_NOT_SUPPORTED) {
-        fprintf(stderr, "legacy STRSM accepted device pointer mode unexpectedly\n");
-        goto cleanup;
-    }
-
     passed = 1;
 cleanup:
     if (handle)

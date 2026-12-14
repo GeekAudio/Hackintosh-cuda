@@ -4,6 +4,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { kN = 2, kC = 2, kH = 2, kW = 3, kOutputStorage = 31 };
@@ -289,6 +290,350 @@ static int check_storage(const float actual[kOutputStorage],
   return 1;
 }
 
+enum { kNdRankMax = 8, kNdCount = 256, kNdGuard = 16, kNdBytes = 8192 };
+
+typedef struct {
+  void *allocation;
+  unsigned char *device;
+  unsigned char *host;
+  size_t span;
+  size_t width;
+} NdBuffer;
+
+static size_t nd_offset(const int strides[kNdRankMax], int rank,
+                        size_t logical) {
+  size_t offset = 0;
+  for (int axis = rank - 1; axis >= 0; --axis) {
+    offset += logical % 2u * (size_t)strides[axis];
+    logical /= 2u;
+  }
+  return offset;
+}
+
+static size_t nd_strides(int rank, int variant, int strides[kNdRankMax]) {
+  size_t covered = 1;
+  for (int axis = rank - 1; axis >= 0; --axis) {
+    strides[axis] = (int)(covered +
+        (axis == rank - 1 ? 0u : (size_t)((axis + variant) % 3 + 1)));
+    covered += (size_t)strides[axis];
+  }
+  return covered;
+}
+
+static size_t nd_width(cudnnDataType_t type) {
+  return type == CUDNN_DATA_FLOAT ? sizeof(uint32_t) : sizeof(uint16_t);
+}
+
+static void nd_store(unsigned char *data, size_t index, cudnnDataType_t type,
+                     float value) {
+  if (type == CUDNN_DATA_FLOAT)
+    memcpy(data + index * sizeof(float), &value, sizeof(value));
+  else {
+    const uint16_t bits = cudnn_test_encode16(type, value);
+    memcpy(data + index * sizeof(bits), &bits, sizeof(bits));
+  }
+}
+
+static float nd_load(const unsigned char *data, size_t index,
+                     cudnnDataType_t type) {
+  if (type == CUDNN_DATA_FLOAT) {
+    float value;
+    memcpy(&value, data + index * sizeof(value), sizeof(value));
+    return value;
+  }
+  uint16_t bits;
+  memcpy(&bits, data + index * sizeof(bits), sizeof(bits));
+  return cudnn_test_decode16(type, bits);
+}
+
+static int nd_buffer_create(NdBuffer *buffer, size_t span, size_t width,
+                            const unsigned char *data) {
+  memset(buffer, 0, sizeof(*buffer));
+  buffer->span = span;
+  buffer->width = width;
+  const size_t bytes = span * width + 2u * kNdGuard;
+  buffer->host = malloc(bytes);
+  if (!buffer->host)
+    return 0;
+  memset(buffer->host, 0xc7, bytes);
+  if (data)
+    memcpy(buffer->host + kNdGuard, data, span * width);
+  if (cudaMalloc(&buffer->allocation, bytes) != cudaSuccess)
+    return 0;
+  buffer->device = (unsigned char *)buffer->allocation + kNdGuard;
+  return cudaMemcpy(buffer->allocation, buffer->host, bytes,
+                    cudaMemcpyHostToDevice) == cudaSuccess;
+}
+
+static int nd_buffer_copy(NdBuffer *buffer, int upload) {
+  const size_t bytes = buffer->span * buffer->width + 2u * kNdGuard;
+  if (upload)
+    return cudaMemcpy(buffer->allocation, buffer->host, bytes,
+                      cudaMemcpyHostToDevice) == cudaSuccess;
+  return cudaMemcpy(buffer->host, buffer->allocation, bytes,
+                    cudaMemcpyDeviceToHost) == cudaSuccess;
+}
+
+static int nd_buffer_guards(const NdBuffer *buffer) {
+  const size_t bytes = buffer->span * buffer->width + 2u * kNdGuard;
+  for (size_t index = 0; index < kNdGuard; ++index)
+    if (buffer->host[index] != 0xc7 ||
+        buffer->host[bytes - kNdGuard + index] != 0xc7)
+      return 0;
+  return 1;
+}
+
+static void nd_buffer_destroy(NdBuffer *buffer) {
+  if (buffer->allocation)
+    (void)cudaFree(buffer->allocation);
+  free(buffer->host);
+  memset(buffer, 0, sizeof(*buffer));
+}
+
+static int nd_run_type(cudnnHandle_t handle, cudaStream_t stream, int rank,
+                       cudnnDataType_t type, const char *name) {
+  const int dimensions[kNdRankMax] = {2, 2, 2, 2, 2, 2, 2, 2};
+  int source_strides[kNdRankMax] = {0}, destination_strides[kNdRankMax] = {0};
+  const size_t source_span = nd_strides(rank, 0, source_strides);
+  const size_t destination_span = nd_strides(rank, 2, destination_strides);
+  const size_t logical_count = (size_t)1 << rank;
+  const size_t width = nd_width(type);
+  const size_t source_bytes = source_span * width;
+  const size_t destination_bytes = destination_span * width;
+  unsigned char source_data[kNdBytes], destination_data[kNdBytes];
+  unsigned char expected[kNdBytes];
+  cudnnTensorDescriptor_t source_desc = NULL, destination_desc = NULL, bad_desc = NULL;
+  NdBuffer source = {0}, destination = {0}, short_buffer = {0};
+  uint32_t fill_f32 = UINT32_C(0x80000000);
+  uint16_t fill_f16 = UINT16_C(0x8000);
+  const void *fill = type == CUDNN_DATA_FLOAT ? (const void *)&fill_f32
+                                               : (const void *)&fill_f16;
+  const float zero = 0.0f, scale = -0.5f, alpha = 0.75f, beta = -0.25f;
+  int passed = 0;
+  if (source_bytes > sizeof(source_data) ||
+      destination_bytes > sizeof(destination_data))
+    goto cleanup;
+  memset(source_data, 0xa5, sizeof(source_data));
+  memset(destination_data, 0xa5, sizeof(destination_data));
+  memset(expected, 0xa5, sizeof(expected));
+  for (size_t logical = 0; logical < logical_count; ++logical) {
+    nd_store(source_data, nd_offset(source_strides, rank, logical), type,
+             (float)((int)(logical * 7u % 29u) - 14) * 0.125f);
+    nd_store(destination_data, nd_offset(destination_strides, rank, logical),
+             type, NAN);
+  }
+  CHECK_CUDNN(cudnnCreateTensorDescriptor(&source_desc));
+  CHECK_CUDNN(cudnnCreateTensorDescriptor(&destination_desc));
+  CHECK_CUDNN(cudnnSetTensorNdDescriptor(source_desc, type, rank, dimensions,
+                                          source_strides));
+  CHECK_CUDNN(cudnnSetTensorNdDescriptor(destination_desc, type, rank, dimensions,
+                                          destination_strides));
+  CHECK_CUDNN(cudnnSetStream(handle, stream));
+  if (!nd_buffer_create(&source, source_span, width, source_data) ||
+      !nd_buffer_create(&destination, destination_span, width, destination_data))
+    goto cleanup;
+
+  for (size_t logical = 0; logical < logical_count; ++logical) {
+    const size_t index = nd_offset(destination_strides, rank, logical);
+    memcpy(expected + index * width, fill, width);
+  }
+  CHECK_CUDNN(cudnnSetTensor(handle, destination_desc, destination.device, fill));
+  CHECK_CUDA(cudaStreamSynchronize(stream));
+  if (!nd_buffer_copy(&destination, 0) || !nd_buffer_guards(&destination) ||
+      memcmp(destination.host + kNdGuard, expected, destination_bytes))
+    goto cleanup;
+
+  for (size_t logical = 0; logical < logical_count; ++logical) {
+    const size_t index = nd_offset(destination_strides, rank, logical);
+    nd_store(destination_data, index, type, (float)(logical + 1) * 0.25f);
+    nd_store(expected, index, type, scale * nd_load(destination_data, index, type));
+  }
+  memcpy(destination.host + kNdGuard, destination_data, destination_bytes);
+  if (!nd_buffer_copy(&destination, 1))
+    goto cleanup;
+  CHECK_CUDNN(cudnnScaleTensor(handle, destination_desc, destination.device, &scale));
+  CHECK_CUDA(cudaStreamSynchronize(stream));
+  if (!nd_buffer_copy(&destination, 0) || !nd_buffer_guards(&destination) ||
+      memcmp(destination.host + kNdGuard, expected, destination_bytes))
+    goto cleanup;
+
+  for (size_t logical = 0; logical < logical_count; ++logical)
+    nd_store(destination_data, nd_offset(destination_strides, rank, logical),
+             type, NAN);
+  memcpy(destination.host + kNdGuard, destination_data, destination_bytes);
+  if (!nd_buffer_copy(&destination, 1))
+    goto cleanup;
+  CHECK_CUDNN(cudnnTransformTensor(handle, &alpha, source_desc, source.device,
+                                   &zero, destination_desc, destination.device));
+  CHECK_CUDA(cudaStreamSynchronize(stream));
+  if (!nd_buffer_copy(&destination, 0) || !nd_buffer_copy(&source, 0) ||
+      !nd_buffer_guards(&destination) || !nd_buffer_guards(&source) ||
+      memcmp(source.host + kNdGuard, source_data, source_bytes))
+    goto cleanup;
+  memset(expected, 0xa5, sizeof(expected));
+  for (size_t logical = 0; logical < logical_count; ++logical)
+    nd_store(expected, nd_offset(destination_strides, rank, logical), type,
+             alpha * nd_load(source_data, nd_offset(source_strides, rank, logical), type));
+  if (memcmp(destination.host + kNdGuard, expected, destination_bytes))
+    goto cleanup;
+
+  if (cudnnTransformTensor(handle, &alpha, source_desc, source.device, &beta,
+                           destination_desc, source.device) != CUDNN_STATUS_BAD_PARAM ||
+      cudnnTransformTensor(handle, &alpha, source_desc, source.device, &beta,
+                           source_desc, source.device) != CUDNN_STATUS_BAD_PARAM ||
+      cudnnTransformTensor(handle, &alpha, source_desc, source.device, &beta,
+                           source_desc, source.device + width) != CUDNN_STATUS_BAD_PARAM ||
+      !nd_buffer_copy(&source, 0) ||
+      memcmp(source.host + kNdGuard, source_data, source_bytes))
+    goto cleanup;
+  int overlap[kNdRankMax];
+  memcpy(overlap, destination_strides, sizeof(overlap));
+  overlap[0] = overlap[1];
+  CHECK_CUDNN(cudnnCreateTensorDescriptor(&bad_desc));
+  CHECK_CUDNN(cudnnSetTensorNdDescriptor(bad_desc, type, rank, dimensions, overlap));
+  if (cudnnTransformTensor(handle, &alpha, source_desc, source.device, &beta,
+                           bad_desc, destination.device) != CUDNN_STATUS_BAD_PARAM ||
+      cudnnScaleTensor(handle, bad_desc, destination.device, &scale) != CUDNN_STATUS_BAD_PARAM ||
+      cudnnSetTensor(handle, bad_desc, destination.device, fill) != CUDNN_STATUS_BAD_PARAM ||
+      !nd_buffer_copy(&destination, 0) ||
+      memcmp(destination.host + kNdGuard, expected, destination_bytes))
+    goto cleanup;
+
+  const size_t short_span = destination_span - kNdGuard / width - 1u;
+  if (!nd_buffer_create(&short_buffer, short_span, width, expected))
+    goto cleanup;
+  if (cudnnTransformTensor(handle, &alpha, source_desc, source.device, &beta,
+                           destination_desc, short_buffer.device) != CUDNN_STATUS_BAD_PARAM ||
+      cudnnScaleTensor(handle, destination_desc, short_buffer.device, &scale) != CUDNN_STATUS_BAD_PARAM ||
+      cudnnSetTensor(handle, destination_desc, short_buffer.device, fill) != CUDNN_STATUS_BAD_PARAM ||
+      !nd_buffer_copy(&short_buffer, 0) || !nd_buffer_guards(&short_buffer) ||
+      memcmp(short_buffer.host + kNdGuard, expected,
+             short_span * width))
+    goto cleanup;
+  printf("PASS cuDNN %s rank-%d Set/Scale/Transform strides, beta-zero NaNs, overlap and bounds\n",
+         name, rank);
+  passed = 1;
+cleanup:
+  nd_buffer_destroy(&short_buffer);
+  nd_buffer_destroy(&destination);
+  nd_buffer_destroy(&source);
+  if (bad_desc)
+    (void)cudnnDestroyTensorDescriptor(bad_desc);
+  if (destination_desc)
+    (void)cudnnDestroyTensorDescriptor(destination_desc);
+  if (source_desc)
+    (void)cudnnDestroyTensorDescriptor(source_desc);
+  return passed;
+}
+
+static int nd_graph_replay(cudnnHandle_t handle, cudaStream_t stream,
+                           cudnnDataType_t type) {
+  const int rank = 8;
+  const int dimensions[kNdRankMax] = {2, 2, 2, 2, 2, 2, 2, 2};
+  int x_strides[kNdRankMax] = {0}, y_strides[kNdRankMax] = {0};
+  const size_t x_span = nd_strides(rank, 0, x_strides);
+  const size_t y_span = nd_strides(rank, 1, y_strides);
+  const size_t width = nd_width(type), xb = x_span * width, yb = y_span * width;
+  unsigned char x_initial[kNdBytes], expected[kNdBytes];
+  const float set_value = 0.5f, scale = 0.75f, alpha = 1.25f, beta = -0.5f;
+  uint16_t set_f16 = cudnn_test_encode16(type, set_value);
+  const void *fill = type == CUDNN_DATA_FLOAT ? (const void *)&set_value
+                                               : (const void *)&set_f16;
+  cudnnTensorDescriptor_t x_desc = NULL, y_desc = NULL;
+  NdBuffer x = {0}, y = {0};
+  cudaGraph_t graph = NULL;
+  cudaGraphExec_t graph_exec = NULL;
+  int capturing = 0, passed = 0;
+  memset(x_initial, 0xa5, sizeof(x_initial));
+  memset(expected, 0xa5, sizeof(expected));
+  if (xb > sizeof(x_initial) || yb > sizeof(expected))
+    goto cleanup;
+  CHECK_CUDNN(cudnnCreateTensorDescriptor(&x_desc));
+  CHECK_CUDNN(cudnnCreateTensorDescriptor(&y_desc));
+  CHECK_CUDNN(cudnnSetTensorNdDescriptor(x_desc, type, rank, dimensions,
+                                          x_strides));
+  CHECK_CUDNN(cudnnSetTensorNdDescriptor(y_desc, type, rank, dimensions,
+                                          y_strides));
+  for (size_t logical = 0; logical < kNdCount; ++logical)
+    nd_store(x_initial, nd_offset(x_strides, rank, logical), type, 0.0f);
+  if (!nd_buffer_create(&x, x_span, width, x_initial) ||
+      !nd_buffer_create(&y, y_span, width, expected))
+    goto cleanup;
+
+  CHECK_CUDNN(cudnnSetStream(handle, stream));
+  CHECK_CUDA(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+  capturing = 1;
+  CHECK_CUDNN(cudnnSetTensor(handle, y_desc, y.device, fill));
+  CHECK_CUDNN(cudnnScaleTensor(handle, y_desc, y.device, &scale));
+  CHECK_CUDNN(cudnnTransformTensor(handle, &alpha, x_desc, x.device, &beta,
+                                   y_desc, y.device));
+  CHECK_CUDA(cudaStreamEndCapture(stream, &graph));
+  capturing = 0;
+  size_t node_count = 0;
+  CHECK_CUDA(cudaGraphGetNodes(graph, NULL, &node_count));
+  if (node_count != 3)
+    goto cleanup;
+  CHECK_CUDA(cudaGraphInstantiate(&graph_exec, graph, 0));
+  CHECK_CUDA(cudaGraphDestroy(graph));
+  graph = NULL;
+  CHECK_CUDNN(cudnnDestroyTensorDescriptor(x_desc));
+  x_desc = NULL;
+  CHECK_CUDNN(cudnnDestroyTensorDescriptor(y_desc));
+  y_desc = NULL;
+
+  const float rounded_fill = nd_load(
+      (const unsigned char *)(type == CUDNN_DATA_FLOAT
+          ? (const void *)&set_value : (const void *)&set_f16), 0, type);
+  const float rounded_scale =
+      type == CUDNN_DATA_FLOAT
+          ? scale * rounded_fill
+          : cudnn_test_decode16(type, cudnn_test_encode16(type, scale * rounded_fill));
+  for (int replay = 0; replay < 2; ++replay) {
+    unsigned char x_expected[kNdBytes];
+    memset(expected, 0xa5, yb);
+    for (size_t logical = 0; logical < kNdCount; ++logical) {
+      const float input = (float)((int)(logical * 13u + (size_t)replay * 7u) - 31) * 0.0625f;
+      const size_t xi = nd_offset(x_strides, rank, logical);
+      const size_t yi = nd_offset(y_strides, rank, logical);
+      nd_store(x.host + kNdGuard, xi, type, input);
+      nd_store(expected, yi, type,
+               fmaf(beta, rounded_scale, alpha * nd_load(x.host + kNdGuard, xi, type)));
+    }
+    memcpy(x_expected, x.host + kNdGuard, xb);
+    if (!nd_buffer_copy(&x, 1))
+      goto cleanup;
+    CHECK_CUDA(cudaGraphLaunch(graph_exec, stream));
+    CHECK_CUDA(cudaStreamSynchronize(stream));
+    if (!nd_buffer_copy(&x, 0) || !nd_buffer_copy(&y, 0) ||
+        !nd_buffer_guards(&x) || !nd_buffer_guards(&y) ||
+        memcmp(x.host + kNdGuard, x_expected, xb) != 0 ||
+        memcmp(y.host + kNdGuard, expected, yb) != 0) {
+      fprintf(stderr, "rank-8 %s graph replay %d mismatch\n",
+              type == CUDNN_DATA_FLOAT ? "FP32" :
+              type == CUDNN_DATA_HALF ? "FP16" : "BF16", replay);
+      goto cleanup;
+    }
+  }
+  printf("PASS cuDNN rank-8 %s Set/Scale/Transform graph with two input updates and descriptor destruction\n",
+         type == CUDNN_DATA_FLOAT ? "FP32" :
+         type == CUDNN_DATA_HALF ? "FP16" : "BF16");
+  passed = 1;
+cleanup:
+  if (capturing)
+    (void)cudaStreamEndCapture(stream, &graph);
+  if (graph_exec)
+    (void)cudaGraphExecDestroy(graph_exec);
+  if (graph)
+    (void)cudaGraphDestroy(graph);
+  nd_buffer_destroy(&y);
+  nd_buffer_destroy(&x);
+  if (y_desc)
+    (void)cudnnDestroyTensorDescriptor(y_desc);
+  if (x_desc)
+    (void)cudnnDestroyTensorDescriptor(x_desc);
+  return passed;
+}
+
 int main(void) {
   cudnnHandle_t handle = NULL;
   cudnnTensorDescriptor_t a_desc = NULL, y_desc = NULL, unsupported_desc = NULL;
@@ -410,6 +755,15 @@ int main(void) {
       !run_low_precision_set_case(handle, stream, CUDNN_DATA_BFLOAT16, "BF16") ||
       !run_low_precision_scale_case(handle, stream, CUDNN_DATA_HALF, "FP16") ||
       !run_low_precision_scale_case(handle, stream, CUDNN_DATA_BFLOAT16, "BF16"))
+    goto cleanup;
+  for (int rank = 6; rank <= 8; ++rank)
+    if (!nd_run_type(handle, stream, rank, CUDNN_DATA_FLOAT, "FP32") ||
+        !nd_run_type(handle, stream, rank, CUDNN_DATA_HALF, "FP16") ||
+        !nd_run_type(handle, stream, rank, CUDNN_DATA_BFLOAT16, "BF16"))
+      goto cleanup;
+  if (!nd_graph_replay(handle, stream, CUDNN_DATA_FLOAT) ||
+      !nd_graph_replay(handle, stream, CUDNN_DATA_HALF) ||
+      !nd_graph_replay(handle, stream, CUDNN_DATA_BFLOAT16))
     goto cleanup;
 
   passed = 1;

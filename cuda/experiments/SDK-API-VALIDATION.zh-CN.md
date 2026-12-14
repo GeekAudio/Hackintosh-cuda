@@ -33,7 +33,7 @@ NVIDIA 以 CUDA 10.2 作为最后支持 macOS 目标的 CUDA Toolkit 版本。�
 | PyTorch CUDA（FP8 推理子集） | PyTorch 2.8 的 Darwin 补丁将逐张量 `torch._scaled_mm` 调用接入 NVK cuBLASLt，并启用 PyTorch 默认分派器中的稠密 FP8 SDPA。RTX 3080 测试覆盖 18 组无 bias、12 组有 bias 的缩放矩阵乘法比对，更新缩放值的两次图重放、更新 bias 的两次图重放、KV 长度 1,024 的五种 SDPA 类型，以及三个合成注意力块。 | 这是有限的推理子集。FP8 bias 仅支持下文列出的三种 A/B 格式组合，并要求 FP16 或 BF16 的输出与 bias 类型匹配。SDPA 测试没有强制指定后端；分析器记录了补丁中的数学后端。注意力块是合成用例，并非完整模型。显式 cuDNN Backend 缩放/反缩放图是独立的 C API 路径。 |
 | cuBLAS 兼容库（`libcublas_nvk.dylib`） | 直接、步长分批和指针表分批 GEMM 接受主机或设备标量，提供标准和 64 位入口。分组 GEMM 使用主机缩放系数数组。FP32 分批三角求解使用设备指针表，支持左侧或右侧、上三角或下三角、N/T/C 和单位或非单位对角线。 | 下方各 GEMM 小节列出已验证的数据类型、运算精度和显卡。 |
 | cuBLASLt 兼容库（`libcublasLt_nvk.dylib`） | 句柄、矩阵布局、运算描述符、启发式算法选择和矩阵乘法。 | RTX 3080 上已验证 FP32、FP16、BF16 和逐张量缩放 FP8 矩阵乘法。FP8 回归使用 SDK 自带头文件及 NVIDIA CUDA 12.9 头文件均通过；每种头文件配置覆盖 18 组默认 epilogue 和 18 组 BIAS，每组均直接执行并重放两次 CUDA Graph。BIAS 仅支持下文列出的格式组合；需设 `FAST_ACCUM=0`。 |
-| cuDNN 兼容库（`libcudnn_nvk.dylib`） | cuDNN 9 遗留 C API 子集支持 FP32/FP16/BF16 卷积前向、反向数据、反向滤波器和反向偏置，并提供 v7 算法查询及 Find/FindEx 计时；支持 4 至 8 维 FP32/FP16/BF16 Softmax 前向和反向，六种激活模式的 rank-4/rank-5 张量，FP32/FP16/BF16 二维和三维池化前向及反向，以及 rank-4/rank-5 FP32/FP16/BF16 批量归一化推理、训练和反向，包含 `CUDNN_BATCHNORM_OPS_BN` 的 BatchNorm Ex 路径。有限的 Backend C 图路径支持卷积、矩阵乘法、逐点运算、二维/三维重采样池化、批量归一化、LayerNorm、RMSNorm 和统一 SDPA。卷积支持带正非重叠步幅的 rank-4/rank-5 数据和 OIHW/OHWI 或 OIDHW/ODHWI 滤波器。矩阵乘法支持 rank-2 至 rank-4 FP32/FP16/BF16 存储、FP32 计算、匹配或 FP32 输出，以及行主序或列主序矩阵轴和广播批次轴。逐点运算支持 rank-3 至 rank-5 输出、广播输入和独立数据类型；Backend ADD、MIN、MAX 归约使用图工作区。 | RTX 3080 上的 Backend C 测试覆盖卷积、反向卷积、矩阵乘法、虚拟中间结果和形状/缓冲区错误检查。遗留激活测试覆盖 rank-4 ReLU 边界行为，以及正步幅 NCDHW rank-5 张量的六种模式，在 FP32、FP16、BF16 下分别验证前向和反向。Standalone IDENTITY 不支持，cuDNN 将其定义为下文所述的融合卷积路径。动态形状、仅运行中间结果、其他 engine index 和完整 cuDNN 训练生态仍未实现或验证。 |
+| cuDNN 兼容库（`libcudnn_nvk.dylib`） | cuDNN 9 遗留 C API 子集支持 FP32/FP16/BF16 卷积前向、反向数据、反向滤波器和反向偏置，并提供 v7 算法查询及 Find/FindEx 计时；支持 4 至 8 维 FP32/FP16/BF16 Softmax 前向和反向，4 至 8 维张量的六种激活模式及填充、缩放和变换，FP32/FP16/BF16 二维和三维池化前向及反向，以及 rank-4/rank-5 FP32/FP16/BF16 批量归一化推理、训练和反向，包含 `CUDNN_BATCHNORM_OPS_BN` 的 BatchNorm Ex 路径。有限的 Backend C 图路径支持卷积、矩阵乘法、逐点运算、二维/三维重采样池化、批量归一化、LayerNorm、RMSNorm 和统一 SDPA。卷积支持带正非重叠步幅的 rank-4/rank-5 数据和 OIHW/OHWI 或 OIDHW/ODHWI 滤波器。矩阵乘法支持 rank-2 至 rank-4 FP32/FP16/BF16 存储、FP32 计算、匹配或 FP32 输出，以及行主序或列主序矩阵轴和广播批次轴。逐点运算支持 rank-3 至 rank-5 输出、广播输入和独立数据类型；Backend ADD、MIN、MAX 归约使用图工作区。 | RTX 3080 上的 Backend C 测试覆盖卷积、反向卷积、矩阵乘法、虚拟中间结果和形状/缓冲区错误检查。遗留激活测试覆盖 rank-4 ReLU 边界行为，以及5 至 8 维张量的六种模式，在 FP32、FP16、BF16 下分别验证前向和反向。Standalone IDENTITY 不支持，cuDNN 将其定义为下文所述的融合卷积路径。动态形状、仅运行中间结果、其他 engine index 和完整 cuDNN 训练生态仍未实现或验证。 |
 | cuFFT 兼容库（`libcufft_nvk.dylib`） | 支持 cuFFT 11.4.1 ABI 的 FP32 和 FP64 一维、二维和三维实数及复数变换，包括 C2C/R2C/C2R 和 Z2Z/D2Z/Z2D。 | 支持紧凑、带跨距和批次交错的布局，以及匹配布局的原地变换。RTX 3080 测试覆盖奇偶长度、用户工作区和 CUDA Graph 重放。非 2 的幂长度不超过 512 时使用直接 DFT，更长的轴使用 Bluestein 算法。FP16/BF16 Xt 存储变换也已在一张 RTX 3080（`sm_86`）上验证，运算使用 FP32 阶段和蝶形；其他架构尚无低精度结果。 |
 | cuSOLVER - 兼容的库(`libcusolver_nvk.dylib`) | RTX 3080测试涵盖实数和复数的Cholesky、LU、QR、对称和Hermitian eigenpairs、遗留的S/D/C/Z `gesvd`, 以及被划过的`gesvda`。 | 遗留的 `gesvd` 支持 `0 <= n <= m`、 `m <= 32` 和 `n <= 16`。 它的 Jacobi 非聚合性诊断报告在 `rwork` 中存在 Gram 残留物。 Batched Clolesky 解答处理每个矩阵的右侧。 |
 | cuSPARSE - 兼容的库(`libcusparse_nvk.dylib`) | 通用 FP32 和 FP64 CSR 和 CSC SpMV 和 SpMM。 每一个索引阵列都可以使用有符号的 32- 或 64-bit 存储。 支持零和一基指数、 主机端和设备端标量、 转换( 包括实际同质转换) 和零外部工作区。 SpMM 接受密集的行和列主操作，并使用可选的挂接、 平铺 CSR 和密密批次以及单吨输入广播。SpGEMM级将实际FP32/FP64 CSR输入到 CSR 输出中，并配有调用员提供的工作区。 | 原生 macOS 客户 NVIDIA cuSPARSE 12.5.10.65 和 CUDA 12.9 头 RTX 3080 测试包括数字结果、输出保护、拒绝的短输出或重叠输出以及事件定序的设备端标量。 散射使用原子，允许浮动点顺序变换。 |
@@ -45,7 +45,7 @@ NVIDIA 以 CUDA 10.2 作为最后支持 macOS 目标的 CUDA Toolkit 版本。�
 | --- | --- |
 | 投影镜像和主机传输 | `cudaMallocPitch`, `cuMemAllocPitch_v2`, 以及字节方向的2D 副本，用于行划和内部指针。 注册的可播页内存被封住，并通过中转传输。 由映射的 Vulkan 缓冲支持的主机分配暴露了 GPU 地址，并和保护值一起通过了 257-element 内核。 |
 | 流和设备选择 | 遗留和 perthread 默认串流在支持的上下文所有者线索内，与明确的流和活动一起操作。 PCI 设备对 RTX 3080 进行环切检查，Vulkan 阴影- SM 查询报告 68 SMs。 Runtime 单设备报告其对等、 管理模拟和合作启动能力限制。 |
-| cuBLAS 把手和分批程序 | 处理数学模式和对齐用户工作区通过了公开的 API 测试。 `cublasGemmBatchedEx` 采用了 GPU - 居民指针阵列。 每通电话有三个不相连的矩阵通过 FP32、 FP16 和 BF16 , 并带有输出键和交叉事件。 `cublasSgemmBatched` 通过了 FP32 型路径。 `cublasStrsmBatched` 通过了 left/right × upper/lower × N/T/C × unit/non-unit 组合，共分三批，领先式和批次式保镖完好。 |
+| cuBLAS 句柄与批处理 | 公开 API 验证了句柄数学模式和对齐的用户工作区。`cublasGemmBatchedEx` 通过设备端指针数组访问三组不连续的矩阵，FP32、FP16、BF16 均通过输出填充和跨流事件检查。`cublasSgemmBatched` 通过 FP32 验证。`cublasStrsmBatched` 对三个批次验证了左侧或右侧、上三角或下三角、N/T/C、单位或非单位对角线的 24 种组合，主机标量和设备标量各测一遍。行列填充和批次间保护区保持不变，图重放时能读到更新后的设备端 `alpha`。 |
 | 核心资源和占用情况 | 在 RTX 3080, 上，使用 164 登记册每条线的装载ggml 熔化内核报告384-thread CTA 限值。 使用测试将 93 组合与 CUDA 12.9 标头计算器和查询功能资源进行比较。 这将校验计算到的居住限值。 |
 | CUDA C++汇编 | SDK 编译器包装器对主机和设备声明使用Darwin前端，LLVM ' s NVPTX 后端为 PTX , NVIDIA nvJitLink 和 sm_86 镜像使用 nvFatbin。在写入 Mach-O 对象之前，每个已注册的主机内核名称都对照 PTX 条目进行检查，并连接 Cubin。测试区分 `long` 和 `long long` 超载。此折叠件仍然不支持跨翻译单位连接的单独设备。 |
 
@@ -507,7 +507,7 @@ RTX 3080 回归将普通 PRECOMP 前向和各支持的融合组合与 CPU 参考
 <a id="cudnn-typed-legacy-activations"></a>
 ### cuDNN 键入的遗留启动
 
-Sigmoid、tanh、ReLU、Clipped ReLU、ELU 和 Swish 的遗留前向/反向接口支持 FP32、FP16、BF16 张量，并使用 FP32 计算。RTX 3080 上的 rank-4 测试覆盖独立步幅、NaN 行为、保护区和 alpha/beta 累积；新增的 NCDHW rank-5 测试覆盖六种模式与三种存储类型的前向和反向，并逐项对比 CPU 参考值。[rank-4 激活测试](../tests/cudnn_activation.c) · [rank-5 激活测试](../tests/cudnn_activation_rank5_gpu.c)
+Sigmoid、Tanh、ReLU、Clipped ReLU、ELU 和 Swish 的前向、反向支持 FP32、FP16、BF16 张量，使用 FP32 计算。RTX 3080 上的四维测试覆盖独立步幅、保护区、NaN 行为和 alpha/beta 累积。五至八维按模式、维数和存储类型组合，共 72 组前向、反向结果与 CPU 参考值相符。超过五维时，空间轴须紧密排列。无效布局、分配空间不足、形状不匹配和部分重叠会在写入前被拒绝。六维 FP16 和 BF16 图在销毁描述符后更换输入并各重放两次，另一个流通过事件等待计算结束。[四维激活测试](../tests/cudnn_activation.c) · [五至八维激活测试](../tests/cudnn_activation_rank5_gpu.c)
 
 <a id="mixed-precision-convolution-graphs"></a>
 ### 混合精度变速图
@@ -781,7 +781,7 @@ FP32 OpTensor 遗留路径在 handle 流上运行 ADD、MUL、MIN、MAX、SQRT �
 <a id="cudnn-api-coverage"></a>
 ### cuDNN API覆盖率
 
-x86_64 库全部导出 239 6项审计中宣布的公共职能 cuDNN 9.28.1 支持的操作、数据类型和布局说明如下。 [出口审计](../tests/audit-cudnn-exports.py)
+x86_64 库导出了 cuDNN 9.28.1 六个受检组件头文件声明的全部 239 个公开 C 函数。符号覆盖仅验证导出情况。各操作、数据类型和布局的支持范围见下文。[导出审计](../tests/audit-cudnn-exports.py)
 
 ### cuDNN Frontend 执行时形状覆盖
 
@@ -896,7 +896,7 @@ LSTM 推断和训练支助 FP32 ,一个层，一个方向，双向偏移，没�
 
 `cudnnDeriveNormTensorDescriptor`为四维或五维张量生成一个组参数形状，并将FP16 参数推广到 FP32。 `cudnnTransformFilter` 将rank-4 FP32 KCRS 和 KRSC 过滤器的斜面变换再使用，没有折叠。 RTX 3080 回归检查布局、 alpha/beta 缩放和拒绝重叠过滤缓冲。 [描述和过滤回归](../tests/cudnn_derive_filter_regression.c)
 
-传统 Tensor Transform 支持 rank-4 和 rank-5 的 FP32、FP16、BF16 独立步幅及 alpha/beta 缩放。rank-5 使用独立的 96-byte v2 内核 ABI，同时保留原有 80-byte rank-4 v1 入口。RTX 3080 回归覆盖带填充的 NCDHW 步幅、源数据保持、目标空隙和三种存储类型的保护区。跨通道 LRN 运行 FP32 rank-4 前向和后向，使用独立的填充布局与奇偶窗口。FP32 rank-4 融合卷积使用 `IMPLICIT_GEMM` 和 ReLU，支持独立残差或与输出别名的残差。NVIDIA cuDNN 前端测试也覆盖混合存储的后端 TANH、SIGMOID、ELU 和 SWISH。[rank-4 Tensor Transform](../tests/cudnn_transform_tensor.c) · [rank-5 Tensor Transform](../tests/cudnn_transform_tensor_rank5_gpu.c) · [LRN](../tests/cudnn_lrn_reference.c) · [融合卷积](../tests/cudnn_convolution_bias_activation.c) · [前端](../tests/cudnn_frontend.cpp)
+传统张量变换支持 4 至 8 维 FP32、FP16、BF16 张量，源和目标可独立设置正步幅，支持 alpha/beta 缩放。四维和五维入口分别保留 80 字节和 96 字节 ABI。六至八维共用 136 字节入口，同时支持按存储类型填充和原位缩放。RTX 3080 上的[张量工具测试](../tests/cudnn_tensor_utilities.c)检查独立布局、源数据保留、目标填充区、边界、beta 为零且目标含 NaN 的情形及图重放。跨通道 LRN 运行 FP32 rank-4 前向和后向，使用独立的填充布局与奇偶窗口。FP32 rank-4 融合卷积使用 `IMPLICIT_GEMM` 和 ReLU，支持独立残差或与输出别名的残差。NVIDIA cuDNN 前端测试也覆盖混合存储的后端 TANH、SIGMOID、ELU 和 SWISH。[rank-4 Tensor Transform](../tests/cudnn_transform_tensor.c) · [rank-5 Tensor Transform](../tests/cudnn_transform_tensor_rank5_gpu.c) · [LRN](../tests/cudnn_lrn_reference.c) · [融合卷积](../tests/cudnn_convolution_bias_activation.c) · [前端](../tests/cudnn_frontend.cpp)
 
 `cudnnIm2Col` 接受未分组 rank-4 FP32 NCHW 具有独立正输入进步的数以万计。 它写了一个包装的矩阵，每行一行 batch/output 位置和每个输入一列 channel/filter 位置。 RTX 3080 回归范围包括矩形过滤器、垫板、斜线、推弧、变形模式和 CUDA Graph重放。 它比较矩阵 CPU 及其包装成册的产品 OIHW 供应商-库字节对等性仍未得到核实。 [Im2col 测试](../tests/cudnn_im2col.c) · [NVIDIA cuDNN im2col API](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.28.1/api/cudnn-cnn-library.html#cudnnim2col)
 
@@ -1165,7 +1165,9 @@ Darwin LazyNVRTC 补丁加载 SDK Driver 和 NVRTC 变性者。 A PyTorch 2.8 C+
 <a id="evidence-and-how-to-verify"></a>
 ## 证据和如何核实
 
-RTX 3080 上的系统 NVK（`d442aac9328f2938`）成功导入 SDK 全部 101 个 `sm_86` 镜像。通过 `cuModuleEnumerateFunctions` 解析 413 个入口，核验函数名称、所属模块和二进制架构。对照原始镜像，内核参数的序号、偏移和大小一致。运行 `make -C cuda test-module-catalog` 可复测模块导入，运行 `make -C cuda test` 可验证各计算库的数值结果。
+RTX 3080 的系统 NVK（`d442aac9328f2938`）导入了 SDK 全部 101 个 `sm_86` 镜像。`cuModuleEnumerateFunctions` 解析出 415 个入口，并核验了函数名称、所属模块和二进制架构。与 `5ebc3eaff988` 的 ELF 内核元数据逐项比对，原有 413 个入口的参数序号、偏移和大小保持一致。另外两个入口分别使用 64 字节的 STRSM 设备标量参数块和 136 字节的多维张量变换参数块。运行 `make -C cuda test-module-catalog` 可复测模块导入，运行 `make -C cuda test` 可验证数值结果。
+
+通用地址探针分别使用预编译镜像和运行时编译的 PTX，两条路径均通过 256 项数值及保护区检查。`nvJitLinkAddData` 与 `nvJitLinkAddFile` 分别提供涉及共享和局部地址的输入，跨模块内核的 257 个结果均与参考值相符。[Qwen3-0.6B 测试](QWEN3-HF-PRETRAINED-ACCEPTANCE.md)用相同的编译路径验证了原生 PyTorch 构建。
 
 编译 `sm_86` PTX 时，nvJitLink 12.9.86 生成通过 `.nv.constant4` 地址表调用的机器码。SDK 分别识别函数专属常量区和链接器地址表，逐项核验 64 位指针槽的重定位记录，并结合 `.nv.callgraph` 确认直接调用的叶函数，再报告调用栈占用。跨模块测试的 67 个结果和两端保护值均正确。位置无关镜像的函数专属常量区为 380 字节，局部内存为 0 字节。原始类型 58 重定位探针在 NVK `54fb8911dd66510b` 上通过。
 

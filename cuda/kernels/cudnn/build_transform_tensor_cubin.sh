@@ -18,4 +18,6 @@ python3 "$VERIFY" --entry nvk_cudnn_transform_tensor_v1 \
     --parameter-size 80 --ptx "$PTX_INPUT" --cubin "$OUTPUT"
 python3 "$VERIFY" --entry nvk_cudnn_transform_tensor_v2 \
     --parameter-size 96 --ptx "$PTX_INPUT" --cubin "$OUTPUT"
+python3 "$VERIFY" --entry nvk_cudnn_transform_tensor_nd_v1 \
+    --parameter-size 136 --ptx "$PTX_INPUT" --cubin "$OUTPUT"
 shasum -a 256 "$OUTPUT"

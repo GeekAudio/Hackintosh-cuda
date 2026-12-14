@@ -3,6 +3,7 @@
 #include "elfhost.h"
 #include "../cubin_elf.h"
 #include "nvjitlink_pic.h"
+#include "ptx_address_windows.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -78,36 +79,6 @@ static void store_u32_le(uint8_t *data, uint32_t value) {
     data[3] = (uint8_t)(value >> 24);
 }
 
-static bool skip_space_and_comments(const unsigned char *data, size_t size,
-                                    size_t *offset) {
-    for (;;) {
-        while (*offset < size &&
-               (data[*offset] == ' ' || data[*offset] == '\t' ||
-                data[*offset] == '\r' || data[*offset] == '\n' ||
-                data[*offset] == '\f' || data[*offset] == '\v'))
-            ++*offset;
-        if (*offset + 1u < size && data[*offset] == '/' &&
-            data[*offset + 1u] == '/') {
-            *offset += 2u;
-            while (*offset < size && data[*offset] != '\n')
-                ++*offset;
-            continue;
-        }
-        if (*offset + 1u < size && data[*offset] == '/' &&
-            data[*offset + 1u] == '*') {
-            *offset += 2u;
-            while (*offset + 1u < size &&
-                   !(data[*offset] == '*' && data[*offset + 1u] == '/'))
-                ++*offset;
-            if (*offset + 1u >= size)
-                return false;
-            *offset += 2u;
-            continue;
-        }
-        return true;
-    }
-}
-
 static bool looks_like_ptx(const unsigned char *data, size_t size,
                            bool has_terminator) {
     if (!data || size == 0)
@@ -131,19 +102,6 @@ static bool looks_like_ptx(const unsigned char *data, size_t size,
     return next == ' ' || next == '\t' || next == '\r' || next == '\n';
 }
 
-static bool ascii_alpha(unsigned char value) {
-    return (value >= 'a' && value <= 'z') ||
-           (value >= 'A' && value <= 'Z');
-}
-
-static bool ptx_identifier_start(unsigned char value) {
-    return ascii_alpha(value) || value == '_' || value == '$';
-}
-
-static bool ptx_identifier_continue(unsigned char value) {
-    return ptx_identifier_start(value) || (value >= '0' && value <= '9');
-}
-
 static bool valid_ptx_entry_name(const unsigned char *name, size_t size) {
     if (!name || size == 0 || size > NAME_MAX_SIZE ||
         !ptx_identifier_start(name[0]))
@@ -152,27 +110,6 @@ static bool valid_ptx_entry_name(const unsigned char *name, size_t size) {
         if (!ptx_identifier_continue(name[index]))
             return false;
     return true;
-}
-
-static bool skip_ptx_string(const unsigned char *data, size_t size,
-                            size_t *offset) {
-    if (!data || !offset || *offset >= size || data[*offset] != '"')
-        return false;
-    ++*offset;
-    while (*offset < size) {
-        if (data[*offset] == '\\') {
-            ++*offset;
-            if (*offset >= size)
-                return false;
-            ++*offset;
-        } else if (data[*offset] == '"') {
-            ++*offset;
-            return true;
-        } else {
-            ++*offset;
-        }
-    }
-    return false;
 }
 
 static bool validate_ptx_kernel_entries(const unsigned char *data,
@@ -688,13 +625,15 @@ static int link_loaded_inputs(const char *output_path,
                               size_t option_count,
                               bool atomic_output,
                               size_t *cubin_size_out) {
-    if (!output_path || !inputs || input_count == 0 || !options ||
+    if (!output_path || !inputs || input_count == 0 ||
+        input_count > JL_MAX_INPUTS || !options ||
         option_count == 0 || option_count > UINT_MAX || !cubin_size_out) {
         fprintf(stderr, "ptxjit: invalid prepared nvJitLink request\n");
         return 3;
     }
 
     jl_handle handle = NULL;
+    unsigned char *translated[JL_MAX_INPUTS] = {0};
     int result = jl_create(&handle, (unsigned)option_count, options);
     if (result != 0) {
         fprintf(stderr, "ptxjit: nvJitLinkCreate failed with code %d\n", result);
@@ -702,9 +641,30 @@ static int link_loaded_inputs(const char *output_path,
         fprintf(stderr, "ptxjit: nvJitLinkCreate returned an empty handle\n");
         result = -1;
     } else {
+        size_t remaining_payload = PTX_MAX_SIZE;
+        size_t remaining_bytes = CUBIN_MAX_SIZE;
         for (size_t index = 0; index < input_count; ++index) {
-            result = jl_add(handle, inputs[index].type, inputs[index].data,
-                            inputs[index].size, inputs[index].name);
+            const link_input *input = &inputs[index];
+            size_t size = input->size;
+            if (target_sm == 86 && input->type == JL_INPUT_PTX &&
+                !nvk_ptx_address_windows(input->data, size, remaining_payload + 1u,
+                                         &translated[index], &size)) {
+                fprintf(stderr, "ptxjit: could not prepare PTX address conversions\n");
+                result = -1;
+                break;
+            }
+            if (size > remaining_bytes ||
+                (input->type == JL_INPUT_PTX &&
+                 (!size || size - 1u > remaining_payload))) {
+                fprintf(stderr, "ptxjit: prepared inputs exceed linker limits\n");
+                result = -1;
+                break;
+            }
+            remaining_bytes -= size;
+            if (input->type == JL_INPUT_PTX)
+                remaining_payload -= size - 1u;
+            const void *data = translated[index] ? translated[index] : input->data;
+            result = jl_add(handle, input->type, data, size, input->name);
             if (result != 0) {
                 fprintf(stderr,
                         "ptxjit: nvJitLinkAddData rejected input %zu (code %d)\n",
@@ -768,6 +728,8 @@ static int link_loaded_inputs(const char *output_path,
         if (!written)
             result = -1;
     }
+    for (size_t index = 0; index < input_count; ++index)
+        free(translated[index]);
     free(cubin);
     if (result != 0)
         return result < 0 ? 3 : 1;

@@ -16,7 +16,29 @@ typedef struct nvk_cudnn_transform_tensor_params {
     float beta;
 } nvk_cudnn_transform_tensor_params;
 
+enum { NVK_CUDNN_TRANSFORM_AXES = 8 };
+
+typedef struct nvk_cudnn_transform_tensor_nd_params {
+    uint64_t x;
+    uint64_t y;
+    uint32_t dimensions[NVK_CUDNN_TRANSFORM_AXES];
+    uint32_t x_strides[NVK_CUDNN_TRANSFORM_AXES];
+    uint32_t y_strides[NVK_CUDNN_TRANSFORM_AXES];
+    uint32_t count;
+    uint32_t rank;
+    uint32_t storage_type;
+    uint32_t fill_bits;
+    float alpha;
+    float beta;
+} nvk_cudnn_transform_tensor_nd_params;
+
 #ifdef __cplusplus
+static_assert(sizeof(nvk_cudnn_transform_tensor_nd_params) == 136,
+              "cuDNN ND transform-tensor ABI size");
+static_assert(offsetof(nvk_cudnn_transform_tensor_nd_params, count) == 112,
+              "cuDNN ND transform-tensor count offset");
+static_assert(offsetof(nvk_cudnn_transform_tensor_nd_params, alpha) == 128,
+              "cuDNN ND transform-tensor scalar offset");
 static_assert(sizeof(nvk_cudnn_transform_tensor_params) == 80,
               "cuDNN transform-tensor ABI size");
 static_assert(alignof(nvk_cudnn_transform_tensor_params) == 8,
@@ -26,6 +48,12 @@ static_assert(offsetof(nvk_cudnn_transform_tensor_params, count) == 64,
 static_assert(offsetof(nvk_cudnn_transform_tensor_params, alpha) == 72,
               "cuDNN transform-tensor ABI offset");
 #else
+_Static_assert(sizeof(nvk_cudnn_transform_tensor_nd_params) == 136,
+               "cuDNN ND transform-tensor ABI size");
+_Static_assert(offsetof(nvk_cudnn_transform_tensor_nd_params, count) == 112,
+               "cuDNN ND transform-tensor count offset");
+_Static_assert(offsetof(nvk_cudnn_transform_tensor_nd_params, alpha) == 128,
+               "cuDNN ND transform-tensor scalar offset");
 _Static_assert(sizeof(nvk_cudnn_transform_tensor_params) == 80,
                "cuDNN transform-tensor ABI size");
 _Static_assert(_Alignof(nvk_cudnn_transform_tensor_params) == 8,
