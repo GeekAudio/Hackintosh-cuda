@@ -102,6 +102,7 @@ if [[ -d $root/targets ]]; then
     elif [[ -z $flash_attention ]]; then
         flash_attention=off
     fi
+    prepare_inference_backend "$GGML_BACKEND_PATH"
 else
     if [[ $dspark_requested == 1 ]]; then
         printf '%s\n' 'DSpark requires a multi-GPU-profile package with its CUDA Flash Attention backend.' >&2

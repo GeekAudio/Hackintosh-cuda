@@ -13,6 +13,35 @@ use the author’s CUDA patch for NullMoth v3.2 NVK. RTX 5080 and RTX 5060
 Use this release for local GGUF inference. Model training, fine-tuning and
 training frameworks are outside its support scope.
 
+## CUDA startup and Issue 6 retest
+
+Packages with `early_cuda_va=1` initialize the selected CUDA driver in the
+inference process before loading the large ggml CUDA image. This keeps the
+64 GiB virtual address reservation at the 8 GiB base. It does not allocate
+64 GiB of VRAM. The ordinary, Flash Attention and DSpark backends retain
+their original kernels. Set `NVK_INFERENCE_TRACE=1` to print the load order.
+Only a separate GPU detection probe can retry a reservation conflict, up to
+three attempts on the same profile. Model generation is never replayed.
+
+For the Issue 6 kit, put both ZIPs in a new directory and run the commands
+below. Use the original v0.2.10 release ZIP. The script verifies its digest
+and creates a separate directory without installing anything. The kit
+includes the loader source and its build script. No compiler is needed.
+
+```sh
+unzip Hackintosh-cuda-issue6-va1.zip
+bash Hackintosh-cuda-issue6-va1/prepare.sh Hackintosh-cuda-v0.2.10.zip
+cd Hackintosh-cuda-v0.2.10-va1
+bash tools/check-startup.sh 30 > ../startup.log 2>&1
+cat ../startup.log
+```
+
+Look for 30/30 detections in each mode and 9/9 numerical cases. If the VA
+reservation still fails, report whether the error came from a target probe
+or before backend loading. Earlier host mappings can still occupy the window.
+Keep the guard enabled. A later `VK_ERROR_OUT_OF_DEVICE_MEMORY` during model
+loading is a separate allocation failure. To revert, use the original folder.
+
 ## Install and run
 
 Download the `Hackintosh-cuda-vX.Y.Z.zip` shown on the GitHub release page.
@@ -161,6 +190,31 @@ See the RTX 3080 comparison using the official NullMoth v3.2 renderer.
 [NullMoth 驱动](https://github.com/nullmoth/nvidia-macos-driver) ·
 [显卡与工作负载兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md#简体中文)
 模型训练、微调和训练框架不在支持范围内。
+
+### CUDA 启动与 Issue 6 复测
+
+标记为 `early_cuda_va=1` 的包会在推理进程内先初始化选定的 CUDA 驱动，
+再加载较大的 ggml CUDA 动态库。虚拟地址窗口仍从 8 GiB 开始，长度为 64 GiB，
+不会占用 64 GiB 显存。普通推理、Flash Attention 和 DSpark 保留原有内核。
+设置 `NVK_INFERENCE_TRACE=1` 可查看加载顺序。只有独立的显卡检测探针遇到
+地址预留冲突时才会重试，同一配置最多尝试三次。不会重复执行模型生成。
+
+使用 Issue 6 测试包时，将两个 ZIP 放进新目录并运行以下命令。
+脚本校验 v0.2.10 原版 ZIP 的哈希后创建独立目录，不会执行安装。
+包内附带加载器源码和构建脚本，复测无需安装编译器。
+
+```sh
+unzip Hackintosh-cuda-issue6-va1.zip
+bash Hackintosh-cuda-issue6-va1/prepare.sh Hackintosh-cuda-v0.2.10.zip
+cd Hackintosh-cuda-v0.2.10-va1
+bash tools/check-startup.sh 30 > ../startup.log 2>&1
+cat ../startup.log
+```
+
+两种模式的设备检测应各通过 30/30，数值检查应通过 9/9。
+更早加载的主机映射仍有可能占用地址窗口。若地址预留失败，请报告错误出现在
+显卡探针阶段还是加载后端之前，并保持地址保护开启。加载模型时若出现
+`VK_ERROR_OUT_OF_DEVICE_MEMORY`，需要另行检查显存分配。切回原目录即可恢复。
 
 ### 安装与运行
 

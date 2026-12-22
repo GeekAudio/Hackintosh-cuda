@@ -86,6 +86,7 @@ if [[ -d $root/targets ]]; then
         [[ $draft_layers_set == 1 ]] || set -- -ngld 99 "$@"
         [[ $draft_n_max_set == 1 ]] || set -- --spec-draft-n-max 7 "$@"
     fi
+    prepare_inference_backend "$GGML_BACKEND_PATH"
 elif [[ $dspark_requested == 1 ]]; then
     printf '%s\n' 'DSpark requires a multi-GPU-profile package with its CUDA Flash Attention backend.' >&2
     exit 1

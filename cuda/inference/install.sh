@@ -2,7 +2,7 @@
 set -euo pipefail
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-valid_version() { [[ $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
+valid_version() { [[ $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || $1 == v0.2.10-va1 ]]; }
 
 root=${HACKINTOSH_CUDA_INFERENCE_HOME:-"$HOME/Library/Application Support/GeekAudio/Hackintosh-cuda-Inference"}
 [[ $root == /* ]] || fail 'Use an absolute installation directory.'
@@ -54,6 +54,12 @@ verify_files() (
             binaries+=(bin/speculative/llama-quantize)
     fi
     if [[ -d targets ]]; then
+        if grep -qxF 'early_cuda_va=1' VERSION; then
+            for sm in sm_86 sm_89 sm_120; do
+                [[ -f targets/$sm/bin/libnvk-early-va.dylib ]] ||
+                    fail "Missing early CUDA loader for $sm."
+            done
+        fi
         binaries+=(targets/*/bin/vector_add targets/*/bin/*.dylib targets/*/bin/*.so
             targets/*/renderer/libvulkan_nouveau.dylib)
         if [[ -d renderer ]]; then
@@ -79,6 +85,9 @@ verify_files() (
 verify_gpu() (
     cd /
     unset CUDA_VK_ICD_LIBRARY DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES
+    if grep -qxF 'early_cuda_va=1' "$1/VERSION"; then
+        export NVK_CUDA_VA_GUARD_RANGE="${NVK_CUDA_VA_GUARD_RANGE:-0x200000000:0x1000000000}"
+    fi
     devices=$("$1/llama-infer" --list-devices 2>&1) || fail "$devices"
     if [[ -d $1/targets ]]; then
         printf '%s\n' "$devices" | grep -E '^[[:space:]]*CUDA0: NVIDIA ' ||

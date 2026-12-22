@@ -8,7 +8,8 @@ if [[ -n $renderer_override && ( $renderer_override != /* || ! -f $renderer_over
     exit 1
 fi
 
-unset DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES
+unset DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES GGML_BACKEND_PATH
+export NVK_CUDA_VA_GUARD_RANGE="${NVK_CUDA_VA_GUARD_RANGE:-0x200000000:0x1000000000}"
 source "$root/select-target.sh"
 select_inference_target "$root" "$renderer_override"
 backend="$INFERENCE_PROFILE/bin/libggml-cuda-fa.so"
@@ -21,5 +22,5 @@ printf 'Testing GPU Flash Attention on CUDA target %s\n' "$INFERENCE_SM"
 export CUDA_VK_ICD_LIBRARY="$INFERENCE_RENDERER"
 export DYLD_LIBRARY_PATH="$INFERENCE_PROFILE/bin:$root/bin"
 export GGML_CUDA_PDL=0
-export NVK_CUDA_VA_GUARD_RANGE="${NVK_CUDA_VA_GUARD_RANGE:-0x200000000:0x1000000000}"
-exec "$root/tools/ggml_flash_attn_preflight" "$backend"
+prepare_inference_backend "$backend"
+exec "$root/tools/ggml_flash_attn_preflight" "$GGML_BACKEND_PATH"

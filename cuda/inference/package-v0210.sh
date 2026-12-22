@@ -35,6 +35,8 @@ cp -p "$repo/cuda/tests/ggml-graph/fa-compat-tile-fallback.patch" "$payload/$pat
 patch_sha=$(sha256 "$payload/$patch_path")
 for sm in sm_86 sm_89 sm_120; do
     target="$payload/targets/$sm"
+    loader="$target/bin/libnvk-early-va.dylib"
+    bash "$scripts/build-early-va.sh" "$target/bin" "$loader"
     companion="$target/bin/libggml-cuda-dspark.dylib"
     backend="$inputs/$sm/libggml-cuda-fa.dylib"
     diff -u <(otool -L "$companion" | awk 'NR > 1 {print $1}') \
@@ -52,6 +54,7 @@ for sm in sm_86 sm_89 sm_120; do
         printf 'dspark_backend_patch_sha256=%s\n' "$patch_sha"
         printf 'flash_attention_backend_path=targets/%s/bin/libggml-cuda-fa.so\n' "$sm"
         printf 'flash_attention_kernel=f16-128-vector\nflash_attention_patch_path=%s\n' "$patch_path"
+        printf 'early_cuda_va=1\nearly_cuda_va_sha256=%s\n' "$(sha256 "$loader")"
     } > "$stage/COMPONENTS.txt"
     mv "$stage/COMPONENTS.txt" "$target/COMPONENTS.txt"
 done
@@ -72,6 +75,7 @@ cp -p "$scripts/"{install.sh,llama-infer,llama-infer-fast,select-target.sh,READM
     sed -E '/^(version|base_release|base_archive_sha256|release_commit)=/d' "$payload/VERSION"
     printf 'version=v0.2.10\nbase_release=v0.2.9\nbase_archive_sha256=%s\n' "$base_sha"
     printf 'release_commit=%s\nflash_attention_profiles=sm_86,sm_89,sm_120\n' "$revision"
+    printf 'early_cuda_va=1\n'
 } > "$stage/VERSION"
 mv "$stage/VERSION" "$payload/VERSION"
 
