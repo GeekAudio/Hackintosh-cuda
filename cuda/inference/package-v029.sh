@@ -52,7 +52,7 @@ cp -p "$repo/cuda/tests/ggml-graph/fa-compat-tile-fallback.patch" "$patch"
 } > "$stage/COMPONENTS.txt"
 mv "$stage/COMPONENTS.txt" "$target/COMPONENTS.txt"
 
-cp -p "$scripts/"{llama-infer,llama-infer-fast,README.md} "$payload/"
+cp -p "$scripts/"{llama-infer,llama-infer-fast,select-target.sh,README.md} "$payload/"
 {
     sed -E '/^(version|base_release|base_archive_sha256|release_commit)=/d' "$payload/VERSION"
     printf 'version=v0.2.9\nbase_release=v0.2.8\nbase_archive_sha256=%s\n' "$base_sha"

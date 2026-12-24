@@ -97,8 +97,10 @@ For the inference package's DSpark plugin, configure with
 `-DGGML_CUDA_FA=ON -DNVK_CUDA_FA_COMPAT_TILE=ON` and select the target SM with
 `NVK_CUDA_GPU_ARCH`. The option applies the source-pinned
 [`fattn.cu` patch](fa-compat-tile-fallback.patch) for the supported 128-wide
-FP16 attention shape. GA10x selects the vector kernel for padded K/V
-during prefill and decode. Package this plugin alongside the ordinary backend.
+FP16 attention shape. The sm_86, sm_89 and sm_120 builds select their native
+vector kernel for padded K/V during prefill and decode. Use
+`-DNVK_CUDA_SM120_NO_DEVICE_VPRINTF=ON -DNVK_CUDA_SM120_SOFTMAX_SHARED_LIMIT=ON`
+for the bundled sm_120 profile. Package the plugin alongside the ordinary backend.
 
 The Flash Attention preflight executes the fused op directly on CUDA0 and
 compares masked 128-wide grouped-query attention to a CPU reference. It
