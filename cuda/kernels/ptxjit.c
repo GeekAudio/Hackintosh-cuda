@@ -961,7 +961,9 @@ static bool parse_max_registers(const char *argument, uint32_t *registers_out) {
 
 int main(int argc, char **argv) {
     if (argc > 1 && strncmp(argv[1], "--arch=", 7) == 0) {
-        if (strcmp(argv[1], "--arch=sm_89") == 0)
+        if (strcmp(argv[1], "--arch=sm_75") == 0)
+            target_sm = 75;
+        else if (strcmp(argv[1], "--arch=sm_89") == 0)
             target_sm = 89;
         else if (strcmp(argv[1], "--arch=sm_120") == 0)
             target_sm = 120;

@@ -227,7 +227,7 @@ while (($#)); do
             fi
             shift
             ;;
-        --cuda-gpu-arch=sm_86|--cuda-gpu-arch=sm_89|--cuda-gpu-arch=sm_120)
+        --cuda-gpu-arch=sm_75|--cuda-gpu-arch=sm_86|--cuda-gpu-arch=sm_89|--cuda-gpu-arch=sm_120)
             requested_arch="${arg#*=}"
             if ((CUDA_ARCH_EXPLICIT)) && [[ "$requested_arch" != "$CUDA_GPU_ARCH" ]]; then
                 fail "conflicting CUDA GPU architectures: $CUDA_GPU_ARCH and $requested_arch"
@@ -236,7 +236,7 @@ while (($#)); do
             CUDA_ARCH_EXPLICIT=1
             ;;
         --cuda-gpu-arch=*)
-            fail "this SDK compiler supports sm_86, sm_89 and sm_120: $arg"
+            fail "this SDK compiler supports sm_75, sm_86, sm_89 and sm_120: $arg"
             ;;
         -x)
             (($#)) || fail "$arg requires an argument"
@@ -275,7 +275,7 @@ case "$CUDA_GPU_ARCH" in
         FATBIN_MODULE_SUFFIX="sm86"
         PTXJIT_ARCH_FLAGS=()
         ;;
-    sm_89|sm_120)
+    sm_75|sm_89|sm_120)
         # GGML's Ada FP8 conversions use .e4m3x2/.e5m2x2, which need PTX 8.1+.
         # LLVM 21 and CUDA 12.9 nvJitLink both support PTX 8.7.
         CUDA_PTX_FEATURE="+ptx87"

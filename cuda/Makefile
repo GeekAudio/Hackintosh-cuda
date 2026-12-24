@@ -6,20 +6,20 @@ OUT ?= build
 # Use a separate output directory for architecture-specific builds.
 KERNEL_SM ?= 86
 ifneq ($(words $(KERNEL_SM)),1)
-$(error KERNEL_SM must be 86, 89 or 120)
+$(error KERNEL_SM must be 75, 86, 89 or 120)
 endif
-ifneq ($(filter 86 89 120,$(KERNEL_SM)),$(KERNEL_SM))
-$(error KERNEL_SM must be 86, 89 or 120)
+ifneq ($(filter 75 86 89 120,$(KERNEL_SM)),$(KERNEL_SM))
+$(error KERNEL_SM must be 75, 86, 89 or 120)
 endif
 CPPFLAGS += -DNVK_CUDA_BUNDLED_SM=$(KERNEL_SM)
 
 # Select the physical SM of the cubin fixtures used by GPU diagnostics.
 KERNEL_CUBIN_SM ?= $(KERNEL_SM)
 ifneq ($(words $(KERNEL_CUBIN_SM)),1)
-$(error KERNEL_CUBIN_SM must be 86, 89 or 120)
+$(error KERNEL_CUBIN_SM must be 75, 86, 89 or 120)
 endif
-ifneq ($(filter 86 89 120,$(KERNEL_CUBIN_SM)),$(KERNEL_CUBIN_SM))
-$(error KERNEL_CUBIN_SM must be 86, 89 or 120)
+ifneq ($(filter 75 86 89 120,$(KERNEL_CUBIN_SM)),$(KERNEL_CUBIN_SM))
+$(error KERNEL_CUBIN_SM must be 75, 86, 89 or 120)
 endif
 NUMBA_CUDA_INCLUDE_PATH ?= $(abspath include)
 NVK_CUDA_NVJITLINK ?= $(HOME)/Library/Caches/GeekAudio/NVK-CUDA/nvJitLink-12.9.86/libnvJitLink.so.12
