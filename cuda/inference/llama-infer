@@ -8,6 +8,7 @@ if [[ -n $renderer_override && ( $renderer_override != /* || ! -f $renderer_over
     exit 1
 fi
 unset DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES GGML_BACKEND_PATH
+unset NVK_INFERENCE_PREMAIN_VA NVK_INFERENCE_ENTRY_DRIVER NVK_INFERENCE_ENTRY_RETRY NVK_INFERENCE_ENTRY_READY
 export DYLD_LIBRARY_PATH="$root/bin"
 export GGML_CUDA_PDL=0
 export NVK_CUDA_VA_GUARD_RANGE="${NVK_CUDA_VA_GUARD_RANGE:-0x200000000:0x1000000000}"
@@ -61,6 +62,9 @@ fi
 if [[ -d $root/targets ]]; then
     source "$root/select-target.sh"
     select_inference_target "$root" "$renderer_override"
+    if [[ ${NVK_INFERENCE_TRACE:-} == 1 ]]; then
+        printf 'CUDA selected profile: %s\n' "$INFERENCE_SM" >&2
+    fi
     export CUDA_VK_ICD_LIBRARY="$INFERENCE_RENDERER"
     export DYLD_LIBRARY_PATH="$INFERENCE_PROFILE/bin:$root/bin"
     export GGML_BACKEND_PATH="$INFERENCE_PROFILE/bin/libggml-cuda.so"
@@ -116,5 +120,16 @@ if (($#)); then
         esac
     done
     set -- "${normalized_args[@]}"
+fi
+# The new entry contract is opt-in for a rebuilt, verified package completion
+# executable. The existing speculative paths do not claim this coverage.
+if [[ $llama == "$root/bin/llama-completion" && -n ${INFERENCE_PROFILE:-} ]] &&
+   grep -qxF 'inference_va_entry=1' "$INFERENCE_PROFILE/COMPONENTS.txt" 2>/dev/null; then
+    if [[ ! -f $INFERENCE_PROFILE/bin/libcuda_nvk.dylib ]]; then
+        printf '%s\n' 'Missing driver for CUDA executable entry VA reservation.' >&2
+        exit 1
+    fi
+    export NVK_INFERENCE_ENTRY_DRIVER="$INFERENCE_PROFILE/bin/libcuda_nvk.dylib"
+    export NVK_INFERENCE_PREMAIN_VA=1
 fi
 exec "$llama" --device CUDA0 "$@"

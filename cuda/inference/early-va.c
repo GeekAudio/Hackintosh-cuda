@@ -29,8 +29,16 @@ static void load_backend(void)
         return;
     }
 
-    /* cuInit owns the reservation. A separate process or a temporary mapping
-     * in the shell would leave a gap before the real backend initialized. */
+    /* A candidate package requesting an entry reservation must not silently
+     * skip it, e.g. by mixing in the unmodified completion executable. */
+    const char *entry = getenv("NVK_INFERENCE_PREMAIN_VA");
+    const char *ready = getenv("NVK_INFERENCE_ENTRY_READY");
+    if (entry && !strcmp(entry, "1") && (!ready || strcmp(ready, "1"))) {
+        fprintf(stderr, "CUDA executable entry VA reservation was not performed\n");
+        return;
+    }
+    /* cuInit owns or shares the process-wide reservation. The entry keeps
+     * its reference; never release and reacquire before backend init. */
     int status = cuInit(0);
     if (status != 0) {
         fprintf(stderr, "CUDA initialization failed before loading %s (%d)\n", mode, status);

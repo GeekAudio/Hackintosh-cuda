@@ -13,34 +13,23 @@ use the author’s CUDA patch for NullMoth v3.2 NVK. RTX 5080 and RTX 5060
 Use this release for local GGUF inference. Model training, fine-tuning and
 training frameworks are outside its support scope.
 
-## CUDA startup and Issue 6 retest
+## CUDA startup in v0.2.11
 
-Packages with `early_cuda_va=1` initialize the selected CUDA driver in the
-inference process before loading the large ggml CUDA image. This keeps the
-64 GiB virtual address reservation at the 8 GiB base. It does not allocate
-64 GiB of VRAM. The ordinary, Flash Attention and DSpark backends retain
-their original kernels. Set `NVK_INFERENCE_TRACE=1` to print the load order.
-Only a separate GPU detection probe can retry a reservation conflict, up to
-three attempts on the same profile. Model generation is never replayed.
+Use the full release ZIP; no overlay or external retry wrapper is needed.
+On the packaged sm_86 profile, the regular `./llama-infer` completion entry
+reserves the full 64 GiB of virtual address space at the 8 GiB base before
+model or backend initialization. This does not allocate 64 GiB of VRAM.
+Only a fixed-address collision at that entry permits up to two re-execs.
+An already-started model is never replayed. A persistent conflict fails
+without relaxing the guard. The separate GPU probe can also retry before a
+model runs. Speculative executables and other packaged profiles do not opt
+in to the new entry retry. No sm_75 binary is included.
 
-For the Issue 6 kit, put both ZIPs in a new directory and run the commands
-below. Use the original v0.2.10 release ZIP. The script verifies its digest
-and creates a separate directory without installing anything. The kit
-includes the loader source and its build script. No compiler is needed.
-
-```sh
-unzip Hackintosh-cuda-issue6-va1.zip
-bash Hackintosh-cuda-issue6-va1/prepare.sh Hackintosh-cuda-v0.2.10.zip
-cd Hackintosh-cuda-v0.2.10-va1
-bash tools/check-startup.sh 30 > ../startup.log 2>&1
-cat ../startup.log
-```
-
-Look for 30/30 detections in each mode and 9/9 numerical cases. If the VA
-reservation still fails, report whether the error came from a target probe
-or before backend loading. Earlier host mappings can still occupy the window.
-Keep the guard enabled. A later `VK_ERROR_OUT_OF_DEVICE_MEMORY` during model
-loading is a separate allocation failure. To revert, use the original folder.
+After extraction, run `bash tools/check-startup.sh 30` for separate ordinary
+and Flash Attention startup counts plus nine numerical checks. These are
+not generation runs. If reporting a failure, include the selected GPU profile,
+the startup summary and whether an actual generation completed.
+[RTX 3060 results](https://github.com/GeekAudio/Hackintosh-cuda/issues/6#issuecomment-8029906385).
 
 ## Install and run
 
@@ -191,30 +180,18 @@ See the RTX 3080 comparison using the official NullMoth v3.2 renderer.
 [显卡与工作负载兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md#简体中文)
 模型训练、微调和训练框架不在支持范围内。
 
-### CUDA 启动与 Issue 6 复测
+### v0.2.11 的 CUDA 启动
 
-标记为 `early_cuda_va=1` 的包会在推理进程内先初始化选定的 CUDA 驱动，
-再加载较大的 ggml CUDA 动态库。虚拟地址窗口仍从 8 GiB 开始，长度为 64 GiB，
-不会占用 64 GiB 显存。普通推理、Flash Attention 和 DSpark 保留原有内核。
-设置 `NVK_INFERENCE_TRACE=1` 可查看加载顺序。只有独立的显卡检测探针遇到
-地址预留冲突时才会重试，同一配置最多尝试三次。不会重复执行模型生成。
+下载正式完整 ZIP，无需额外覆盖包或外部重试脚本。对 sm_86 的普通
+`./llama-infer` 入口（包括 `-fa on`），在模型和后端初始化前完整保留从
+8 GiB 起的 64 GiB 虚拟地址窗口，不是分配 64 GiB 显存。仅该入口固定地址冲突
+可重新执行，最多两次；仍冲突则退出，不放宽保护，也不重新运行已开始的推理。
+独立显卡探测可以在推理前单独重试。推测解码以及其他架构不启用新的入口重试，
+发布包不含 sm_75 二进制。
 
-使用 Issue 6 测试包时，将两个 ZIP 放进新目录并运行以下命令。
-脚本校验 v0.2.10 原版 ZIP 的哈希后创建独立目录，不会执行安装。
-包内附带加载器源码和构建脚本，复测无需安装编译器。
-
-```sh
-unzip Hackintosh-cuda-issue6-va1.zip
-bash Hackintosh-cuda-issue6-va1/prepare.sh Hackintosh-cuda-v0.2.10.zip
-cd Hackintosh-cuda-v0.2.10-va1
-bash tools/check-startup.sh 30 > ../startup.log 2>&1
-cat ../startup.log
-```
-
-两种模式的设备检测应各通过 30/30，数值检查应通过 9/9。
-更早加载的主机映射仍有可能占用地址窗口。若地址预留失败，请报告错误出现在
-显卡探针阶段还是加载后端之前，并保持地址保护开启。加载模型时若出现
-`VK_ERROR_OUT_OF_DEVICE_MEMORY`，需要另行检查显存分配。切回原目录即可恢复。
+解压后运行 `bash tools/check-startup.sh 30`，可分别查看普通/FA 启动成功数以及
+9 项 FA 数值校验；启动次数不等于完成推理次数。
+[RTX 3060 社区原机实测](https://github.com/GeekAudio/Hackintosh-cuda/issues/6#issuecomment-8029906385)。
 
 ### 安装与运行
 

@@ -31,8 +31,8 @@ separate CUDA backend validation. See the [compatibility details](cuda/INFERENCE
 ## Install and run
 
 With the [NVIDIA macOS driver](https://github.com/GeekAudio/nvidia-macos-driver)
-working, download [Hackintosh-cuda v0.2.9](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.9/Hackintosh-cuda-v0.2.9.zip).
-Verify the ZIP against the SHA-256 in the [v0.2.9 release notes](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.9),
+working, download [Hackintosh-cuda v0.2.11](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.11/Hackintosh-cuda-v0.2.11.zip).
+Verify the ZIP against the SHA-256 in the [v0.2.11 release notes](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.11),
 extract it, and run `bash ./install.sh`. The installer
 selects the CUDA profile for the detected GPU. Bring your own GGUF model. The
 [installation guide](cuda/inference/README.md) includes the full commands,
@@ -104,8 +104,8 @@ Ollama 需要单独验证 CUDA 后端。详见[兼容性说明](cuda/INFERENCE-C
 ### 安装与运行
 
 确认已有工作的 [NVIDIA macOS 驱动](https://github.com/GeekAudio/nvidia-macos-driver)，
-并按[显卡支持表](#显卡支持)核对显卡。下载 [Hackintosh-cuda v0.2.9](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.9/Hackintosh-cuda-v0.2.9.zip)，
-对照[v0.2.9 发布说明](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.9)核对 SHA-256，解压后运行 `bash ./install.sh`。
+并按[显卡支持表](#显卡支持)核对显卡。下载 [Hackintosh-cuda v0.2.11](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.11/Hackintosh-cuda-v0.2.11.zip)，
+对照[v0.2.11 发布说明](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.11)核对 SHA-256，解压后运行 `bash ./install.sh`。
 安装器会自动选择显卡对应的 CUDA 配置。准备自己的
 GGUF 模型。[安装指南](cuda/inference/README.md)提供完整命令、显卡检查和回滚方法。
 各配置使用同一套 DSpark 和 n-gram 快速推理入口，随包提供带校验的模型下载工具。
