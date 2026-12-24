@@ -9,6 +9,7 @@ OS, and driver combination.
 
 | GPU | PCI ID | CUDA target | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| GeForce RTX 2080 8 GB (TU104) | `10de:1e87` | `sm_75` | Community source build | Intel x86-64 macOS 26.7.3 (`25G342`). Qwen3-0.6B Q8_0, Q4_K_M, F16 and BF16 generated with 29/29 layers on CUDA0. Q2_K needs `-ub 8`. [Build and test guide](GPU-PORTING.md#example-rtx-2080-sm_75-10de1e87) |
 | GeForce RTX 3080 10 GB (GA102) | `10de:2206` | `sm_86` | Released | Intel x86-64 macOS 26.7.4 (`25G424`), NVK renderer revision `2b6055263594`, llama.cpp b12921, Qwen3-8B Q4_K_M, 37/37 layers on CUDA0. English and Chinese prompts match the CUDA-Graph-disabled runs. |
 | GeForce RTX 4060 Ti 8 GB (AD106) | `10de:2803` | `sm_89` | Released with bundled NVK | The v3 community run passed both module imports and 97 diagnostics. Qwen3-8B Q4_K_M generated with all 37 layers on CUDA0 at `-ub 1/2/8/64` and `-b 64`. [Hardware report](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) |
 | GeForce RTX 4060 Laptop 8 GB (AD107) | `10de:28a0` | `sm_89` | Community source build | The contributor passed vector checks and generated with Qwen3-8B Q4_K_M. [Build and test guide](GPU-PORTING.md#example-rtx-4060-laptop-sm_89-10de28a0) |
@@ -71,6 +72,7 @@ GPU 数值执行和整模型推理。表中每项结论只适用于记录的硬�
 
 | 显卡 | CUDA 目标 | 状态 |
 | --- | --- | --- |
+| RTX 2080 8 GB（`10de:1e87`） | `sm_75` | 社区源码构建。Intel macOS 26.7.3（`25G342`）上，Qwen3-0.6B 的 Q8_0、Q4_K_M、F16 和 BF16 均完成生成，29 层全部卸载到 CUDA0。Q2_K 需使用 `-ub 8`。[构建与测试](GPU-PORTING.md#示例rtx-2080sm_7510de1e87) |
 | RTX 3080 10 GB（`10de:2206`） | `sm_86` | 已发布。Intel macOS 26.7.4（`25G424`）、NVK 修订 `2b6055263594`，llama.cpp b12921 运行 Qwen3-8B Q4_K_M，37 层全部卸载到 CUDA0。已测中英文提示在 CUDA Graph 开关两种配置下输出一致。 |
 | RTX 4060 Ti 8 GB（`10de:2803`） | `sm_89` | 已发布，使用随包 NVK。v3 真机通过两项模块导入、97 项诊断。Qwen3-8B Q4_K_M 在 `-b 64` 和 `-ub 1/2/8/64` 下均完成生成，37 层全部卸载到 CUDA0。[真机报告](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) |
 | GeForce RTX 4060 Laptop 8 GB AD107（`10de:28a0`） | `sm_89` | 社区源码构建完成向量检查和 Qwen3-8B Q4_K_M 生成。[构建与测试](GPU-PORTING.md#示例rtx-4060-laptopsm_8910de28a0) |
