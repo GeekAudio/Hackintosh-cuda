@@ -20,7 +20,13 @@ nvk_gemm_load_bf16(uint64_t address, uint64_t index)
 {
     const uint16_t bits = ((const uint16_t *)(uintptr_t)address)[index];
     float value;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    /* BF16 conversions need sm_80; the format is the high half of an FP32. */
+    const uint32_t wide = (uint32_t)bits << 16;
+    asm volatile("mov.b32 %0, %1;" : "=f"(value) : "r"(wide));
+#else
     asm volatile("cvt.f32.bf16 %0, %1;" : "=f"(value) : "h"(bits));
+#endif
     return value;
 }
 
@@ -45,9 +51,18 @@ nvk_gemm_float_to_f16(float value)
 NVK_DEVICE_INLINE uint16_t
 nvk_gemm_float_to_bf16(float value)
 {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    /* Round to nearest, ties to even, on the FP32 bit pattern. */
+    uint32_t wide;
+    asm volatile("mov.b32 %0, %1;" : "=r"(wide) : "f"(value));
+    if ((wide & 0x7fffffffu) > 0x7f800000u)
+        return 0x7fffu;
+    return (uint16_t)((wide + 0x7fffu + ((wide >> 16) & 1u)) >> 16);
+#else
     uint16_t bits;
     asm volatile("cvt.rn.bf16.f32 %0, %1;" : "=h"(bits) : "f"(value));
     return bits;
+#endif
 }
 
 NVK_DEVICE_INLINE void
