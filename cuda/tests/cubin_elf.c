@@ -139,7 +139,9 @@ int main(int argc, char **argv)
         fputs("ABI 8 sm_89 with an sm_86 PTX marker was misidentified\n", stderr);
         return 1;
     }
-    if (nvk_cuda_device_sm(0x10de, 0x2206) != 86 ||
+    if (nvk_cuda_device_sm(0x10de, 0x1e87) != 75 ||
+        nvk_cuda_device_sm_named(0x10de, 0x1e07, "NVIDIA GeForce RTX 2080 Ti (NVK TU102)") != 75 ||
+        nvk_cuda_device_sm(0x10de, 0x2206) != 86 ||
         nvk_cuda_device_sm(0x10de, 0x2803) != 89 ||
         nvk_cuda_device_sm(0x10de, 0x2805) != 89 ||
         nvk_cuda_device_sm_named(0x10de, 0x28a0, "GeForce RTX 4060 Laptop GPU") != 89 ||
@@ -160,6 +162,8 @@ int main(int argc, char **argv)
         nvk_cuda_device_optin_shared_limit(nvk_cuda_device_sm(0x10de, 0x2805),
                                           128u * 1024u) != 99u * 1024u ||
         nvk_cuda_device_optin_shared_limit(86, 128u * 1024u) != 99u * 1024u ||
+        nvk_cuda_device_optin_shared_limit(75, 128u * 1024u) != 48u * 1024u ||
+        nvk_cuda_device_optin_shared_limit(75, 32u * 1024u) != 32u * 1024u ||
         nvk_cuda_device_optin_shared_limit(89, 0) != 0 ||
         nvk_cuda_device_optin_shared_limit(nvk_cuda_device_sm(0x10de, 0x2f06),
                                           48u * 1024u) != 48u * 1024u ||

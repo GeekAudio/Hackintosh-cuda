@@ -2,7 +2,7 @@
 
 select_inference_target() {
     local root=$1 renderer_override=${2:-} sm profile renderer policy probe probe_flag expected failures=''
-    for sm in sm_86 sm_89 sm_120; do
+    for sm in sm_75 sm_86 sm_89 sm_120; do
         profile="$root/targets/$sm"
         [[ -d $profile ]] || continue
         policy=$(cat "$profile/renderer-policy") || return 1
