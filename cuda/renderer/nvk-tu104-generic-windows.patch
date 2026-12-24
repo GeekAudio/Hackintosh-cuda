@@ -1,0 +1,14 @@
+diff --git a/nvk/dlss/patch_dlss_cache.py b/nvk/dlss/patch_dlss_cache.py
+--- a/nvk/dlss/patch_dlss_cache.py
++++ b/nvk/dlss/patch_dlss_cache.py
+@@ -1025,8 +1025,8 @@ edit("src/nouveau/vulkan/nvk_cubin.c",
+      """      w[0x37c / 4] = align(function_info->slm_size, 16);   /* stack top: see edit 9 */
+    } else if (root_size >= 0x2c) {
+       const unsigned sm = function->module->info->sm;
+-      if (sm == 86 || sm == 89) {
+-         /* Ampere and Ada share this CUDA CB0 window layout.
++      if (sm == 75 || sm == 86 || sm == 89) {
++         /* Turing, Ampere and Ada share this CUDA CB0 window layout.
+           * Match the windows configured by the compute queue. */
+          const uint64_t smem_window = 0xfeull << 24;
+          const uint64_t lmem_window = 0xffull << 24;
