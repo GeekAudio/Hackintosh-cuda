@@ -170,14 +170,17 @@ static cudaError_t compute_occupancy(CUfunction function, void *opaque)
      * and comes from the device (16, 24, 32). llama.cpp's flash-attention
      * launch asks for occupancy and failed on every RTX 5060 without this. */
     const int compute = device.major * 10 + device.minor;
-    if ((compute != 86 && compute != 89 && compute != 120) ||
+    /* 7.5 (Turing) holds 32 warps and 64 KiB of shared memory per SM. */
+    const int max_warps = compute == 75 ? 32 : NVK_SM86_MAX_WARPS;
+    const size_t sm_shared = (compute == 75 ? 64u : 100u) * 1024u;
+    if ((compute != 75 && compute != 86 && compute != 89 && compute != 120) ||
         device.maxThreadsPerBlock <= 0 ||
-        device.maxThreadsPerMultiProcessor != NVK_SM86_MAX_WARPS * NVK_SM86_WARP_SIZE ||
+        device.maxThreadsPerMultiProcessor != max_warps * NVK_SM86_WARP_SIZE ||
         device.regsPerBlock <= 0 || device.regsPerMultiprocessor != 65536 ||
         device.warpSize != NVK_SM86_WARP_SIZE ||
         device.multiProcessorCount <= 0 ||
         device.sharedMemPerBlock == 0 ||
-        device.sharedMemPerMultiprocessor != 100u * 1024u ||
+        device.sharedMemPerMultiprocessor != sm_shared ||
         device.sharedMemPerBlockOptin == 0)
         return cudaErrorNotSupported;
 
@@ -218,7 +221,7 @@ static cudaError_t compute_occupancy(CUfunction function, void *opaque)
                                             request->block_size);
     int shared_limit = limit_by_shared_memory(&device, &function_attributes,
                                              request->dynamic_shared_bytes);
-    int warp_limit = NVK_SM86_MAX_WARPS /
+    int warp_limit = max_warps /
                      ((request->block_size + NVK_SM86_WARP_SIZE - 1) /
                       NVK_SM86_WARP_SIZE);
     int active_blocks = register_limit;

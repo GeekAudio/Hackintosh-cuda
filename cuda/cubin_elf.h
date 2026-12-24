@@ -71,7 +71,7 @@ static inline bool nvk_cubin_elf_is_sm86(const void *image, size_t size)
 
 static inline bool nvk_cuda_supports_native_sm(unsigned sm)
 {
-    return sm == 86 || sm == 89 || sm == 120;
+    return sm == 75 || sm == 86 || sm == 89 || sm == 120;
 }
 
 static inline bool nvk_cubin_elf_has_native_target(const void *image, size_t size)
