@@ -567,7 +567,9 @@ Build the libraries and the b12921 backend with the commands above, using
 An 8 GB RTX 2080 on macOS 26.7.3 (25G342) passed `vector_add`, all three
 `generic_address_spaces` modes, `gemm_ex`, `cublas_gemm_batched_ex` and
 `cublaslt_matmul`. Qwen3-0.6B in Q8_0, Q4_K_M, F16 and BF16 generated with
-29/29 layers on CUDA0. In llama.cpp's `test-backend-ops`, every `MUL_MAT` and
+29/29 layers on CUDA0. Qwen3-8B Q4_K_M ran with 37/37 layers at `-c 512` and
+`-ub 8` or `-ub 64`. The driver reported 4.4 GB free beforehand, so close other
+applications first; `-c 1024 -ub 64` ran out of memory. In llama.cpp's `test-backend-ops`, every `MUL_MAT` and
 `MUL_MAT_ID` case that ran without Q2_K weights matched the CPU.
 
 Known limits:
@@ -863,7 +865,8 @@ Turing 与较新架构有三点不同：
 一块 8 GB RTX 2080 在 macOS 26.7.3（25G342）上通过了 `vector_add`、
 `generic_address_spaces` 的三种模式、`gemm_ex`、`cublas_gemm_batched_ex` 和
 `cublaslt_matmul`。Qwen3-0.6B 的 Q8_0、Q4_K_M、F16 和 BF16 均完成生成，29 层全部在
-CUDA0 上。llama.cpp 的 `test-backend-ops` 中，除 Q2_K 权重外，所有已运行的 `MUL_MAT`
+CUDA0 上。Qwen3-8B Q4_K_M 在 `-c 512` 以及 `-ub 8` 或 `-ub 64` 下完成生成，37 层全部在 GPU 上。
+运行前驱动报告 4.4 GB 空闲显存，请先关闭其他应用；`-c 1024 -ub 64` 时显存不足。llama.cpp 的 `test-backend-ops` 中，除 Q2_K 权重外，所有已运行的 `MUL_MAT`
 和 `MUL_MAT_ID` 用例都与 CPU 一致。
 
 已知限制：
