@@ -2959,6 +2959,28 @@ buffer_create_internal(CudaVkContext *context,
     } else if (try_local) {
         memory_flags = local_flags;
     }
+    /* A full BAR exposes mapped VRAM as the default memory type. If the
+     * desktop leaves too little room, allow inference to retry the failed
+     * allocation in device-addressable host memory. Never retry device loss
+     * or change the placement of a successful allocation. */
+    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY && usage == BUFFER_DEVICE &&
+        (memory_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+        const char *fallback = getenv("NVK_CUDA_HOST_FALLBACK");
+        uint32_t type;
+        VkMemoryPropertyFlags flags;
+        if (fallback && strcmp(fallback, "1") == 0 &&
+            choose_memory_type_placed(context, requirements.memoryTypeBits,
+                                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 1,
+                                      &type, &flags) == 0 &&
+            !(flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+            allocation_info.memoryTypeIndex = type;
+            result = context->vk.AllocateMemory(context->device, &allocation_info, NULL, &buffer->memory);
+            if (result == VK_SUCCESS) {
+                memory_flags = flags;
+                fprintf(stderr, "nvk-cuda: VRAM exhausted, using host memory for %zu bytes\n", size);
+            }
+        }
+    }
     if (result != VK_SUCCESS) {
         context->vk.DestroyBuffer(context->device, buffer->buffer, NULL);
         free(buffer);
@@ -3327,9 +3349,16 @@ cuda_vk_buffer_upload_async(CudaVkBuffer *destination,
      * in flight, nothing can read or write the destination out of order, so a
      * small upload is written straight into the mapping and is complete at
      * once (serial 0, as for an empty copy). */
-    if (size <= UPLOAD_POOL_BUFFER_SIZE && destination->mapped &&
+    /* GGUF model weights can also use the direct path when the entire
+     * queue is idle. Leave pinned, sparse and in-flight transfers on their existing paths. */
+    const char *mapped_uploads = size > UPLOAD_POOL_BUFFER_SIZE
+        ? getenv("NVK_CUDA_MAPPED_UPLOADS") : NULL;
+    const bool direct = size <= UPLOAD_POOL_BUFFER_SIZE
+        ? !getenv("NVK_CUDA_STAGED_SMALL_UPLOADS")
+        : mapped_uploads && strcmp(mapped_uploads, "1") == 0;
+    if (direct && destination->mapped &&
         !destination->sparse_memory_types && !destination->borrowed &&
-        context->pending_count == 0 && !getenv("NVK_CUDA_STAGED_SMALL_UPLOADS")) {
+        context->pending_count == 0) {
         context->retire_poll_only = 1;
         int polled = wait_for_serial(context, context->submitted_serial, 0,
                                      error, error_capacity);
@@ -3808,12 +3837,14 @@ cuda_vk_buffer_copy(CudaVkBuffer *destination,
         source_offset < destination_offset + size &&
         destination_offset < source_offset + size;
     /* Avoid reading large device-local ranges through the CPU's VRAM mapping.
-     * Vulkan copies require disjoint regions, so overlapping mapped ranges
-     * still use memmove below. */
+     * Vulkan copies require disjoint regions. Stage large VRAM overlaps
+     * and use memmove for overlapping host mappings. */
     const bool copy_in_vram = size >= 16u * 1024u && !overlapping &&
         ((source->memory_flags | destination->memory_flags) &
          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
-    if (overlapping && !source->mapped && !source->borrowed && !source->sparse_memory_types) {
+    if (overlapping && !source->borrowed && !source->sparse_memory_types &&
+        (!source->mapped || (size >= DOWNLOAD_STAGING_MIN &&
+                             (source->memory_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)))) {
         /* Preserve the synchronous memmove behavior without issuing a
          * Vulkan copy between overlapping ranges. */
         const size_t chunk = size < DOWNLOAD_STAGING_CHUNK ? size : DOWNLOAD_STAGING_CHUNK;
@@ -3842,19 +3873,6 @@ cuda_vk_buffer_copy(CudaVkBuffer *destination,
                            : result;
     }
 
-    /* A CPU memmove between BAR1 mappings reads write-combined VRAM at ~50 MB/s:
-     * a 256 MiB cuMemcpyDtoD took 5.2 s on an RTX 5060. The GPU copies it in
-     * stream order instead; small copies keep the direct path. */
-    if (size >= DOWNLOAD_STAGING_MIN &&
-        ((source->memory_flags | destination->memory_flags) & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
-        !getenv("NVK_CUDA_DIRECT_DOWNLOAD")) {
-        uint64_t gpu_copy_serial;
-        int gpu_copy = cuda_vk_buffer_copy_async(destination, destination_offset, source,
-                                                source_offset, size, &gpu_copy_serial,
-                                                error, error_capacity);
-        return gpu_copy == 0 ? cuda_vk_wait_serial(context, gpu_copy_serial, error, error_capacity)
-                             : gpu_copy;
-    }
     if (cuda_vk_synchronize(context, error, error_capacity) != 0)
         return -1;
 

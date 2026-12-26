@@ -795,11 +795,13 @@ copy_source cuda/tests/occupancy.cpp tests/occupancy.cpp
 copy_source cuda/tests/occupancy_kernel.cu tests/occupancy_kernel.cu
 copy_source cuda/runtime_occupancy.c cuda/runtime_occupancy.c
 for component in README.md CMakeLists.txt build-backend.cmake ggml_graph_client.cpp ggml_q4k_preflight.cpp \
+    qwen3_gguf.cpp QWEN3-8B.md \
     source.sha256 quantize-registration-abi.txt quantize-split-glue.c.in assemble-quantize-split.py \
     prepare-cuda-max-allocation-adapter.py ggml_cuda_max_allocation_preflight.cpp trace-graph-replay.c; do
     copy_source "cuda/tests/ggml-graph/$component" "tests/ggml-graph/$component"
 done
 copy_source cuda/tests/ggml-graph/build-operator-probe.sh tests/ggml-graph/build-operator-probe.sh 755
+copy_source cuda/tests/ggml-graph/build-qwen3-gguf.sh tests/ggml-graph/build-qwen3-gguf.sh 755
 copy_source cuda/tests/ggml-graph/build-quantize-split.sh tests/ggml-graph/build-quantize-split.sh 755
 copy_source cuda/tests/ggml-graph/build-cuda-max-allocation-adapter.sh tests/ggml-graph/build-cuda-max-allocation-adapter.sh 755
 copy_source cuda/tests/ggml-graph/stage-llama-framework.py tests/ggml-graph/stage-llama-framework.py 755
@@ -1433,6 +1435,7 @@ copy_source cuda/kernels/cache-nvrtc.py bin/cache-nvrtc 755
 copy_source cuda/kernels/cache-nvjitlink.sh bin/cache-nvjitlink 755
 copy_source cuda/numba-cuda-python bin/numba-cuda-python 755
 copy_source cuda/qwen3-infer bin/qwen3-infer 755
+copy_source cuda/qwen3-8b bin/qwen3-8b 755
 [[ -x $package_root/bin/qwen3-infer ]] || fail 'Qwen3 runner is not executable'
 [[ -x $package_root/bin/numba-cuda-python ]] || fail 'Numba runner is not executable'
 copy_source cuda/kernels/rebuild-fixture-nvjitlink.sh cuda/kernels/rebuild-fixture-nvjitlink.sh 755
@@ -3507,6 +3510,8 @@ The sm_86 FP16 client expects local Qwen3-0.6B weights and Transformers 4.53.3.
 Use --compare-graph for a first request including capture and upload, followed
 by paired graph and eager timings with exact token checks.
 Use --no-graph for the previous fused path, or --compare to compare eager fusion modes.
+For Qwen3-8B IQ4_XS and Q4_K_L, see tests/ggml-graph/QWEN3-8B.md.
+The bin/qwen3-8b launcher uses the separate b12921 GGUF client and CUDA plugin.
 The experiment index is at:
 https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/experiments/README.md
 
@@ -3529,6 +3534,8 @@ bin/qwen3-infer --model "$MODEL_DIR" --prompt "什么是显卡？"
 使用 --compare-graph 可测量含建图和上传的首请求速度，随后交替对比图重放与
 直接执行的速度，并逐个核对 token ID。
 使用 --no-graph 可恢复上一版融合路径，--compare 可对比直接执行时融合前后的表现。
+Qwen3-8B 的 IQ4_XS 和 Q4_K_L 用法见 tests/ggml-graph/QWEN3-8B.md。
+bin/qwen3-8b 启动器需要独立的 b12921 GGUF 客户端和 CUDA 插件。
 完整实验目录：
 https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/experiments/README.md#简体中文
 
@@ -4351,6 +4358,10 @@ for relative_file in \
     include/nvJitLink.h \
     bin/numba-cuda-python \
     bin/qwen3-infer \
+    bin/qwen3-8b \
+    tests/ggml-graph/qwen3_gguf.cpp \
+    tests/ggml-graph/build-qwen3-gguf.sh \
+    tests/ggml-graph/QWEN3-8B.md \
     cuda/kernels/inference/build_qwen3_norm.sh \
     cuda/kernels/inference/qwen3_norm.cu \
     cuda/kernels/inference/qwen3_norm.ptx \

@@ -360,6 +360,23 @@ static void test_kernels(const char *path, CUstream stream, CUstream other)
     DR(cuGraphCreate(&chain,0));
     for (size_t i=0;i<65;++i)
         DR(cuGraphAddKernelNode(&links[i],chain,i ? &links[i-1] : NULL,i ? 1 : 0,&kernel));
+    /* Inference plugins can launch and update without ever calling Upload.
+     * Check both sides of the first-use group boundary, including a live
+     * snapshot replaced while earlier launches are still outstanding. */
+    DR(cuGraphInstantiateWithFlags(&long_exec,chain,0));
+    DR(cuMemsetD32(base,777,Words));
+    DR(cuGraphLaunch(long_exec,stream));
+    DR(cuGraphLaunch(long_exec,stream));
+    CUgraphExecUpdateResultInfo refresh = {0};
+    DR(cuGraphExecUpdate_v2(long_exec,chain,&refresh));
+    CHECK(refresh.result == CU_GRAPH_EXEC_UPDATE_SUCCESS);
+    DR(cuGraphLaunch(long_exec,stream));
+    DR(cuGraphNodeSetEnabled(long_exec,links[17],0));
+    DR(cuGraphLaunch(long_exec,stream));
+    DR(cuGraphExecDestroy(long_exec));
+    DR(cuStreamSynchronize(stream));
+    read_result(base,777 + (65*3+64)*3);
+    puts("PASS 65 kernels without upload, replay, live update and partial invalidation");
     DR(cuGraphInstantiateWithFlags(&long_exec,chain,0));
     DR(cuMemsetD32(base,777,Words));
     DR(cuGraphUpload(long_exec,stream));

@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Run one local Qwen3-8B GGUF on sm_86 with the b12921 Flash Attention plugin."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import statistics
+import subprocess
+import sys
+
+
+def check(condition, error):
+    if not condition:
+        raise SystemExit(error)
+
+
+def run(args, optimized):
+    sdk = Path(__file__).resolve().parents[1]
+    runtime = args.runtime.resolve()
+    profile = runtime / "targets/sm_86"
+    model = args.models / ("Qwen_Qwen3-8B-" + args.quant + ".gguf")
+    check(model.is_file(), f"Missing local weights: {model}")
+    check((sdk / "bin/libcuda_nvk.dylib").is_file(), "Run from the unpacked SDK")
+    check((runtime / "VERSION").is_file() and
+          "llama_tools_commit=08dc1cea" in (runtime / "VERSION").read_text().splitlines(),
+          "Expected the b12921 inference release")
+    env = os.environ.copy()
+    for name in ("DYLD_INSERT_LIBRARIES", "DYLD_FALLBACK_LIBRARY_PATH", "GGML_BACKEND_PATH",
+                 "GGML_CUDA_DISABLE_GRAPHS", "NVK_CUDA_TRACE_LAUNCH", "NVK_CUDA_TRACE_GRAPH_UPLOAD"):
+        env.pop(name, None)
+    env.update(DYLD_LIBRARY_PATH=f"{sdk}/bin:{profile}/bin:{runtime}/bin",
+               CUDA_VK_ICD_LIBRARY=str(profile / "renderer/libvulkan_nouveau.dylib"),
+               GGML_CUDA_PDL="0", NVK_CUDA_VA_GUARD_RANGE="0x200000000:0x1000000000",
+               NVK_CUDA_HOST_FALLBACK="1", NVK_CUDA_TRACE_PLACEMENT="1",
+               NVK_CUDA_GRAPH_PREPARE_ON_LAUNCH=str(int(optimized)),
+               NVK_CUDA_MAPPED_UPLOADS=str(int(optimized)))
+    proc = subprocess.run([args.client.resolve(), runtime / "bin/libggml-cpu.so",
+                           profile / "bin/libggml-cuda-fa.so", model, args.prompt,
+                           str(args.new_tokens), str(args.runs + 1)], env=env, capture_output=True)
+    log = proc.stderr.decode(errors="replace")
+    if args.verbose:
+        print(log, file=sys.stderr)
+    check(proc.returncode == 0, log[-2400:])
+    check("offloaded 37/37 layers to GPU" in log and re.search(r"flash_attn\s*=\s*enabled", log)
+          and "CUDA0: NVIDIA" in log, "CUDA offload or Flash Attention was not confirmed")
+    prefix, sep, output = proc.stdout.decode(errors="replace").partition("\nOUTPUT ")
+    check(sep, "Missing model output")
+    lines = prefix.splitlines()
+    tokens = [[int(x) for x in line.split()[1:]] for line in lines if line.startswith("IDS ")]
+    check(len(tokens) == args.runs + 1 and tokens[0] and all(x == tokens[0] for x in tokens),
+          "Token mismatch across repeated requests")
+    rows = [line.split() for line in lines if line.startswith("RUN ")]
+    check(len(rows) == len(tokens), "Missing timing samples")
+    samples = [dict(seconds=float(s), first_token_seconds=float(f), tokens_per_second=float(rate))
+               for _, _, s, f, rate in rows]
+    host = [int(n) for n in re.findall(r"VRAM exhausted, using host memory for (\d+) bytes", log)]
+    result = dict(quant=args.quant, optimized=optimized, load_seconds=float(lines[0].split()[1]),
+                  prompt_ids=list(map(int, lines[1].split()[1:])), token_ids=tokens[0],
+                  first=samples[0], sustained=samples[1:], host_fallback_bytes=host,
+                  output=output.removesuffix("\n"))
+    label = "optimized" if optimized else "baseline"
+    print(f"{args.quant} {label} CUDA0 37/37 FA on load={result['load_seconds']:.3f}s "
+          f"first={samples[0]['tokens_per_second']:.3f} token/s "
+          f"TTFT={samples[0]['first_token_seconds']:.3f}s", file=sys.stderr)
+    if args.runs:
+        rates = [x["tokens_per_second"] for x in samples[1:]]
+        print(f"warm n={args.runs} median={statistics.median(rates):.3f} "
+              f"min={min(rates):.3f} max={max(rates):.3f} token/s", file=sys.stderr)
+    if host:
+        print(f"VRAM pressure: {sum(host)/2**20:.2f} MiB of allocations used host memory", file=sys.stderr)
+    return result
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--quant", choices=["IQ4_XS", "Q4_K_L"], required=True)
+    p.add_argument("--prompt", required=True)
+    p.add_argument("--new-tokens", type=int, default=128)
+    p.add_argument("--runs", type=int, default=0, help="additional full requests after the first")
+    p.add_argument("--models", type=Path, default=Path.home() / "Library/Caches/llama.cpp/models")
+    p.add_argument("--runtime", type=Path, default=os.getenv("QWEN3_GGUF_RUNTIME"))
+    p.add_argument("--client", type=Path, default=os.getenv("QWEN3_GGUF_CLIENT"))
+    p.add_argument("--json", action="store_true", help="include raw prompt and output IDs and timings")
+    p.add_argument("--verbose", action="store_true")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--compare", action="store_true")
+    mode.add_argument("--baseline", action="store_true")
+    args = p.parse_args()
+    if not args.runtime or not args.client or not args.client.is_file():
+        p.error("set --runtime and --client to the inference release directory and built client")
+    if not 1 <= args.new_tokens < 2048 or not 0 <= args.runs < 2147483647 or not args.prompt.strip():
+        p.error("invalid token limit, run count or prompt")
+    results = []
+    if args.compare or args.baseline:
+        results.append(run(args, False))
+    if not args.baseline:
+        results.append(run(args, True))
+    if args.compare:
+        check(results[0]["prompt_ids"] == results[1]["prompt_ids"], "Prompt IDs differ")
+        a, b = [x["token_ids"] for x in results]
+        if a != b:
+            i = next((i for i, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), min(len(a), len(b)))
+            raise SystemExit(f"Output token mismatch at zero-based index {i}")
+        print(f"PASS {len(a)} token IDs identical", file=sys.stderr)
+    print(json.dumps(results, ensure_ascii=False) if args.json else results[-1]["output"])
+
+
+if __name__ == "__main__":
+    main()

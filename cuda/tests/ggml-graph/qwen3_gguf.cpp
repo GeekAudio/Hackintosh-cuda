@@ -1,0 +1,122 @@
+// Qwen3 GGUF inference with explicit CUDA device selection and fresh prompt evaluation.
+// Requires matching llama.cpp b12921 headers, host libraries and the sm_86 FA plugin.
+#include <llama.h>
+#include <cuda.h>
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using Clock = std::chrono::steady_clock;
+
+static void require(bool ok, const char *message) {
+    if (!ok) {
+        std::fprintf(stderr, "qwen3-gguf: %s\n", message);
+        std::exit(1);
+    }
+}
+
+static void decode(llama_context *ctx, llama_batch_ext *batch, const llama_token *ids, int n, int offset) {
+    llama_batch_ext_clear(batch);
+    for (int i = 0; i < n; ++i) {
+        int j = llama_batch_ext_add_token(batch, 0, ids[i]);
+        llama_pos pos = offset + i;
+        require(j >= 0 && llama_batch_ext_set_pos(batch, j, &pos) &&
+                llama_batch_ext_set_output_logits(batch, j, i == n - 1), "invalid batch");
+    }
+    require(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) == 0, "decode failed");
+}
+
+int main(int argc, char **argv) {
+    if (argc != 7) {
+        std::fprintf(stderr, "usage: qwen3-gguf CPU_PLUGIN CUDA_PLUGIN GGUF USER_PROMPT TOKEN_LIMIT REQUESTS\n");
+        return 2;
+    }
+    const int limit = std::atoi(argv[5]), requests = std::atoi(argv[6]);
+    require(limit >= 1 && limit < 2048 && requests >= 1, "invalid request size");
+    const auto begin = Clock::now();
+    require(cuInit(0) == CUDA_SUCCESS, "cuInit failed");
+    require(ggml_backend_load(argv[1]) && ggml_backend_load(argv[2]), "could not load ggml plugin");
+    llama_backend_init();
+    ggml_backend_dev_t devices[] = {ggml_backend_dev_by_name("CUDA0"), nullptr};
+    require(devices[0] != nullptr, "no CUDA0 device");
+    std::fprintf(stderr, "CUDA0: %s\n", ggml_backend_dev_description(devices[0]));
+    auto mp = llama_model_default_params();
+    mp.devices = devices;
+    mp.n_gpu_layers = 99;
+    auto *model = llama_model_load_from_file(argv[3], mp);
+    char arch[64] = {};
+    require(model && llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch)) > 0 &&
+            std::strcmp(arch, "qwen3") == 0 && llama_model_n_layer(model) == 36 &&
+            llama_model_n_embd(model) == 4096 && llama_model_n_head(model) == 32,
+            "Qwen3-8B model required");
+    auto cp = llama_context_default_params();
+    cp.n_ctx = 2048;
+    cp.n_batch = 128;
+    cp.n_ubatch = 64;
+    cp.n_threads = cp.n_threads_batch = 8;
+    cp.n_seq_max = 1;
+    cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    cp.type_k = cp.type_v = GGML_TYPE_F16;
+    cp.offload_kqv = true;
+    auto *ctx = llama_init_from_model(model, cp);
+    require(ctx, "cannot create context");
+    const auto *vocab = llama_model_get_vocab(model);
+    std::string chat = "<|im_start|>user\n" + std::string(argv[4]) +
+                       "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+    std::vector<llama_token> ids(cp.n_ctx);
+    int n = llama_tokenize(vocab, chat.data(), int(chat.size()), ids.data(), int(ids.size()), false, true);
+    require(n > 0 && n + limit <= int(cp.n_ctx), "invalid token count");
+    auto *batch = llama_batch_ext_init(ctx);
+    auto *greedy = llama_sampler_init_greedy();
+    require(batch && greedy, "batch or sampler creation failed");
+    llama_synchronize(ctx);
+    double load = std::chrono::duration<double>(Clock::now() - begin).count();
+    std::printf("LOAD %.6f\nPROMPT", load);
+    for (int i = 0; i < n; ++i) std::printf(" %d", ids[i]);
+    std::printf("\n");
+    std::fflush(stdout);
+    std::vector<llama_token> reference;
+    for (int r = 0; r < requests; ++r) {
+        std::vector<llama_token> output;
+        output.reserve(limit);
+        auto start = Clock::now();
+        llama_memory_clear(llama_get_memory(ctx), true);
+        llama_sampler_reset(greedy);
+        for (int off = 0; off < n; off += int(cp.n_batch))
+            decode(ctx, batch, ids.data() + off, std::min(int(cp.n_batch), n - off), off);
+        auto token = llama_sampler_sample(greedy, ctx, -1);
+        double first = std::chrono::duration<double>(Clock::now() - start).count();
+        for (;;) {
+            output.push_back(token);
+            if (int(output.size()) == limit || llama_vocab_is_eog(vocab, token)) break;
+            decode(ctx, batch, &token, 1, n + int(output.size()) - 1);
+            token = llama_sampler_sample(greedy, ctx, -1);
+        }
+        llama_synchronize(ctx);
+        double seconds = std::chrono::duration<double>(Clock::now() - start).count();
+        std::printf("RUN %d %.6f %.6f %.3f\nIDS", r, seconds, first, output.size() / seconds);
+        for (auto id : output) std::printf(" %d", id);
+        std::printf("\n");
+        std::fflush(stdout);
+        if (!r) reference = output;
+        require(output == reference, "token IDs changed on repeated generation");
+    }
+    std::string answer;
+    for (auto id : reference) {
+        if (llama_vocab_is_eog(vocab, id)) break;
+        char buf[1024];
+        int size = llama_token_to_piece(vocab, id, buf, sizeof(buf), 0, false);
+        require(size >= 0, "invalid token piece");
+        answer.append(buf, size);
+    }
+    std::printf("OUTPUT %s\n", answer.c_str());
+    llama_sampler_free(greedy);
+    llama_batch_ext_free(batch);
+    llama_free(ctx);
+    llama_model_free(model);
+    llama_backend_free();
+}

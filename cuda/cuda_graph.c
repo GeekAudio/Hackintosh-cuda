@@ -3845,6 +3845,19 @@ static CUresult prepare_exec(CUgraphExec exec, CUstream stream, PendingKernel **
     return CUDA_SUCCESS;
 }
 
+static void finish_pending_kernels(PendingKernel *pending, CUresult result)
+{
+    while (pending) {
+        PendingKernel *entry = pending;
+        pending = entry->next;
+        if (result == CUDA_SUCCESS)
+            *entry->slot = entry->group;
+        else
+            cuda_vk_release_prepared(entry->group.command);
+        free(entry);
+    }
+}
+
 CUresult cuGraphUpload(CUgraphExec handle, CUstream stream)
 {
     NVK_CUDA_DRIVER_GUARD();
@@ -3864,15 +3877,7 @@ CUresult cuGraphUpload(CUgraphExec handle, CUstream stream)
     uint64_t serial = 0;
     if (result == CUDA_SUCCESS)
         result = nvk_graph_upload_barrier(stream, &serial);
-    while (pending) {
-        PendingKernel *entry = pending;
-        pending = entry->next;
-        if (result == CUDA_SUCCESS)
-            *entry->slot = entry->group;
-        else
-            cuda_vk_release_prepared(entry->group.command);
-        free(entry);
-    }
+    finish_pending_kernels(pending, result);
     if (result == CUDA_SUCCESS && exec->last_submission < serial)
         exec->last_submission = serial;
     return result;
@@ -4370,6 +4375,19 @@ CUresult cuGraphLaunch(CUgraphExec handle, CUstream stream)
     /* The supported driver streams share one ordered GPU queue. Submit graph
      * nodes in topological order and associate completions with the launch
      * stream. Revalidate resources before any submission from this launch. */
+    if (!exec->prepared && exec->count >= 64 && !exec->has_children &&
+        !exec->memory_nodes && !nvk_graph_trace_enabled()) {
+        const char *mode = getenv("NVK_CUDA_GRAPH_PREPARE_ON_LAUNCH");
+        if (mode && strcmp(mode, "1") == 0) {
+            /* ggml instantiates graphs without an explicit upload. Record
+             * reusable groups on first use without executing a warmup or
+             * submitting an additional upload barrier. The ordinary launch
+             * still validates and submits all nodes in stream order. */
+            PendingKernel *pending = NULL;
+            CUresult prepared = prepare_exec(exec, stream, &pending);
+            finish_pending_kernels(pending, prepared);
+        }
+    }
     replay_phase = GRAPH_REPLAY_VALIDATE;
     result = replay_exec_snapshot(exec, stream);
     if (exec->memory_nodes)
