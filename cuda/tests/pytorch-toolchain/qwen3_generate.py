@@ -17,6 +17,7 @@ from pytorch_qwen3_pretrained import (
     native_gqa_attention, require,
 )
 from qwen3_fused import fused_qwen3
+from qwen3_decode_graph import MAX_KEYS, decode_graph
 
 
 def main():
@@ -24,15 +25,16 @@ def main():
     parser.add_argument("--model", type=Path, required=True, help="local Qwen3-0.6B directory")
     parser.add_argument("--prompt", required=True)
     parser.add_argument("--new-tokens", type=int, default=64, help="maximum, natural EOS enabled")
-    parser.add_argument("--compare", action="store_true",
-                        help="warm both paths, alternate timed runs and compare every token")
-    parser.add_argument("--runs", type=int, default=3, help="timed samples per path in --compare")
-    parser.add_argument("--no-fusion", action="store_true", help="use the original FP16 GQA model")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--compare", action="store_true", help="compare original and fused eager generation")
+    mode.add_argument("--compare-graph", action="store_true",
+                      help="alternate fused eager and graph runs and verify every token")
+    mode.add_argument("--no-graph", action="store_true", help="use fused eager generation")
+    mode.add_argument("--no-fusion", action="store_true", help="use the original FP16 GQA model")
+    parser.add_argument("--runs", type=int, default=3, help="timed samples per path in comparisons")
     args = parser.parse_args()
     if args.new_tokens < 1 or args.runs < 1 or not args.prompt.strip():
         parser.error("provide a prompt and positive token and run counts")
-    if args.compare and args.no_fusion:
-        parser.error("--compare includes both paths, omit --no-fusion")
     if not args.model.is_dir():
         parser.error("model must be a local directory")
     require(transformers.__version__ == TRANSFORMERS_VERSION,
@@ -49,6 +51,11 @@ def main():
     tokens = encode_prompt(tokenizer, args.prompt)
     length = tokens["input_ids"].shape[1]
     require(length + args.new_tokens <= config.max_position_embeddings, "context limit exceeded")
+    capacity = length + args.new_tokens - 1
+    graph_supported = args.new_tokens > 1 and capacity <= MAX_KEYS
+    if args.compare_graph and not graph_supported:
+        parser.error(f"graph comparison requires at least two requested tokens and at most {MAX_KEYS} KV positions")
+    use_graph = graph_supported and not (args.compare or args.no_fusion or args.no_graph)
     AttentionInterface.register("nvk_qwen3_gqa", native_gqa_attention)
     AttentionMaskInterface.register("nvk_qwen3_gqa", AttentionMaskInterface()["sdpa"])
     model = AutoModelForCausalLM.from_pretrained(
@@ -59,23 +66,31 @@ def main():
     pad = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
     print(f"GPU {torch.cuda.get_device_name(0)}, FP16 cuDNN GQA, prompt tokens={length}",
           file=sys.stderr)
-    rates = {"original": [], "fused": []}
+    rates = {}
     expected = None
 
-    def generate(fused, measure):
+    def generate(mode, measure, kernels=None, graph=None):
         nonlocal expected
-        mode = "fused" if fused else "original"
-        with fused_qwen3(model, native_gqa_attention) if fused else nullcontext() as kernels:
+        adapter = (fused_qwen3(model, native_gqa_attention)
+                   if mode == "fused" and kernels is None else nullcontext(kernels))
+        with adapter as ops:
+            if ops:
+                before = ops.norm_count, ops.rotary_count
             torch.cuda.synchronize(device)
             start = time.perf_counter()
-            result = model.generate(**inputs, use_cache=True, do_sample=False,
-                                    max_new_tokens=args.new_tokens, pad_token_id=pad)
+            if mode == "graph":
+                result = graph.generate(inputs, args.new_tokens, pad)
+            else:
+                result = model.generate(**inputs, use_cache=True, do_sample=False,
+                                        max_new_tokens=args.new_tokens, pad_token_id=pad)
             torch.cuda.synchronize(device)
             elapsed = time.perf_counter() - start
             ids = result[0, length:].cpu().tolist()
-            if fused:
-                require(kernels.norm_count == len(ids) * (2 * config.num_hidden_layers + 1)
-                        and kernels.rotary_count == len(ids) * config.num_hidden_layers,
+            if ops:
+                # Only prefill calls Python when decoding through the graph.
+                steps = 1 if mode == "graph" else len(ids)
+                require(ops.norm_count - before[0] == steps * (2 * config.num_hidden_layers + 1)
+                        and ops.rotary_count - before[1] == steps * config.num_hidden_layers,
                         "some layers bypassed fused inference")
             if expected is None:
                 expected = ids
@@ -85,22 +100,36 @@ def main():
                 raise RuntimeError(f"{mode} output diverged at zero-based token {first}")
             if measure:
                 rate = len(ids) / elapsed
-                rates[mode].append(rate)
+                rates.setdefault(mode, []).append(rate)
                 print(f"RUN {mode} tokens={len(ids)} seconds={elapsed:.6f} token/s={rate:.3f}",
                       file=sys.stderr)
 
+    def compare(pair, kernels=None, graph=None):
+        for mode in pair:
+            generate(mode, False, kernels, graph)
+        for index in range(args.runs):
+            for mode in (pair if index % 2 == 0 else pair[::-1]):
+                generate(mode, True, kernels, graph)
+        for mode, values in rates.items():
+            print(f"MEDIAN {mode} token/s={statistics.median(values):.3f} "
+                  f"min={min(values):.3f} max={max(values):.3f}", file=sys.stderr)
+        print(f"PASS {len(expected)} identical generated token IDs", file=sys.stderr)
+
     with torch.inference_mode(), sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
-        if args.compare:
-            for fused in (False, True):
-                generate(fused, False)
-            for index in range(args.runs):
-                for fused in ((False, True) if index % 2 == 0 else (True, False)):
-                    generate(fused, True)
-            for mode, values in rates.items():
-                print(f"MEDIAN {mode} token/s={statistics.median(values):.3f}", file=sys.stderr)
-            print(f"PASS {len(expected)} identical generated token IDs", file=sys.stderr)
+        if use_graph:
+            torch.cuda.synchronize(device)
+            start = time.perf_counter()
+            with fused_qwen3(model, native_gqa_attention) as kernels, decode_graph(model, capacity) as graph:
+                print(f"GRAPH capacity={graph.capacity} setup_seconds={time.perf_counter()-start:.6f}",
+                      file=sys.stderr)
+                if args.compare_graph:
+                    compare(("fused", "graph"), kernels, graph)
+                else:
+                    generate("graph", True, kernels, graph)
+        elif args.compare:
+            compare(("original", "fused"))
         else:
-            generate(not args.no_fusion, True)
+            generate("original" if args.no_fusion else "fused", True)
     print(tokenizer.decode(expected, skip_special_tokens=True))
 
 

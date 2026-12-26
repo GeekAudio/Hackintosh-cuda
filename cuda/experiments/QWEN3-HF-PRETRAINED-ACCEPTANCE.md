@@ -234,6 +234,8 @@ Transformers 4.53.3。使用分阶段构建的 PyTorch 时须导出 `TORCH_RUNTI
 ~~~sh
 export TORCH_RUNTIME_LIBS
 "$SDK_ROOT/bin/qwen3-infer" --model "$MODEL_DIR" --prompt '什么是显卡？'
+"$SDK_ROOT/bin/qwen3-infer" --model "$MODEL_DIR" --compare-graph --runs 10 --new-tokens 32 \
+  --prompt '请用中文写一句完整的话，说明为什么天空看起来是蓝色的。'
 "$SDK_ROOT/bin/qwen3-infer" --model "$MODEL_DIR" --compare --runs 3 --new-tokens 32 \
   --prompt '请用中文写一句完整的话，说明为什么天空看起来是蓝色的。'
 ~~~
@@ -250,6 +252,21 @@ and checks every token ID. Timings include prefill and decoding, excluding
 model loading, adapter setup and text decoding. Differences in FP32 reduction
 order can change low bits or a close token decision.
 
+The default client processes the full prompt on every request. It uploads a
+CUDA graph for the subsequent one-token steps, including the KV writes and
+cuDNN attention. A device mask excludes unused cache positions. This path
+accepts one unpadded prompt and up to 4,096 KV positions (prompt length plus
+the generation limit minus one). Larger requests and one-token limits keep
+the fused eager path. Use `--no-graph` to select it explicitly.
+
+`--compare-graph` compares that previous fused path against graph replay.
+It reports graph preparation separately, then includes prompt processing,
+cache initialization, decoding and final synchronization in the generation
+times. It exits on the first token mismatch. Use the minimum across runs to
+check a sustained throughput target. `--compare` retains its original
+comparison of the two eager modes. Fresh processes also pay model loading
+and graph preparation costs.
+
 启动器默认用 sm_86 CUDA Driver 内核执行 RMSNorm，并将查询和键的归一化
 与旋转位置编码（RoPE）合并。这是模型专用内核，未实现通用 cuDNN Backend
 RoPE 描述符。要求全注意力、头宽 128、连续 FP16 输入和推理模式下的独立模型实例。
@@ -258,6 +275,17 @@ RoPE 描述符。要求全注意力、头宽 128、连续 FP16 输入和推理�
 运行顺序。每次生成前后同步 GPU，并逐个检查输出 token ID。计时包含预填充
 和解码，不含模型加载、适配器初始化及文本转换。FP32 归约顺序变化可能影响
 结果低位，在候选分数接近时也可能改变选词。
+
+默认客户端每次请求都完整处理提示词，后续逐 token 解码通过已上传的 CUDA 图
+执行，包括写入 KV 缓存和调用 cuDNN 注意力。GPU 上的掩码排除尚未写入的缓存
+位置。该路径接受单条无填充提示词，最多使用 4,096 个 KV 位置（输入长度加生成
+上限再减一）。超出容量或只要求生成一个 token 时沿用融合内核直接执行路径，
+也可用 `--no-graph` 手动选择该路径。
+
+`--compare-graph` 对比上一版的融合路径与图重放。建图耗时单列，生成计时包含
+提示词处理、缓存初始化、解码和最终同步。遇到首个 token 差异即报错退出。
+判断持续速度是否达标时，请查看各轮最低值。`--compare` 仍对比原有的两种直接
+执行模式。新进程另有模型加载和建图耗时。
 
 For numerical validation, run the component and CPU comparison tests below.
 The original acceptance client keeps its existing behavior unless
@@ -269,10 +297,22 @@ The original acceptance client keeps its existing behavior unless
 ~~~sh
 export NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000
 python3.12 "$CLIENTS/test_qwen3_fused.py"
+python3.12 "$CLIENTS/test_qwen3_decode_graph.py" --model "$MODEL_DIR"
 python3.12 "$CLIENTS/pytorch_qwen3_pretrained.py" --model "$MODEL_DIR" \
   --attention-backend cudnn-gqa --fused-inference --new-tokens 32 --require-new-tokens 12 \
   --prompt '请用中文写一句完整的话，说明为什么天空看起来是蓝色的。'
 ~~~
+
+The decode graph check reuses one executable for different prompt lengths,
+natural EOS and a 64-token generation limit. It checks every token, raw
+logit, processed score and all 56 active KV tensors against fused eager
+execution with zero tolerance. It repeats the initial prompt after other
+requests and verifies that saved results have not been overwritten.
+
+解码图测试使用同一个可执行图，覆盖不同输入长度、自然结束及达到 64 个 token
+上限的情况。测试以融合内核直接执行为参考，逐项零容差核对 token、原始
+logits、处理后的分数及 56 个有效 KV 张量。切换提示词后再次运行首次请求，
+并确认先前保存的结果未被覆盖。
 
 ### Attention masks and sequence lengths / 注意力掩码与序列长度
 

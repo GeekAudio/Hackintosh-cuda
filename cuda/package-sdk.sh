@@ -1098,7 +1098,7 @@ for file in README.md CMakeLists.txt link_probe.cpp vector_add.cu stage-toolkit.
     pytorch-v2.8.0-nvk-sm86-only.patch pytorch-v2.8.0-nvk-bf16-batchnorm.patch \
     pytorch-v2.8.0-nvk-cudnn-seqlen1.patch pytorch-v2.8.0-nvk-fp8-sdpa.patch pytorch-v2.8.0-nvk-scaled-mm.patch \
     pytorch_scaled_mm_fp8.py pytorch_fp8_attention_block.py \
-    qwen3_fused.py qwen3_generate.py test_qwen3_fused.py \
+    qwen3_fused.py qwen3_generate.py qwen3_decode_graph.py test_qwen3_fused.py test_qwen3_decode_graph.py \
     pytorch_qwen3_inference.py pytorch_qwen3_pretrained.py pytorch_fft_inference.py; do
     copy_source "cuda/tests/pytorch-toolchain/$file" "tests/pytorch-toolchain/$file"
 done
@@ -3499,7 +3499,8 @@ experiments/QWEN3-HF-PRETRAINED-ACCEPTANCE.md.
 After configuring the CUDA PyTorch environment described there, run
 bin/qwen3-infer --model "$MODEL_DIR" --prompt "What is a GPU?"
 The sm_86 FP16 client expects local Qwen3-0.6B weights and Transformers 4.53.3.
-Use --compare to check generated IDs and timing with and without fusion.
+Use --compare-graph to compare fused eager generation with CUDA graph replay.
+Use --no-graph for the previous fused path, or --compare to compare eager fusion modes.
 The experiment index is at:
 https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/experiments/README.md
 
@@ -3519,7 +3520,8 @@ Hugging Face Qwen3 权重的验证步骤见 experiments/QWEN3-HF-PRETRAINED-ACCE
 按该指南准备好 CUDA 版 PyTorch 环境后，运行
 bin/qwen3-infer --model "$MODEL_DIR" --prompt "什么是显卡？"
 此 sm_86 FP16 客户端需要本地 Qwen3-0.6B 权重和 Transformers 4.53.3。
-添加 --compare 可对比融合前后的 token ID 和推理速度。
+使用 --compare-graph 对比融合内核直接执行和 CUDA 图重放的 token ID 与速度。
+使用 --no-graph 可恢复上一版融合路径，--compare 可对比直接执行时融合前后的表现。
 完整实验目录：
 https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/experiments/README.md#简体中文
 
@@ -4859,6 +4861,8 @@ for relative_file in \
     tests/pytorch-toolchain/pytorch_qwen3_pretrained.py \
     tests/pytorch-toolchain/qwen3_fused.py \
     tests/pytorch-toolchain/qwen3_generate.py \
+    tests/pytorch-toolchain/qwen3_decode_graph.py \
+    tests/pytorch-toolchain/test_qwen3_decode_graph.py \
     tests/pytorch-toolchain/test_qwen3_fused.py \
     tests/pytorch-toolchain/pytorch_scaled_mm_fp8.py \
     tests/pytorch-toolchain/pytorch_cublas_batched.py \
