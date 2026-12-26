@@ -433,7 +433,7 @@ The SDK library cubins and the cubins embedded in `libggml-cuda.dylib` are
 separate. Rebuild the backend from the pinned llama.cpp source and check
 its embedded images before running a GGUF model. The inference packager
 accepts the validated RTX 3080 SDK plus an optional `sm_120` profile. The
-b12921 compiler recipe supports `sm_86`, `sm_89`, and `sm_120`. The plain
+b12921 compiler recipe supports `sm_75`, `sm_86`, `sm_89`, and `sm_120`. The plain
 `sm_120` backend uses the upstream generic FP4 path.
 
 On the build host, set `GGML_SOURCE_DIR` to the pinned llama.cpp tree's
@@ -541,6 +541,48 @@ the target board and the regression suite on a previously qualified
 board before adding the new board to an inference release. See the
 [inference packager](inference/package.sh) and
 [release workflow](README.md#build-an-inference-release).
+
+## Example: RTX 2080 (sm_75, 10de:1e87)
+
+Use `TARGET=sm_75`, `VIRTUAL_TARGET=compute_75`, and `KERNEL_SM=75`. The SDK
+maps PCI ID `10de:1e87` directly to compute capability 7.5 and resolves other
+Turing boards from the `TU1xx` chip name that NVK reports. Only the RTX 2080
+has been tested.
+
+Turing differs from the newer targets in three ways:
+
+- Generic shared and local pointers need the window addresses that the
+  renderer writes to constant bank 0. Apply
+  [the Turing patch](renderer/nvk-tu104-generic-windows.patch) on top of the
+  AD106 patch. Without it, `generic_address_spaces` ends in `VK_TIMEOUT`.
+- There are no BF16 conversion instructions before `sm_80`. The cuBLASLt
+  kernels convert in software when `__CUDA_ARCH__` is below 800.
+- The checked-in PTX targets `sm_86`, which nvJitLink rejects for `sm_75`.
+  Compile the kernel sources again with `--cuda-gpu-arch=sm_75` and
+  `llc -mcpu=sm_75 -mattr=+ptx80`, then link with `ptxjit --arch=sm_75`.
+
+Build the libraries and the b12921 backend with the commands above, using
+`KERNEL_SM=75` and `-DNVK_CUDA_GPU_ARCH=sm_75`.
+
+An 8 GB RTX 2080 on macOS 26.7.3 (25G342) passed `vector_add`, all three
+`generic_address_spaces` modes, `gemm_ex`, `cublas_gemm_batched_ex` and
+`cublaslt_matmul`. Qwen3-0.6B in Q8_0, Q4_K_M, F16 and BF16 generated with
+29/29 layers on CUDA0. Qwen3-8B Q4_K_M ran with 37/37 layers at `-c 512` and
+`-ub 8` or `-ub 64`. The driver reported 4.4 GB free beforehand, so close other
+applications first; `-c 1024 -ub 64` ran out of memory. In llama.cpp's `test-backend-ops`, every `MUL_MAT` and
+`MUL_MAT_ID` case that ran without Q2_K weights matched the CPU.
+
+Known limits:
+
+- A block that uses more than 48 KiB of shared memory never completes in NVK
+  on TU104, although the hardware allows 64 KiB. The runtime caps `sm_75` at
+  48 KiB, and `NVK_CUDA_SHARED_OPTIN` cannot raise it.
+- Q2_K matrix kernels need about 50 KiB, so llama.cpp stops with
+  `GGML_ASSERT(J_best > 0)` on batches above 8 tokens. Pass `-ub 8`, or use
+  another quantization.
+- `RWKV_WKV7` with more than one token per sequence ends in `VK_TIMEOUT`.
+- Flash Attention was built with `GGML_CUDA_FA=OFF`. Passing `-fa on` gives
+  correct output but runs that step on the CPU.
 
 ## Example: RTX 4060 Ti (`sm_89`)
 
@@ -755,7 +797,7 @@ cuBLAS 镜像和 `libggml-cuda.dylib` 的内嵌 CUDA 镜像是两套输入。按
 [中文工具链说明](tests/ggml-graph/README.zh-CN.md#构建上游后端)准备固定版
 llama.cpp 源码、匹配的主机库及 LLVM/CUDA 12.9 工具链。配置
 `-DNVK_CUDA_GPU_ARCH="$TARGET"`，使用同一架构构建的 SDK。b12921 现有脚本支持
-`sm_86`、`sm_89` 和 `sm_120`。普通 `sm_120` 后端使用上游通用 FP4 路径。新增目标
+`sm_75`、`sm_86`、`sm_89` 和 `sm_120`。普通 `sm_120` 后端使用上游通用 FP4 路径。新增目标
 需要扩展编译器与应用后端，再检查每个 Mach-O
 对象的镜像、符号和严格链接结果。
 
@@ -801,6 +843,40 @@ Qwen3-8B Q4_K_M 为例，`--verbose` 会打印模型加载和卸载记录。完�
 安装包需要有适用该板卡的安装检查和激活验证。先从独立目录完成目标显卡的整模型
 复测，再在已有支持显卡做回归，最后才将板卡列入推理发布支持范围。当前
 [打包脚本](inference/package.sh)接受已验收的 RTX 3080 SDK，并可加入 `sm_120` 配置。
+
+### 示例：RTX 2080（sm_75，10de:1e87）
+
+使用 `TARGET=sm_75`、`VIRTUAL_TARGET=compute_75` 和 `KERNEL_SM=75`。SDK 按 PCI ID
+`10de:1e87` 直接识别计算能力 7.5，其他 Turing 显卡按 NVK 报告的 `TU1xx` 芯片名识别。
+目前只测试过 RTX 2080。
+
+Turing 与较新架构有三点不同：
+
+- 通用共享和局部指针需要渲染器写入常量区 0 的窗口地址。先应用 AD106 补丁，再应用
+  [Turing 补丁](renderer/nvk-tu104-generic-windows.patch)。缺少该补丁时，
+  `generic_address_spaces` 以 `VK_TIMEOUT` 结束。
+- `sm_80` 之前没有 BF16 转换指令。`__CUDA_ARCH__` 小于 800 时，cuBLASLt 内核改用软件转换。
+- 仓库中的 PTX 以 `sm_86` 为目标，nvJitLink 不接受将其用于 `sm_75`。需用
+  `--cuda-gpu-arch=sm_75` 和 `llc -mcpu=sm_75 -mattr=+ptx80` 重新编译内核源码，
+  再用 `ptxjit --arch=sm_75` 链接。
+
+按上文命令构建各库和 b12921 后端，并使用 `KERNEL_SM=75` 和 `-DNVK_CUDA_GPU_ARCH=sm_75`。
+
+一块 8 GB RTX 2080 在 macOS 26.7.3（25G342）上通过了 `vector_add`、
+`generic_address_spaces` 的三种模式、`gemm_ex`、`cublas_gemm_batched_ex` 和
+`cublaslt_matmul`。Qwen3-0.6B 的 Q8_0、Q4_K_M、F16 和 BF16 均完成生成，29 层全部在
+CUDA0 上。Qwen3-8B Q4_K_M 在 `-c 512` 以及 `-ub 8` 或 `-ub 64` 下完成生成，37 层全部在 GPU 上。
+运行前驱动报告 4.4 GB 空闲显存，请先关闭其他应用；`-c 1024 -ub 64` 时显存不足。llama.cpp 的 `test-backend-ops` 中，除 Q2_K 权重外，所有已运行的 `MUL_MAT`
+和 `MUL_MAT_ID` 用例都与 CPU 一致。
+
+已知限制：
+
+- 硬件允许每个线程块使用 64 KiB 共享内存，但在 TU104 上，NVK 无法完成超过 48 KiB 的
+  任务。运行库将 `sm_75` 限制为 48 KiB，`NVK_CUDA_SHARED_OPTIN` 不能提高该值。
+- Q2_K 矩阵内核约需 50 KiB，批次超过 8 个 token 时 llama.cpp 会以
+  `GGML_ASSERT(J_best > 0)` 终止。请使用 `-ub 8` 或其他量化格式。
+- 每个序列超过一个 token 的 `RWKV_WKV7` 以 `VK_TIMEOUT` 结束。
+- 构建时 `GGML_CUDA_FA=OFF`。使用 `-fa on` 时输出正确，但该步骤在 CPU 上运行。
 
 ### 示例：RTX 4060 Ti 怎么获取 `sm_89`
 

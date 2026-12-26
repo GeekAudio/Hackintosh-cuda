@@ -13,6 +13,24 @@ use the author’s CUDA patch for NullMoth v3.2 NVK. RTX 5080 and RTX 5060
 Use this release for local GGUF inference. Model training, fine-tuning and
 training frameworks are outside its support scope.
 
+## CUDA startup in v0.2.11
+
+Use the full release ZIP; no overlay or external retry wrapper is needed.
+On the packaged sm_86 profile, the regular `./llama-infer` completion entry
+reserves the full 64 GiB of virtual address space at the 8 GiB base before
+model or backend initialization. This does not allocate 64 GiB of VRAM.
+Only a fixed-address collision at that entry permits up to two re-execs.
+An already-started model is never replayed. A persistent conflict fails
+without relaxing the guard. The separate GPU probe can also retry before a
+model runs. Speculative executables and other packaged profiles do not opt
+in to the new entry retry. No sm_75 binary is included.
+
+After extraction, run `bash tools/check-startup.sh 30` for separate ordinary
+and Flash Attention startup counts plus nine numerical checks. These are
+not generation runs. If reporting a failure, include the selected GPU profile,
+the startup summary and whether an actual generation completed.
+[RTX 3060 results](https://github.com/GeekAudio/Hackintosh-cuda/issues/6#issuecomment-8029906385).
+
 ## Install and run
 
 Download the `Hackintosh-cuda-vX.Y.Z.zip` shown on the GitHub release page.
@@ -44,6 +62,35 @@ run `bash ./install.sh --check`. To activate a previously installed version,
 run `bash ./install.sh --rollback vX.Y.Z` with its actual version. The ZIP
 contains the installer, the payload's checksum manifest, and
 `tools/extract-cubin.py` for GPU compatibility diagnostics.
+
+## GPU Flash Attention
+
+The multi-GPU Flash Attention test package uses the same arguments on every
+card. The launcher probes the GPU and selects its bundled NVK renderer and
+CUDA backend. For 128-wide heads with padded FP16 K/V, the backend selects
+the native vector kernel for prefill and decode.
+
+| GPU | Profile | Verification |
+| --- | --- | --- |
+| RTX 3080 | `sm_86` | GPU operation and Qwen3-8B inference tested |
+| RTX 4060 Ti | `sm_89` | Native backend built, hardware test pending |
+| RTX 5060 and RTX 5080 | `sm_120` | Shared native backend built, hardware test pending on each card |
+
+From the extracted test package, run the GPU numerical check and then the
+same Qwen3-8B inference command on each card:
+
+```sh
+bash ./tools/check-flash-attention.sh
+./llama-infer -m "$QWEN_GGUF" -ngl 37 -c 2048 -b 128 -ub 64 \
+    -fa on -ctk f16 -ctv f16 --temp 0 --seed 42 -n 64 --no-conversation \
+    -p 'Explain why the phases of the Moon change.'
+```
+
+Set `QWEN_GGUF` to a local Qwen3-8B IQ4_XS or Q4_K_L GGUF. The first command
+prints the selected GPU and compares 9 GPU results with a CPU reference.
+For the model test, check for `offloaded 37/37 layers to GPU`, enabled
+Flash Attention and a graph with two splits. The same Flash Attention
+arguments work with `llama-infer-fast`.
 
 ## Fast inference and model downloads
 
@@ -133,6 +180,19 @@ See the RTX 3080 comparison using the official NullMoth v3.2 renderer.
 [显卡与工作负载兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md#简体中文)
 模型训练、微调和训练框架不在支持范围内。
 
+### v0.2.11 的 CUDA 启动
+
+下载正式完整 ZIP，无需额外覆盖包或外部重试脚本。对 sm_86 的普通
+`./llama-infer` 入口（包括 `-fa on`），在模型和后端初始化前完整保留从
+8 GiB 起的 64 GiB 虚拟地址窗口，不是分配 64 GiB 显存。仅该入口固定地址冲突
+可重新执行，最多两次；仍冲突则退出，不放宽保护，也不重新运行已开始的推理。
+独立显卡探测可以在推理前单独重试。推测解码以及其他架构不启用新的入口重试，
+发布包不含 sm_75 二进制。
+
+解压后运行 `bash tools/check-startup.sh 30`，可分别查看普通/FA 启动成功数以及
+9 项 FA 数值校验；启动次数不等于完成推理次数。
+[RTX 3060 社区原机实测](https://github.com/GeekAudio/Hackintosh-cuda/issues/6#issuecomment-8029906385)。
+
 ### 安装与运行
 
 从 GitHub Release 下载 `Hackintosh-cuda-vX.Y.Z.zip`，将文件的 SHA-256 与发布说明中
@@ -159,6 +219,32 @@ runner="$HOME/Library/Application Support/GeekAudio/Hackintosh-cuda-Inference/cu
 查看日志中的 `CUDA0` 和 GPU 卸载层数。用 `bash ./install.sh --check` 可以复查当前版本，
 用 `bash ./install.sh --rollback vX.Y.Z` 可以激活已安装的旧版本，需填写实际版本号。
 ZIP 包内包含安装脚本、文件校验清单和用于显卡兼容检查的 `tools/extract-cubin.py`。
+
+### GPU Flash Attention
+
+多显卡 Flash Attention 测试包在各显卡上使用相同参数。启动器探测显卡并选择随包
+NVK 渲染库与 CUDA 后端。对 128 维注意力头和已填充对齐的 FP16 K/V，后端在预填充和
+生成阶段使用对应架构的原生 VEC 内核。
+
+| 显卡 | 配置 | 验证状态 |
+| --- | --- | --- |
+| RTX 3080 | `sm_86` | 已验证 GPU 算子和 Qwen3-8B 推理 |
+| RTX 4060 Ti | `sm_89` | 原生后端已构建，待真机测试 |
+| RTX 5060、RTX 5080 | `sm_120` | 共用原生后端已构建，待两张卡分别真机测试 |
+
+在解压后的测试包目录运行 GPU 数值检查，再用同一条命令测试 Qwen3-8B：
+
+```sh
+bash ./tools/check-flash-attention.sh
+./llama-infer -m "$QWEN_GGUF" -ngl 37 -c 2048 -b 128 -ub 64 \
+    -fa on -ctk f16 -ctv f16 --temp 0 --seed 42 -n 64 --no-conversation \
+    -p 'Explain why the phases of the Moon change.'
+```
+
+把 `QWEN_GGUF` 设为本地的 Qwen3-8B IQ4_XS 或 Q4_K_L GGUF 路径。第一条命令
+会输出选中的 GPU，并将 9 组 GPU 结果与 CPU 参考值对照。模型测试应显示
+`offloaded 37/37 layers to GPU`、Flash Attention 已启用、计算图分成 2 段。
+`llama-infer-fast` 使用相同的 Flash Attention 参数。
 
 ### 快速推理与模型下载
 

@@ -1,0 +1,13 @@
+Base release v0.2.10 SHA-256: 5fc6f638ccbf6394c9016ce42a0bb8f6fefd6d9fd84d669bb60c90c33ab4c914
+VA1 ZIP SHA-256: 124cdc10bde7e7b80dcd7d417bde6091c1172f500162401006b1ab19716e637c
+Driver exact base commit c1d2b0deeea2721b71354a6716712f01f2214c6d.
+Unmodified source rebuild matched released sm86 driver SHA-256 exactly: 6fc007b773bc924e1959bdead9061f226e4b592b3079a5e4482afd980e3d4ece.
+For the driver apply only cuda/va_guard.c, cuda/va_guard.h and the single added
+linker export from the supplied VA2 patch to c1d2b0de. This preserves original
+release source, including device_target.h. The launcher and early-VA wrapper
+are based on VA1 2e12e311. The completion entry is based on llama.cpp b12921
+commit 08dc1cea, linked against the exact original packaged implementation
+and original direct dependencies in original order.
+c7935aa9c3c92e3da8b5e581aad56afe55cbc98219c58a8136aced431f41c0bc  llama-completion
+5b687f79b91ccea27a39510252260bdb7f66314c7f4f0477ffff387d7f22a473  libcuda_nvk.dylib
+1ec113a6fdabcb144510f8d5e2cc1b779ac369be31fdb1d094d9430afb9e33bc  libnvk-early-va.dylib

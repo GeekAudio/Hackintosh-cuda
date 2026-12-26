@@ -236,3 +236,19 @@ Q4_K 需要当前 PDL 规避时，追加 `--q4-disable-pdl`。它只为两项 Q4
 `GGML_CUDA_PDL=0`，并写入 `VERSION`。图检查和 llama-bench 不使用此覆盖。
 这些检查覆盖准备好的算子及设备发现。固定源码和构建规则见
 [llama.cpp b12921](https://github.com/ggml-org/llama.cpp/tree/08dc1cea9e96f2f6fab5ba0dcb29d5f2b802090d/ggml/src/ggml-cuda)。
+
+
+### GPU Flash Attention 验证
+
+用 `-DGGML_CUDA_FA=ON -DNVK_CUDA_FA_COMPAT_TILE=ON` 构建 sm_86、sm_89 或 sm_120 后端。
+随包 sm_120 配置同时启用 `-DNVK_CUDA_SM120_NO_DEVICE_VPRINTF=ON`
+和 `-DNVK_CUDA_SM120_SOFTMAX_SHARED_LIMIT=ON`。
+三种后端在预填充和生成阶段，对 128 维注意力头和填充对齐的 FP16 K/V 使用各自的原生 VEC 内核。
+验证程序在 CUDA0 上直接执行带掩码的分组查询注意力，与 CPU 参考值比较。
+测试覆盖 1、21、64 个查询和 256、1024、2048 行 K/V。
+
+```sh
+cmake --build full-build --target ggml_flash_attn_preflight
+GGML_CUDA_PDL=0 CUDA_VK_ICD_LIBRARY="$NVK_CUDA_RENDERER" \
+  full-build/ggml_flash_attn_preflight full-build/libggml-cuda.dylib
+```

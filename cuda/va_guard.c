@@ -152,10 +152,12 @@ static int verify_no_access(uint64_t base, uint64_t size,
     return 0;
 }
 
-int nvkCudaVaGuardReserve(nvkCudaVaGuard *guard, uint64_t base,
-                          uint64_t size, char *error,
-                          size_t error_capacity)
+static int reserve_guard(nvkCudaVaGuard *guard, uint64_t base,
+                         uint64_t size, char *error,
+                         size_t error_capacity, bool *collision)
 {
+    if (collision)
+        *collision = false;
     if (!guard || guard->active || !range_is_valid(base, size))
         return set_error(error, error_capacity,
                          "invalid or already active CUDA VA guard");
@@ -185,6 +187,8 @@ int nvkCudaVaGuardReserve(nvkCudaVaGuard *guard, uint64_t base,
         MACH_PORT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_NONE,
         VM_INHERIT_NONE);
     if (result != KERN_SUCCESS) {
+        if (collision)
+            *collision = (result == KERN_NO_SPACE);
         (void)pthread_mutex_unlock(&g_guard_lock);
         return set_error(error, error_capacity,
                          "could not reserve CUDA VA range [0x%llx,0x%llx): %s",
@@ -215,6 +219,32 @@ int nvkCudaVaGuardReserve(nvkCudaVaGuard *guard, uint64_t base,
     guard->active = true;
     (void)pthread_mutex_unlock(&g_guard_lock);
     return 0;
+}
+
+int nvkCudaVaGuardReserve(nvkCudaVaGuard *guard, uint64_t base,
+                          uint64_t size, char *error,
+                          size_t error_capacity)
+{
+    return reserve_guard(guard, base, size, error, error_capacity, NULL);
+}
+
+/* Called once by a dedicated inference executable at entry, before any model
+ * work. Keep a process-lifetime reference so CUDA contexts can share the
+ * identical reservation without a free/reacquire interval. */
+int nvkCudaReserveInferenceVA(void)
+{
+    static nvkCudaVaGuard startup_guard;
+    char error[256] = {0};
+    uint64_t base = 0, size = 0;
+    bool collision = false;
+    if (nvkCudaVaGuardParseRange(getenv("NVK_CUDA_VA_GUARD_RANGE"),
+                                 &base, &size, error, sizeof(error)) != 0 ||
+        reserve_guard(&startup_guard, base, size, error, sizeof(error),
+                      &collision) != 0) {
+        fprintf(stderr, "CUDA entry VA: %s\n", error);
+        return collision ? NVK_INFERENCE_VA_COLLISION : NVK_INFERENCE_VA_ERROR;
+    }
+    return NVK_INFERENCE_VA_READY;
 }
 
 int nvkCudaVaGuardRelease(nvkCudaVaGuard *guard, char *error,

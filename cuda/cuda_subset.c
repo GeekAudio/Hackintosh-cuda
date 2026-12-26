@@ -1797,7 +1797,7 @@ static CUresult read_kernel_resources(const uint8_t *image,
         const unsigned target_sm = nvk_cuda_device_sm_named(
             g_device.properties.vendorID, g_device.properties.deviceID,
             g_device.properties.deviceName);
-        if (target_sm != 86 && target_sm != 89 && target_sm != 120)
+        if (target_sm != 75 && target_sm != 86 && target_sm != 89 && target_sm != 120)
             result = CUDA_ERROR_NOT_SUPPORTED;
         if (result == CUDA_SUCCESS)
             result = cuDeviceGetAttribute(&compute_major,
@@ -1807,7 +1807,7 @@ static CUresult read_kernel_resources(const uint8_t *image,
             result = cuDeviceGetAttribute(&compute_minor,
                                           CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
                                           0);
-        /* 8.6, 8.9 and 12.0 share 64K registers per SM, 255 per thread and
+        /* 7.5, 8.6, 8.9 and 12.0 share 64K registers per SM, 255 per thread and
          * the 256-register warp allocation unit modelled below. */
         if (result == CUDA_SUCCESS &&
             compute_major * 10 + compute_minor != (int)target_sm)
@@ -8029,14 +8029,16 @@ static CUresult cu_launch_kernel_impl(
         if (!static_known && getenv("NVK_CUDA_TRACE"))
             fprintf(stderr, "nvk-cuda: launch of %s with %u dynamic shared bytes, static size unknown\n",
                     live_function->name, shared_memory_bytes);
-        if ((launch_sm == 86 || launch_sm == 89 || launch_sm == 120) &&
-            static_bytes + reserved + shared_memory_bytes > 100u * 1024u) {
+        /* On 7.5 a block above 48 KiB hangs in NVK; see device_target.h. */
+        const uint32_t sm_shared = launch_sm == 75 ? 48u * 1024u : 100u * 1024u;
+        if ((launch_sm == 75 || launch_sm == 86 || launch_sm == 89 || launch_sm == 120) &&
+            static_bytes + reserved + shared_memory_bytes > sm_shared) {
             if (getenv("NVK_CUDA_TRACE"))
                 fprintf(stderr, "nvk-cuda: launch needs %llu bytes of shared memory "
-                        "(static %llu + reserved %llu + dynamic %u), above the 102400 an SM holds\n",
+                        "(static %llu + reserved %llu + dynamic %u), above the %u supported here\n",
                         (unsigned long long)(static_bytes + reserved + shared_memory_bytes),
                         (unsigned long long)static_bytes, (unsigned long long)reserved,
-                        shared_memory_bytes);
+                        shared_memory_bytes, sm_shared);
             return CUDA_ERROR_INVALID_VALUE;
         }
     }

@@ -66,7 +66,7 @@ CUresult cuDeviceGetUuid_v2(CUuuid *uuid, CUdevice device)
     return cuDeviceGetUuid(uuid, device);
 }
 
-/* Consumer compute capability (8.6, 8.9 or 12.0) for the limits below,
+/* Consumer compute capability (7.5, 8.6, 8.9 or 12.0) for the limits below,
  * or 0 for any device these tables do not describe. */
 static unsigned
 geforce_sm(const VkPhysicalDeviceProperties *properties)
@@ -74,7 +74,7 @@ geforce_sm(const VkPhysicalDeviceProperties *properties)
     const unsigned sm = nvk_cuda_device_sm_named(properties->vendorID,
                                                  properties->deviceID,
                                                  properties->deviceName);
-    return sm == 86 || sm == 89 || sm == 120 ? sm : 0;
+    return sm == 75 || sm == 86 || sm == 89 || sm == 120 ? sm : 0;
 }
 
 static CUresult
@@ -226,8 +226,8 @@ cuDeviceGetAttribute(int *value, CUdevice_attribute attribute, CUdevice device)
         if (!geforce_sm(&properties))
             return CUDA_ERROR_NOT_SUPPORTED;
         /* The GA10x, AD10x and GB20x whitepapers all specify GeForce FP64 at
-         * 1/64 of FP32. */
-        *value = 64;
+         * 1/64 of FP32. The Turing whitepaper specifies 1/32. */
+        *value = geforce_sm(&properties) == 75 ? 32 : 64;
         return CUDA_SUCCESS;
     case CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK:
         *value = minimum_u32(limits->maxComputeWorkGroupInvocations, 1024);
@@ -484,15 +484,15 @@ nvkCuDeviceGetRuntimeProperties(struct cudaDeviceProp *output, int device)
          * SM and differ only in resident blocks per SM (16, 24, 32). */
         properties.regsPerBlock = 65536;
         properties.regsPerMultiprocessor = 65536;
-        properties.maxThreadsPerMultiProcessor = 1536;
-        properties.sharedMemPerMultiprocessor = 100u * 1024u;
+        properties.maxThreadsPerMultiProcessor = geforce == 75 ? 1024 : 1536;
+        properties.sharedMemPerMultiprocessor = (geforce == 75 ? 64u : 100u) * 1024u;
         properties.maxBlocksPerMultiProcessor =
-            geforce == 86 ? 16 : geforce == 89 ? 24 : 32;
+            geforce == 75 || geforce == 86 ? 16 : geforce == 89 ? 24 : 32;
         /* NVK exposes no extra per-block shared-memory reservation to the
          * Runtime. Per-block opt-in remains capped by this backend's current
          * launch limit, reported in sharedMemPerBlock. */
         properties.reservedSharedMemPerBlock = 0;
-        properties.singleToDoublePrecisionPerfRatio = 64;
+        properties.singleToDoublePrecisionPerfRatio = geforce == 75 ? 32 : 64;
     }
 
     *output = properties;

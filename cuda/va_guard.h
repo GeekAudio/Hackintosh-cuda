@@ -29,4 +29,12 @@ int nvkCudaVaGuardRelease(nvkCudaVaGuard *guard, char *error,
 bool nvkCudaVaGuardContains(const nvkCudaVaGuard *guard,
                             uint64_t address, uint64_t size);
 
+/* Package-private executable-entry protocol; do not use as a public CUDA API. */
+enum {
+    NVK_INFERENCE_VA_READY = 0,
+    NVK_INFERENCE_VA_ERROR = 1,
+    NVK_INFERENCE_VA_COLLISION = 2
+};
+int nvkCudaReserveInferenceVA(void);
+
 #endif
