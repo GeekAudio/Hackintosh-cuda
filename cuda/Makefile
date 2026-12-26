@@ -260,6 +260,7 @@ all: $(OUT)/cusparse_legacy_gpu $(OUT)/cusparse_sddmm_gpu $(OUT)/cusparse_legacy
 all: $(OUT)/cudnn_graph_cuda
 all: $(OUT)/cuda_graph_clone $(OUT)/cuda_graph_child $(OUT)/cuda_graph_mutation $(OUT)/cuda_graph_node_enabled $(OUT)/cudnn_rnn_lstm_f32_cuda $(OUT)/cublas_dgemm_double_gpu
 all: $(OUT)/cublas_gemm_grouped_gpu $(OUT)/cublas_gemm_batched_wide_gpu
+all: $(OUT)/cublas_gemm_vector_gpu $(OUT)/cublas_vector_timing $(OUT)/device_local_transfers
 all: $(OUT)/cublas_complex_gemm_gpu
 all: $(OUT)/cudnn_rnn_lstm_training_f32_cuda
 all: $(OUT)/cusolver_cholesky_batched_gpu $(OUT)/cusolver_complex_cholesky_gpu $(OUT)/cudnn_gnn_mha_gat_cuda
@@ -1218,6 +1219,13 @@ $(OUT)/runtime_matmul $(OUT)/gemm_ex $(OUT)/cublas_gemm_i8_gpu $(OUT)/blas_handl
 
 $(BLAS): kernels/cublas/gemm_double_abi.h
 $(BLAS): kernels/cublas/gemm_grouped_abi.h
+$(BLAS): kernels/cublas/gemm_vector_abi.h
+$(OUT)/cublas_gemm_vector_gpu $(OUT)/cublas_vector_timing: $(OUT)/%: tests/%.c include/cublas_v2.h include/cuda_runtime_api.h $(OUT)/libcublas.dylib $(OUT)/libcudart.dylib
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
+	    $(LOCAL_LINK) -lcudart -lcublas $(LDFLAGS) -o "$@"
+$(OUT)/device_local_transfers: tests/device_local_transfers.c include/cuda_runtime_api.h $(OUT)/libcudart.dylib
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
+	    $(LOCAL_LINK) -lcudart $(LDFLAGS) -o "$@"
 $(BLAS): kernels/cublas/gemm_batched_wide_abi.h
 $(BLAS): include/cuComplex.h kernels/cublas/gemm_complex_abi.h
 $(BLAS): kernels/cublas/reductions_complex_abi.h
@@ -1837,6 +1845,10 @@ endif
 	"$(OUT)/runtime_vector_add" "$(KERNEL)"
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" "$(OUT)/runtime_matmul"
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" "$(OUT)/gemm_ex"
+	"$(OUT)/device_local_transfers"
+	NVK_CUDA_DEVICE_LOCAL=0 "$(OUT)/device_local_transfers"
+	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" "$(OUT)/cublas_gemm_vector_gpu"
+	NVK_CUBLAS_GEMM_VECTOR=0 NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" "$(OUT)/cublas_gemm_vector_gpu"
 	NVK_CUBLAS_GEMM_DOUBLE_CUBIN="$(abspath $(BLAS_GEMM_DOUBLE_KERNEL))" "$(OUT)/cublas_dgemm_double_gpu"
 	NVK_CUDA_GEMM_CUBIN="$(abspath $(BLAS_KERNEL))" NVK_CUBLAS_GEMM_GROUPED_CUBIN="$(abspath $(BLAS_GEMM_GROUPED_KERNEL))" "$(OUT)/cublas_gemm_grouped_gpu"
 	NVK_CUBLAS_GEMM_COMPLEX_CUBIN="$(abspath $(BLAS_GEMM_COMPLEX_KERNEL))" "$(OUT)/cublas_complex_gemm_gpu"

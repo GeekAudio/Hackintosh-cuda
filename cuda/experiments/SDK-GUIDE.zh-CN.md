@@ -412,6 +412,23 @@ export NVK_CUDA_LIBNVVM=/path/to/libnvvm.so
 
 
 <a id="link-a-native-host-program"></a>
+## 设备内存和单 token 投影
+
+当直接映射的内存位于系统 RAM 时，普通设备分配从 1 MiB 起优先使用显存。
+若显存不足，分配器会改用可映射的内存类型重试。小块分配和支持完整 BAR
+映射的设备沿用直接映射路径。固定页主机缓冲区和传输暂存区优先使用带缓存的
+主机内存。SDK 不修改驱动设置。设置 `NVK_CUDA_TRACE_PLACEMENT=1`
+可记录 Vulkan 内存类型和属性。设置 `NVK_CUDA_DEVICE_LOCAL=0`
+可恢复原来的分配策略。
+
+在 sm_86 上，符合条件的 FP16 和 BF16 向量 GEMM 由一个线程束计算一个输出。
+创建 cuBLAS 句柄前设置 `NVK_CUBLAS_GEMM_VECTOR=0` 可与原来的分块路径对比。
+FP32 归约顺序发生了变化，结果的低位可能不同。在解压后的 SDK 中分别运行
+`bin/device_local_transfers` 和 `bin/cublas_gemm_vector_gpu` 检查正确性。
+单独运行 `bin/cublas_vector_timing`，预热后每种形状采集七个样本。
+CSV 记录每次矩阵乘法的微秒数，包含按重复次数分摊的流同步开销，
+不含内存分配、上传和输出校验。
+
 ## 链接本地主机程序
 
 Driver API 声明使用`cuda_subset.h`, Runtime、 cuBLAS、 cuDNN、 cuFFT、 cuSPARSE 和 cuSOLVER 的匹配头文件使用`include/`。 软件包只将应用程序所用的库链接起来。 软件包构建了版本的 `*_nvk.dylib`10 文件以及常规兼容性符号链接，如 `libcuda.dylib`。

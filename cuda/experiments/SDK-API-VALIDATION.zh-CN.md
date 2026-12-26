@@ -136,6 +136,22 @@ RTX 3080 回归使用 `cublasLtMatrixTransform` 打包，执行核验过的算�
 `make -C cuda test-cublaslt-gemm-packed-i8`。
 [回归测试源码](../tests/cublaslt_gemm_packed_i8_gpu.c)
 
+### 向量 GEMM 和显存传输
+
+当缩放系数位于主机端，输入和输出同为 FP16 或同为 BF16，归约维度至少为 128，
+且两个操作数沿该维度连续时，普通和固定步长批量 GEMM 可选择
+`nvk_cublas_gemm_vector_v1`。适用形状包括转置矩阵 A 乘单列向量，
+以及单行向量乘未转置的矩阵 B。内核使用 FP32 累加和 56 字节的参数块。
+设备端系数、非连续归约、跳过输入、超出原有窄索引范围及缺少可选内核时沿用原路径。
+
+[向量测试](../tests/cublas_gemm_vector_gpu.c) 将直接调用和 48 次图重放的结果
+与独立 CPU 计算对比，覆盖行填充、尾部不足一个线程束、固定步长批量计算、
+跨流事件更新输入、主机系数快照、设备端系数和输出越界检查。beta 为零时，
+输出区预填的 NaN 不得影响结果。[传输测试](../tests/device_local_transfers.c)
+覆盖非对齐拷贝与填充、跨越 8 MiB 边界的分块回读、SDK 的同步重叠拷贝扩展，
+以及两个流之间通过事件排序的固定页异步传输。按 [SDK 指南](SDK-GUIDE.zh-CN.md)
+分别使用默认设置和回退设置复测。
+
 ### cuBLAS 分组批量矩阵乘法
 
 `cublasSgemmGroupedBatched`、`cublasDgemmGroupedBatched` 和

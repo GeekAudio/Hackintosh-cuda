@@ -436,6 +436,9 @@ required_build_files=(
     cublas_gemm_batched_ex
     cublas_gemm_batched_wide_gpu
     cublas_gemm_grouped_gpu
+    cublas_gemm_vector_gpu
+    device_local_transfers
+    cublas_vector_timing
     cublas_gemm_i8_gpu
     cublas_strsm_batched
     cublas_geqrf_batched_gpu
@@ -748,6 +751,9 @@ copy_source cuda/tests/gemm_ex.c tests/gemm_ex.c
 copy_source cuda/tests/cublas_gemm_batched_ex.c tests/cublas_gemm_batched_ex.c
 copy_source cuda/tests/cublas_gemm_batched_wide_gpu.cpp tests/cublas_gemm_batched_wide_gpu.cpp
 copy_source cuda/tests/cublas_gemm_grouped_gpu.c tests/cublas_gemm_grouped_gpu.c
+copy_source cuda/tests/cublas_gemm_vector_gpu.c tests/cublas_gemm_vector_gpu.c
+copy_source cuda/tests/device_local_transfers.c tests/device_local_transfers.c
+copy_source cuda/tests/cublas_vector_timing.c tests/cublas_vector_timing.c
 copy_source cuda/tests/cublas_gemm_i8_gpu.c tests/cublas_gemm_i8_gpu.c
 copy_source cuda/tests/cublas_strsm_batched.c tests/cublas_strsm_batched.c
 copy_source cuda/tests/cublas_geqrf_batched_gpu.c tests/cublas_geqrf_batched_gpu.c
@@ -1365,6 +1371,10 @@ for component in gemm_grouped.cu gemm_grouped_abi.h gemm_grouped.ptx gemm_groupe
     copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component"
 done
 copy_source cuda/kernels/cublas/build_gemm_grouped.sh cuda/kernels/cublas/build_gemm_grouped.sh 755
+for component in gemm_vector.cu gemm_vector_abi.h gemm_vector.ptx gemm_vector.sm_86.cubin; do
+    copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component"
+done
+copy_source cuda/kernels/cublas/build_gemm_vector.sh cuda/kernels/cublas/build_gemm_vector.sh 755
 for component in gemm_batched_wide.cu gemm_batched_wide_abi.h gemm_batched_wide.ptx gemm_batched_wide.sm_86.cubin; do
     copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component"
 done
@@ -2397,6 +2407,15 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublas_gemm_grouped --parameter-size 112 \
     --ptx "$grouped_gemm_fixture.ptx" --cubin "$grouped_gemm_fixture.sm_86.cubin" ||
     fail 'cuBLAS grouped GEMM PTX/cubin ABI verification failed'
+
+vector_gemm_fixture="$REPO_ROOT/cuda/kernels/cublas/gemm_vector"
+verify_sha256 "$vector_gemm_fixture.ptx" 701a888fc5ff3d3ce5dafe11a9d222a408e27373d970487a02d086c69f007610
+verify_sha256 "$vector_gemm_fixture.sm_86.cubin" 867f57d7232c0e78e81131f71f4c99f9b45a0a8f653513bdb2c3c6c292441000
+verify_nvptx_fixture "$vector_gemm_fixture.ptx" nvk_cublas_gemm_vector_v1 8
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cublas_gemm_vector_v1 --parameter-size 56 \
+    --ptx "$vector_gemm_fixture.ptx" --cubin "$vector_gemm_fixture.sm_86.cubin" ||
+    fail 'cuBLAS vector GEMM PTX/cubin ABI verification failed'
 
 complex_dot_fixture="$REPO_ROOT/cuda/kernels/cublas/reductions_complex"
 verify_sha256 "$complex_dot_fixture.ptx" fe60c01c0e3c9a8deb281077280beacad05b0d5fe6dea2b86081cd1ac844813b
@@ -3772,6 +3791,9 @@ for relative_file in \
     bin/cublas_gemm_batched_ex \
     bin/cublas_gemm_batched_wide_gpu \
     bin/cublas_gemm_grouped_gpu \
+    bin/cublas_gemm_vector_gpu \
+    bin/device_local_transfers \
+    bin/cublas_vector_timing \
     bin/cublas_gemm_i8_gpu \
     bin/cublas_strsm_batched \
     bin/cublas_geqrf_batched_gpu \
@@ -3790,6 +3812,9 @@ for relative_file in \
     tests/cublas_gemm_batched_ex.c \
     tests/cublas_gemm_batched_wide_gpu.cpp \
     tests/cublas_gemm_grouped_gpu.c \
+    tests/cublas_gemm_vector_gpu.c \
+    tests/device_local_transfers.c \
+    tests/cublas_vector_timing.c \
     tests/cublas_gemm_i8_gpu.c \
     tests/cublas_strsm_batched.c \
     tests/cublas_geqrf_batched_gpu.c \
@@ -3806,6 +3831,11 @@ for relative_file in \
     cuda/kernels/cublas/gemm_grouped.ptx \
     cuda/kernels/cublas/gemm_grouped.sm_86.cubin \
     cuda/kernels/cublas/build_gemm_grouped.sh \
+    cuda/kernels/cublas/gemm_vector_abi.h \
+    cuda/kernels/cublas/gemm_vector.cu \
+    cuda/kernels/cublas/gemm_vector.ptx \
+    cuda/kernels/cublas/gemm_vector.sm_86.cubin \
+    cuda/kernels/cublas/build_gemm_vector.sh \
     cuda/kernels/cublas/gemm_batched_wide_abi.h \
     cuda/kernels/cublas/gemm_batched_wide.cu \
     cuda/kernels/cublas/gemm_batched_wide.ptx \

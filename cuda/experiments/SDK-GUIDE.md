@@ -450,6 +450,26 @@ For `-arch=sm_86`, the SDK's `ptxjit` and nvJitLink worker default to `-Xptxas=-
 Run `make -C cuda test-module-catalog` to import every SDK image and resolve its entry points on the selected GPU. For execution tests, set `NVK_CUDA_NVJITLINK` and run `make -C cuda test-link test-ptx-jit-flags`. The separate `driver_link --require-external-call` probe requests the original type-58 relocation and requires a renderer that supports it. Applications with precompiled cubins containing that relocation need a matching renderer or a rebuild from device sources.
 
 
+## Device memory and single-token projections
+
+On systems where directly mapped allocations use system RAM, ordinary device
+allocations of at least 1 MiB prefer local GPU memory. A device-memory
+allocation failure due to insufficient VRAM retries with the mapped type.
+Smaller allocations and full-BAR mappings retain the direct path. Pinned host
+buffers and staging prefer cached host memory. The SDK does not change the
+driver configuration. Set `NVK_CUDA_TRACE_PLACEMENT=1` to log the Vulkan
+memory type and flags, or `NVK_CUDA_DEVICE_LOCAL=0` to use the previous
+allocation policy.
+
+On sm_86, eligible FP16 and BF16 GEMM vectors use one warp per output.
+Set `NVK_CUBLAS_GEMM_VECTOR=0` before creating the cuBLAS handle to compare
+against the tiled path. FP32 reduction order changes, so low bits may differ.
+In the unpacked SDK, run `bin/device_local_transfers` and
+`bin/cublas_gemm_vector_gpu` for correctness. Run `bin/cublas_vector_timing`
+separately to collect seven samples per shape after warmup. The CSV reports
+microseconds per matrix product including stream synchronization amortized
+over the repetitions. It excludes allocation, upload and output checking.
+
 ## Link a native host program
 
 Use `cuda_subset.h` for Driver API declarations, or the matching headers under `include/` for Runtime, cuBLAS, cuDNN, cuFFT, cuSPARSE, and cuSOLVER. Link only the libraries the application uses. The package builds versioned `*_nvk.dylib` files plus conventional compatibility symlinks such as `libcuda.dylib`.

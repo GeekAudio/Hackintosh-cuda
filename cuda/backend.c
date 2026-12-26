@@ -847,8 +847,6 @@ flush_pending_submissions(CudaVkContext *context, char *error, size_t error_capa
     return 0;
 }
 
-/* Set only while download staging is created (under download_staging_lock). */
-static int buffer_create_host_staging;
 static pthread_mutex_t download_staging_lock = PTHREAD_MUTEX_INITIALIZER;
 static int wait_for_serial(CudaVkContext *context,
                            uint64_t serial,
@@ -2869,11 +2867,16 @@ cuda_vk_sparse_bind(const CudaVkSparseBinding *bindings, uint32_t count)
     return result;
 }
 
+enum buffer_usage {
+    BUFFER_DEVICE,
+    BUFFER_HOST_PINNED,
+    BUFFER_STAGING
+};
+
 static int
 buffer_create_internal(CudaVkContext *context,
                        size_t size,
-                       int require_coherent,
-                       int host_pinned,
+                       enum buffer_usage usage,
                        CudaVkBuffer **out,
                        char *error,
                        size_t error_capacity)
@@ -2890,6 +2893,7 @@ buffer_create_internal(CudaVkContext *context,
         return set_error(error, error_capacity, "out of memory creating Vulkan buffer");
     buffer->context = context;
     buffer->size = size;
+    const bool host_pinned = usage == BUFFER_HOST_PINNED;
     buffer->host_pinned = host_pinned;
 
     VkBufferCreateInfo buffer_info = {
@@ -2912,16 +2916,16 @@ buffer_create_internal(CudaVkContext *context,
     uint32_t memory_type_index;
     VkMemoryPropertyFlags memory_flags;
     VkMemoryPropertyFlags required_memory = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-    if (require_coherent)
+    if (host_pinned)
         required_memory |= VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     if (choose_memory_type_placed(context, requirements.memoryTypeBits,
                                   required_memory,
-                                  host_pinned || buffer_create_host_staging,
+                                  usage != BUFFER_DEVICE,
                                   &memory_type_index, &memory_flags) != 0) {
         context->vk.DestroyBuffer(context->device, buffer->buffer, NULL);
         free(buffer);
         return set_error(error, error_capacity,
-                         require_coherent
+                         host_pinned
                              ? "NVK exposes no host-visible coherent memory for the pinned host buffer"
                              : "NVK exposes no host-visible memory for the device buffer");
     }
@@ -2936,7 +2940,25 @@ buffer_create_internal(CudaVkContext *context,
         .allocationSize = requirements.size,
         .memoryTypeIndex = memory_type_index,
     };
+    /* On a partial BAR, host-visible memory can be system RAM only.
+     * Prefer local storage for large cudaMalloc buffers and stage transfers.
+     * Keep small allocations directly writable, and keep full-BAR mappings. */
+    const char *local = getenv("NVK_CUDA_DEVICE_LOCAL");
+    const bool prefer_local = usage == BUFFER_DEVICE && size >= 1024u * 1024u &&
+        !(memory_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+        (!local || strcmp(local, "0") != 0);
+    VkMemoryPropertyFlags local_flags = 0;
+    const bool try_local = prefer_local &&
+        choose_memory_type_with_flags(context, requirements.memoryTypeBits,
+                                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                      &allocation_info.memoryTypeIndex, &local_flags) == 0;
     result = context->vk.AllocateMemory(context->device, &allocation_info, NULL, &buffer->memory);
+    if (try_local && result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+        allocation_info.memoryTypeIndex = memory_type_index;
+        result = context->vk.AllocateMemory(context->device, &allocation_info, NULL, &buffer->memory);
+    } else if (try_local) {
+        memory_flags = local_flags;
+    }
     if (result != VK_SUCCESS) {
         context->vk.DestroyBuffer(context->device, buffer->buffer, NULL);
         free(buffer);
@@ -2982,13 +3004,19 @@ buffer_create_internal(CudaVkContext *context,
                          (unsigned long long)(guard_base + guard_size));
     }
 
-    result = context->vk.MapMemory(context->device, buffer->memory, 0,
-                                   VK_WHOLE_SIZE, 0, &buffer->mapped);
-    if (result != VK_SUCCESS) {
-        context->vk.DestroyBuffer(context->device, buffer->buffer, NULL);
-        context->vk.FreeMemory(context->device, buffer->memory, NULL);
-        free(buffer);
-        return vk_error(error, error_capacity, "vkMapMemory", result);
+    if (getenv("NVK_CUDA_TRACE_PLACEMENT") && usage == BUFFER_DEVICE)
+        fprintf(stderr, "nvk-cuda allocation: bytes=%zu type=%u flags=0x%x placement=%s\n",
+                size, allocation_info.memoryTypeIndex, memory_flags,
+                memory_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT ? "local" : "host");
+    if (memory_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
+        result = context->vk.MapMemory(context->device, buffer->memory, 0,
+                                       VK_WHOLE_SIZE, 0, &buffer->mapped);
+        if (result != VK_SUCCESS) {
+            context->vk.DestroyBuffer(context->device, buffer->buffer, NULL);
+            context->vk.FreeMemory(context->device, buffer->memory, NULL);
+            free(buffer);
+            return vk_error(error, error_capacity, "vkMapMemory", result);
+        }
     }
 
     context->child_count++;
@@ -3003,7 +3031,7 @@ cuda_vk_buffer_create(CudaVkContext *context,
                       char *error,
                       size_t error_capacity)
 {
-    return buffer_create_internal(context, size, 0, 0, out,
+    return buffer_create_internal(context, size, BUFFER_DEVICE, out,
                                   error, error_capacity);
 }
 
@@ -3022,7 +3050,7 @@ cuda_vk_buffer_create_pinned(CudaVkContext *context,
     if (!mapped)
         return set_error(error, error_capacity,
                          "pinned host allocation needs a mapped output pointer");
-    if (buffer_create_internal(context, size, 1, 1, out,
+    if (buffer_create_internal(context, size, BUFFER_HOST_PINNED, out,
                                error, error_capacity) != 0)
         return -1;
     *mapped = (*out)->mapped;
@@ -3258,17 +3286,13 @@ acquire_upload_staging(CudaVkContext *context, size_t size, CudaVkBuffer **out,
                        char *error, size_t error_capacity)
 {
     if (size > UPLOAD_POOL_BUFFER_SIZE)
-        return buffer_create_internal(context, size, 0, 0, out, error, error_capacity);
+        return buffer_create_internal(context, size, BUFFER_STAGING, out, error, error_capacity);
     if (context->upload_pool_count) {
         *out = context->upload_pool[--context->upload_pool_count];
         return 0;
     }
-    pthread_mutex_lock(&download_staging_lock);
-    buffer_create_host_staging = 1;
-    int result = buffer_create_internal(context, UPLOAD_POOL_BUFFER_SIZE, 0, 0, out,
+    int result = buffer_create_internal(context, UPLOAD_POOL_BUFFER_SIZE, BUFFER_STAGING, out,
                                         error, error_capacity);
-    buffer_create_host_staging = 0;
-    pthread_mutex_unlock(&download_staging_lock);
     if (result == 0)
         (*out)->upload_pooled = 1;
     return result;
@@ -3408,7 +3432,7 @@ cuda_vk_buffer_download_staged(CudaVkBuffer *source,
     CudaVkContext *context = source->context;
     CudaVkBuffer *staging = NULL;
     *submission_serial = 0;
-    if (buffer_create_internal(context, size, 0, 0, &staging,
+    if (buffer_create_internal(context, size, BUFFER_STAGING, &staging,
                                error, error_capacity) != 0)
         return -1;
 
@@ -3508,7 +3532,7 @@ cuda_vk_buffer_fill_pitched_pattern_async(
         (depth > 1 && (slice_pitch & 3u))) {
         /* Edge bytes repeat the element pattern used by vkCmdFillBuffer. */
         const size_t edge_size = sizeof(pattern);
-        if (buffer_create_internal(context, edge_size, 0, 0, &staging,
+        if (buffer_create_internal(context, edge_size, BUFFER_STAGING, &staging,
                                    error, error_capacity) != 0)
             return -1;
         memcpy(staging->mapped, &pattern, edge_size);
@@ -3632,7 +3656,7 @@ cuda_vk_buffer_upload(CudaVkBuffer *buffer,
         return context_unavailable_error(buffer->context, error, error_capacity);
 
 
-    if (buffer->sparse_memory_types || buffer->borrowed) {
+    if (!buffer->mapped) {
         uint64_t serial;
         int result = cuda_vk_buffer_upload_async(buffer, offset, source, size, &serial,
                                                 error, error_capacity);
@@ -3683,11 +3707,9 @@ download_through_staging(CudaVkBuffer *buffer, size_t offset, void *destination,
         size_t allocation = (size_t)1024 * 1024;
         while (allocation < want)
             allocation *= 2;
-        buffer_create_host_staging = 1;
-        result = buffer_create_internal(context, allocation, 0, 0,
+        result = buffer_create_internal(context, allocation, BUFFER_STAGING,
                                         &context->download_staging,
                                         error, error_capacity);
-        buffer_create_host_staging = 0;
     }
     CudaVkBuffer *staging = context->download_staging;
     for (size_t done = 0; result == 0 && done < size;) {
@@ -3726,7 +3748,9 @@ cuda_vk_buffer_download(CudaVkBuffer *buffer,
         return context_unavailable_error(buffer->context, error, error_capacity);
 
 
-    if (buffer->sparse_memory_types || buffer->borrowed) {
+    if (!buffer->mapped && size && !buffer->sparse_memory_types && !buffer->borrowed)
+        return download_through_staging(buffer, offset, destination, size, error, error_capacity);
+    if (!buffer->mapped) {
         uint64_t serial;
         return size == 0 ? 0 : cuda_vk_buffer_download_staged(buffer, offset, destination, size,
                                                               &serial, error, error_capacity);
@@ -3789,8 +3813,28 @@ cuda_vk_buffer_copy(CudaVkBuffer *destination,
     const bool copy_in_vram = size >= 16u * 1024u && !overlapping &&
         ((source->memory_flags | destination->memory_flags) &
          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
-    if (source->sparse_memory_types || destination->sparse_memory_types ||
-        source->borrowed || destination->borrowed || copy_in_vram) {
+    if (overlapping && !source->mapped && !source->borrowed && !source->sparse_memory_types) {
+        /* Preserve the synchronous memmove behavior without issuing a
+         * Vulkan copy between overlapping ranges. */
+        const size_t chunk = size < DOWNLOAD_STAGING_CHUNK ? size : DOWNLOAD_STAGING_CHUNK;
+        void *scratch = malloc(chunk);
+        if (!scratch)
+            return set_error(error, error_capacity, "overlapping copy staging allocation failed");
+        int status = 0;
+        for (size_t done = 0; !status && done < size;) {
+            const size_t count = size - done < chunk ? size - done : chunk;
+            const size_t pos = destination_offset > source_offset ? size - done - count : done;
+            status = cuda_vk_buffer_download(source, source_offset + pos, scratch, count,
+                                             error, error_capacity);
+            if (!status)
+                status = cuda_vk_buffer_upload(destination, destination_offset + pos,
+                                               scratch, count, error, error_capacity);
+            done += count;
+        }
+        free(scratch);
+        return status;
+    }
+    if (!source->mapped || !destination->mapped || copy_in_vram) {
         uint64_t serial;
         int result = cuda_vk_buffer_copy_async(destination, destination_offset, source,
                                               source_offset, size, &serial, error, error_capacity);
@@ -3867,7 +3911,7 @@ cuda_vk_buffer_fill(CudaVkBuffer *buffer,
     if (size == 0)
         return 0;
 
-    if (buffer->sparse_memory_types || buffer->borrowed) {
+    if (!buffer->mapped) {
         uint64_t serial;
         int result = cuda_vk_buffer_fill_async(buffer, offset, value, size, &serial,
                                               error, error_capacity);

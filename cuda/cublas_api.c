@@ -21,6 +21,7 @@
 #include "kernels/cublas/gemm_batched_wide_abi.h"
 #include "kernels/cublas/gemm_double_abi.h"
 #include "kernels/cublas/gemm_grouped_abi.h"
+#include "kernels/cublas/gemm_vector_abi.h"
 #include "kernels/cublas/gemm_i8_abi.h"
 #include "kernels/cublas/gemm_complex_abi.h"
 #include "kernels/cublas/gemv_complex_abi.h"
@@ -99,6 +100,8 @@ struct cublasContext {
     CUcontext context;
     CUmodule module;
     CUfunction gemm;
+    CUmodule gemm_vector_module;
+    CUfunction gemm_vector;
     CUmodule gemm_i8_module;
     CUfunction gemm_i8;
     CUmodule gemm_double_module;
@@ -1762,10 +1765,24 @@ cublasCreate_v2(cublasHandle_t *handle_out)
         return map_driver_error(driver_result);
     }
 
+    /* Resolve the optional image before capture. Older SDKs and targets
+     * without a matching image keep the regular GEMM path. */
+    const char *vector_mode = getenv("NVK_CUBLAS_GEMM_VECTOR");
+    if ((!vector_mode || strcmp(vector_mode, "0") != 0) &&
+        find_cublas_kernel(cubin_path, sizeof(cubin_path), "gemm_vector",
+                           "NVK_CUBLAS_GEMM_VECTOR_CUBIN") &&
+        cuModuleLoad(&handle->gemm_vector_module, cubin_path) == CUDA_SUCCESS) {
+        if (cuModuleGetFunction(&handle->gemm_vector, handle->gemm_vector_module,
+                                "nvk_cublas_gemm_vector_v1") != CUDA_SUCCESS)
+            handle->gemm_vector = NULL;
+    }
+
     handle->magic = CUBLAS_MAGIC;
     handle->pointer_mode = CUBLAS_POINTER_MODE_HOST;
     handle->math_mode = CUBLAS_DEFAULT_MATH;
     if (handles_lock() != 0) {
+        if (handle->gemm_vector_module)
+            (void)cuModuleUnload(handle->gemm_vector_module);
         (void)cuModuleUnload(handle->module);
         pthread_mutex_destroy(&handle->call_mutex);
         free(handle);
@@ -1776,6 +1793,8 @@ cublasCreate_v2(cublasHandle_t *handle_out)
         cublasStatus_t status = nvkCublasLtRegisterClassic(handle, handle->context);
         if (status != CUBLAS_STATUS_SUCCESS) {
             handles_unlock();
+            if (handle->gemm_vector_module)
+                (void)cuModuleUnload(handle->gemm_vector_module);
             (void)cuModuleUnload(handle->module);
             pthread_mutex_destroy(&handle->call_mutex);
             free(handle);
@@ -1831,6 +1850,15 @@ cublasDestroy_v2(cublasHandle_t candidate)
         goto restore_handle;
     }
 
+    if (handle->gemm_vector_module) {
+        CUresult result = cuModuleUnload(handle->gemm_vector_module);
+        if (result != CUDA_SUCCESS) {
+            status = map_driver_error(result);
+            goto restore_handle;
+        }
+        handle->gemm_vector_module = NULL;
+        handle->gemm_vector = NULL;
+    }
     if (handle->gemm_i8_module) {
         CUresult result = cuModuleUnload(handle->gemm_i8_module);
         if (result != CUDA_SUCCESS) {
@@ -2291,6 +2319,31 @@ submit_gemm(const struct gemm_plan *plan,
 {
     if (plan->integer)
         return submit_gemm_i8(plan, device_a, device_b, device_c, 0);
+
+    /* A^T x and x^T B both reduce contiguous columns. The caller has
+     * checked every input/output span, including each strided batch. */
+    const bool column = plan->n == 1 && plan->op_a && (!plan->op_b || plan->ldb == 1);
+    const bool row = plan->m == 1 && !plan->op_b && (plan->op_a || plan->lda == 1);
+    if (plan->handle->gemm_vector && plan->use_inputs && plan->k >= 128 &&
+        (column || row) && plan->input_dtype == plan->output_dtype &&
+        (plan->input_dtype == NVK_GEMM_TYPE_F16 || plan->input_dtype == NVK_GEMM_TYPE_BF16)) {
+        nvk_cublas_gemm_vector_params params = {
+            .matrix = column ? device_a : device_b,
+            .vector = column ? device_b : device_a,
+            .output = device_c,
+            .rows = (uint32_t)(column ? plan->m : plan->n),
+            .inner = (uint32_t)plan->k,
+            .matrix_stride = (uint32_t)(column ? plan->lda : plan->ldb),
+            .output_stride = column ? 1u : (uint32_t)plan->ldc,
+            .type = (uint32_t)plan->input_dtype,
+            .alpha = plan->alpha, .beta = plan->beta
+        };
+        unsigned int blocks = 1 + (params.rows - 1) / (NVK_GEMM_VECTOR_THREADS / 32);
+        void *args[] = {&params};
+        return map_driver_error(cuLaunchKernel(plan->handle->gemm_vector,
+            blocks > 65535 ? 65535 : blocks, 1, 1, NVK_GEMM_VECTOR_THREADS, 1, 1,
+            0, (CUstream)plan->handle->stream, args, NULL));
+    }
 
     int kernel_m = plan->m, kernel_n = plan->n;
     int kernel_k = plan->use_inputs ? plan->k : 0;

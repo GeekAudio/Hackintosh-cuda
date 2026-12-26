@@ -217,6 +217,10 @@ From this extracted directory, run:
   ./bin/cublas_gemv_strided_batched_gpu
   ./bin/cublas_trsm_typed_gpu
   ./bin/cublas_lu_batched_gpu
+  ./bin/device_local_transfers
+  NVK_CUDA_DEVICE_LOCAL=0 ./bin/device_local_transfers
+  ./bin/cublas_gemm_vector_gpu
+  NVK_CUBLAS_GEMM_VECTOR=0 ./bin/cublas_gemm_vector_gpu
   ./bin/cublas_dgemm_double_gpu
   ./bin/cublas_complex_gemm_gpu
   ./bin/fft_double

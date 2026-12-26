@@ -143,6 +143,26 @@ strided batches, independent C and D, and event-ordered vector updates
 through CUDA Graph replay. Run `make -C cuda test-cublaslt-gemm-packed-i8`.
 [Regression source](../tests/cublaslt_gemm_packed_i8_gpu.c)
 
+### Vector GEMM and device-local transfers
+
+For host scales and matching FP16 or BF16 storage, the regular and strided
+GEMM paths can select `nvk_cublas_gemm_vector_v1` when the inner dimension
+is at least 128 and the reduction reads contiguous elements from both
+operands. This covers a transposed A times one column or one row times
+non-transposed B. The vector kernel uses FP32 accumulation and a 56-byte
+parameter block. Device scales, non-contiguous reductions, skipped inputs,
+wider index ranges and missing optional images retain the existing paths.
+
+[Vector checks](../tests/cublas_gemm_vector_gpu.c) compare direct results and
+48 graph replays with an independent CPU calculation, including padded rows,
+uneven tails, strided batches, changed inputs across events, host scale
+snapshots, device scales and invalid output spans. A zero beta must ignore
+the NaN-filled destination. The [transfer test](../tests/device_local_transfers.c)
+checks unaligned copies and fills, staged reads across an 8 MiB boundary,
+the SDK's synchronous overlapping-copy extension, and pinned asynchronous
+copies ordered by an event between two streams. Run both with the default
+and fallback settings described in the [SDK guide](SDK-GUIDE.md).
+
 ### cuBLAS grouped batched matrix multiplication
 
 `cublasSgemmGroupedBatched`, `cublasDgemmGroupedBatched` and
