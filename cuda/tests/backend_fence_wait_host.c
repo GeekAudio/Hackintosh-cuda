@@ -379,9 +379,47 @@ test_callback_failure(void)
            !state.bad_status && !state.skipped_host_calls;
 }
 
+static int
+test_shared_fence_retirement(void)
+{
+    reset_control(0, VK_SUCCESS);
+    CudaVkContext *context = fake_context();
+    struct CudaVkFenceRef *batch = calloc(1, sizeof(*batch));
+    if (!context || !batch)
+        return 0;
+    batch->fence = (VkFence)0x401u;
+    batch->references = 3;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (add_submission(context, 0x401u) != i + 1)
+            return 0;
+        context->submission_tail->fence_ref = batch;
+    }
+    CudaVkWaitTicket *ticket = NULL;
+    if (cuda_vk_wait_ticket_prepare(context, 1, CUDA_VK_WAIT_BLOCKING,
+                                    &ticket, NULL, 0) != 0 || !ticket)
+        return 0;
+    /* One query covers both completed records, but not the next serial. */
+    if (wait_for_serial(context, 2, 0, NULL, 0) || g_control.status_calls != 1 ||
+        context->completed_serial != 2 || context->idle_fence ||
+        wait_for_serial(context, 3, 0, NULL, 0) || context->idle_fence ||
+        batch->references != 1 || fence_destroyed(0x401u))
+        return 0;
+    if (cuda_vk_wait_ticket_wait(ticket, NULL, 0) ||
+        cuda_vk_wait_ticket_finish(&ticket, NULL, 0) ||
+        context->idle_fence != batch || batch->references != 0)
+        return 0;
+    context_finalize(context);
+    return g_control.destroyed_fence_count == 1 && fence_destroyed(0x401u);
+}
+
 int
 main(void)
 {
+    if (!test_shared_fence_retirement()) {
+        fputs("shared fence prefix retirement and wait pin failed\n", stderr);
+        return 1;
+    }
+    puts("PASS shared fence query coalescing, prefix retirement and delayed reuse");
     if (!test_callback_failure()) {
         fputs("backend host worker failure handling failed\n", stderr);
         return 1;

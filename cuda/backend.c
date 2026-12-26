@@ -49,6 +49,7 @@ struct CudaVkFunctions {
     PFN_vkCmdCopyBuffer CmdCopyBuffer;
     PFN_vkCmdFillBuffer CmdFillBuffer;
     PFN_vkCreateFence CreateFence;
+    PFN_vkResetFences ResetFences;
     PFN_vkDestroyFence DestroyFence;
     PFN_vkWaitForFences WaitForFences;
     PFN_vkGetFenceStatus GetFenceStatus;
@@ -96,6 +97,8 @@ struct CudaVkContext {
     uint32_t pending_count;
     /* Consecutive kernel launches record into one open command buffer; it is
      * owned (freed at retire) by the last submission recorded into it. */
+    VkCommandBuffer host_release;  /* immutable, owned by the command pool */
+    struct CudaVkFenceRef *idle_fence;
     VkCommandBuffer open_command_buffer;
     struct CudaVkSubmission *open_command_buffer_last;
     uint32_t poll_tick;
@@ -207,7 +210,6 @@ struct CudaVkSubmission {
     VkCommandBuffer command_buffer;
     VkFence fence;
     struct CudaVkFenceRef *fence_ref;   /* NULL: this submission owns fence */
-    VkCommandBuffer release_command_buffer;   /* batch-end host release, see flush */
     size_t wait_pins;
     int retired;
     uint64_t serial;
@@ -415,6 +417,7 @@ load_device_dispatch(CudaVkContext *context, char *error, size_t capacity)
     D(CmdCopyBuffer, PFN_vkCmdCopyBuffer, "vkCmdCopyBuffer");
     D(CmdFillBuffer, PFN_vkCmdFillBuffer, "vkCmdFillBuffer");
     D(CreateFence, PFN_vkCreateFence, "vkCreateFence");
+    D(ResetFences, PFN_vkResetFences, "vkResetFences");
     D(DestroyFence, PFN_vkDestroyFence, "vkDestroyFence");
     D(WaitForFences, PFN_vkWaitForFences, "vkWaitForFences");
     D(GetFenceStatus, PFN_vkGetFenceStatus, "vkGetFenceStatus");
@@ -714,6 +717,12 @@ release_submission_fence(CudaVkContext *context, struct CudaVkSubmission *submis
         return;
     }
     if (--shared->references == 0) {
+        /* A pinned wait ticket keeps the submission's reference until the
+         * waiter finishes. Only the last reference may return a fence. */
+        if (!context->idle_fence && !context->poisoned && !context->destroy_requested) {
+            context->idle_fence = shared;
+            return;
+        }
         context->vk.DestroyFence(context->device, shared->fence, NULL);
         free(shared);
     }
@@ -742,6 +751,9 @@ kernel_host_barriers(void)
     return value;
 }
 
+static int begin_command_buffer_flags(CudaVkContext *context, VkCommandBuffer *out,
+                                      VkCommandBufferUsageFlags flags,
+                                      char *error, size_t error_capacity);
 static int begin_command_buffer(CudaVkContext *context, VkCommandBuffer *out,
                                 char *error, size_t error_capacity);
 
@@ -790,8 +802,11 @@ flush_pending_submissions(CudaVkContext *context, char *error, size_t error_capa
     context->pending_count = 0;
     uint32_t buffer_count = context->pending_cb_count;
     context->pending_cb_count = 0;
-    VkCommandBuffer release = VK_NULL_HANDLE;
-    if (begin_command_buffer(context, &release, NULL, 0) == 0) {
+    /* Every batch still ends with the same device-to-host barrier. This
+     * command has no per-submit state and may be in flight more than once. */
+    VkCommandBuffer release = context->host_release;
+    if (!release && begin_command_buffer_flags(context, &release,
+            VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT, NULL, 0) == 0) {
         VkMemoryBarrier to_host = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -801,21 +816,31 @@ flush_pending_submissions(CudaVkContext *context, char *error, size_t error_capa
                                        VK_PIPELINE_STAGE_HOST_BIT,
                                        0, 1, &to_host, 0, NULL, 0, NULL);
         if (context->vk.EndCommandBuffer(release) == VK_SUCCESS) {
-            context->pending_command_buffers[buffer_count++] = release;
-            context->pending_submissions[count - 1]->release_command_buffer = release;
+            context->host_release = release;
         } else {
             context->vk.FreeCommandBuffers(context->device, context->command_pool, 1, &release);
             release = VK_NULL_HANDLE;
         }
     }
-    if (release == VK_NULL_HANDLE && !kernel_host_barriers()) {
+    if (context->host_release)
+        context->pending_command_buffers[buffer_count++] = context->host_release;
+    else if (!kernel_host_barriers()) {
         context->poisoned = 1;
         return set_error(error, error_capacity,
                          "could not record the batch host-release barrier");
     }
-    struct CudaVkFenceRef *shared = calloc(1, sizeof(*shared));
+    struct CudaVkFenceRef *shared = context->idle_fence;
+    context->idle_fence = NULL;
     VkResult result = VK_ERROR_OUT_OF_HOST_MEMORY;
     if (shared) {
+        result = context->vk.ResetFences(context->device, 1, &shared->fence);
+        if (result != VK_SUCCESS) {
+            context->vk.DestroyFence(context->device, shared->fence, NULL);
+            free(shared);
+            context->poisoned = 1;
+            return vk_error(error, error_capacity, "vkResetFences", result);
+        }
+    } else if ((shared = calloc(1, sizeof(*shared)))) {
         VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         result = context->vk.CreateFence(context->device, &fence_info, NULL, &shared->fence);
     }
@@ -1752,6 +1777,12 @@ context_finalize(CudaVkContext *context)
     while (context->upload_pool_count)
         buffer_finalize(context->upload_pool[--context->upload_pool_count]);
     close_host_queue(context);
+    if (context->idle_fence) {
+        if (!context->poisoned)
+            context->vk.DestroyFence(context->device, context->idle_fence->fence, NULL);
+        free(context->idle_fence);
+        context->idle_fence = NULL;
+    }
     while (context->submission_head) {
         struct CudaVkSubmission *submission = context->submission_head;
         context->submission_head = submission->next;
@@ -1836,10 +1867,6 @@ retire_submission(CudaVkContext *context)
     if (submission->command_buffer)
         context->vk.FreeCommandBuffers(context->device, context->command_pool, 1,
                                        &submission->command_buffer);
-    if (submission->release_command_buffer)
-        context->vk.FreeCommandBuffers(context->device, context->command_pool, 1,
-                                       &submission->release_command_buffer);
-    submission->release_command_buffer = VK_NULL_HANDLE;
     if (submission->host_task) {
         pthread_mutex_lock(&context->host_queue->lock);
         context->vk.DestroySemaphore(context->device, submission->host_task->timeline, NULL);
@@ -1952,7 +1979,13 @@ wait_for_serial(CudaVkContext *context,
                                  : "GPU submission completion query",
                             result);
         }
-        retire_submission(context);
+        /* The fence covers the whole batch. Retire only the requested
+         * prefix, without polling the same signaled fence per kernel. */
+        VkFence completed = submission->fence;
+        do {
+            retire_submission(context);
+        } while (context->submission_head && context->submission_head->serial <= serial &&
+                 context->submission_head->fence == completed);
     }
     context->retiring_submissions = 0;
 

@@ -318,7 +318,9 @@ static bool valid_edge_data(CUgraph graph, size_t from, size_t to,
 static CUresult graph_context(CUcontext *context)
 {
     CUresult result = cuCtxGetCurrent(context);
-    if (result == CUDA_SUCCESS && *context)
+    /* A completion query flushes the queue. A graph lookup with nothing
+     * to reclaim must not split consecutive launches into separate submits. */
+    if (result == CUDA_SUCCESS && *context && deferred_user_object_leases)
         nvk_graph_reap_completed_user_objects(*context);
     if (result != CUDA_SUCCESS)
         return result;

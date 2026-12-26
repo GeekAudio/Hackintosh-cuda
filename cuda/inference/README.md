@@ -74,7 +74,14 @@ Build the b12921 backend with the current host adapter and
 `GGML_CUDA_GRAPHS=ON`, `GGML_CUDA_FA=ON` and `NVK_CUDA_FA_COMPAT_TILE=ON`.
 The launcher separates prefill and decode graphs and defaults to submitting
 up to 16 queued operations at a time. An explicit `NVK_CUDA_SUBMIT_BATCH`
-takes precedence. The client scans the original logits directly for greedy
+takes precedence. The strict sm_86 Q4_K_L launcher defaults to
+`GGML_CUDA_GRAPH_CHUNK_SIZE=0`, so ggml captures the full graph in one piece.
+Set it to `512` to compare with the original ggml chunking. The driver
+still records bounded command groups and submits the host visibility
+barrier on every batch. A completed batch fence becomes reusable only
+after all pending waiters release it.
+
+The client scans the original logits directly for greedy
 selection, preserving the first token ID on ties. Each request clears KV and
 processes the full prompt with batch size 128 and microbatch size 64.
 Report the first request separately and include the graph capture request
@@ -309,7 +316,12 @@ Q4_K_L 优化推理时选择该文件。驱动会校验文件摘要、原始 b12
 构建 b12921 后端时请使用新版主机适配器并开启 `GGML_CUDA_GRAPHS=ON`、
 `GGML_CUDA_FA=ON` 和 `NVK_CUDA_FA_COMPAT_TILE=ON`。启动器为预填充和解码分别
 保存计算图，默认每次最多提交 16 项排队操作。用户设置的 `NVK_CUDA_SUBMIT_BATCH`
-优先。客户端直接从原始 logits 贪心选取 token，遇到并列最大值时保留第一个 ID。
+优先。sm_86 的 Q4_K_L 严格显存模式默认设置 `GGML_CUDA_GRAPH_CHUNK_SIZE=0`，
+让 ggml 一次捕获完整计算图。设为 `512` 可以对照原来的分块方式。驱动仍按大小
+受限的命令组录制，每批提交都保留主机可见性屏障。批次完成且所有等待线程释放
+引用后，驱动才会复用该批次的同步栅栏。
+
+客户端直接从原始 logits 贪心选取 token，遇到并列最大值时保留第一个 ID。
 每次请求都清空 KV 并重新处理完整提示词，批大小为 128，微批大小为 64。
 首次请求单独统计，后续热请求的统计包含录制预填充计算图的那次请求。
 

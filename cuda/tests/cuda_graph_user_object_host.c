@@ -30,6 +30,7 @@ _Static_assert(offsetof(CUDA_KERNEL_NODE_PARAMS_v2, ctx) == 64,
 static CUcontext fixture_context = (CUcontext)(uintptr_t)0x5a;
 static uintptr_t next_handle = 0x100;
 static uint64_t fixture_submission;
+static unsigned completion_queries;
 static cudaError_t fixture_runtime_last_error;
 static CUfunction fixture_kernel_function = (CUfunction)(uintptr_t)0x5f00;
 static CUkernel fixture_kernel = (CUkernel)(uintptr_t)0x5f01;
@@ -167,14 +168,19 @@ static int test_clone_exec_child_update(void)
     passed &= check(cuGraphInstantiateWithFlags(&exec, parent, 0) == CUDA_SUCCESS,
                     "instantiate recursively snapshots child references");
 
+    completion_queries = 0;
     fixture_submission = 100;
     passed &= check(cuGraphLaunch(exec, NULL) == CUDA_SUCCESS,
                     "launch snapshot records deferred object lease");
+    passed &= check(completion_queries == 0,
+                    "graph launch must not flush the queue before the first lease");
 
     passed &= check(cuGraphCreate(&candidate, 0) == CUDA_SUCCESS &&
                     cuGraphRetainUserObject(candidate, new_object, 1,
                                             CU_GRAPH_USER_OBJECT_MOVE) == CUDA_SUCCESS,
                     "move replacement object into candidate child graph");
+    passed &= check(completion_queries > 0,
+                    "graph operations still check pending user-object leases");
     passed &= check(cuGraphExecChildGraphNodeSetParams(exec, child_node,
                                                        candidate) == CUDA_SUCCESS,
                     "replace child graph snapshot");
@@ -888,7 +894,8 @@ CUresult nvk_graph_stream_last_submission(CUcontext context, CUstream stream,
 
 void nvk_graph_reap_completed_user_objects(CUcontext context)
 {
-    (void)context;
+    if (context == fixture_context)
+        ++completion_queries;
 }
 
 CUresult nvk_graph_validate_event(CUevent event, bool wait)
@@ -912,6 +919,17 @@ int cuda_vk_finish_prepared(CudaVkPreparedKernel *prepared)
 void cuda_vk_release_prepared(CudaVkPreparedKernel *prepared)
 {
     (void)prepared;
+}
+
+/* The CPU graph fixture never binds the optional inference kernels. */
+size_t nvk_graph_group_limit(void) { return 64; }
+
+bool nvk_graph_reuses_q8(const CudaGraphKernel *quant, void **q,
+                         const CudaGraphKernel *projection, void **m,
+                         const CudaGraphKernel *rope, void **r)
+{
+    (void)quant; (void)q; (void)projection; (void)m; (void)rope; (void)r;
+    return false;
 }
 
 CUresult nvk_graph_prepare_kernel(const CudaGraphKernel *kernel, void **arguments,

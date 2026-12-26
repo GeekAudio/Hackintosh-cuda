@@ -53,6 +53,9 @@ run() {
     if [[ $enabled == 1 && $quant == Q4_K_L && $INFERENCE_SM == sm_86 &&
           ${NVK_CUDA_REQUIRE_DEVICE_LOCAL:-0} == 1 && -f $image ]]; then
         export NVK_CUDA_Q4K_IMAGE="$image" NVK_QWEN_GRAPH_SLOTS=1
+        # Keep all layers in the same CUDA graph. The driver still records
+        # bounded groups, preserving the barrier after each dispatch.
+        export GGML_CUDA_GRAPH_CHUNK_SIZE="${GGML_CUDA_GRAPH_CHUNK_SIZE:-0}"
         # Start prompt work while the CPU is still encoding later launches.
         export NVK_CUDA_SUBMIT_BATCH="${NVK_CUDA_SUBMIT_BATCH:-16}"
     else
