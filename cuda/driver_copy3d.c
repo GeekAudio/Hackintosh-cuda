@@ -170,6 +170,28 @@ static CUresult classify_address(CUdeviceptr ptr, CUmemorytype *kind, size_t *av
     return CUDA_SUCCESS;
 }
 
+/* Lower array coordinates only for execution. Graphs retain the opaque
+ * handle and look it up again on every replay, including validation. */
+static CUresult resolve_array(CUarray array, size_t x, size_t width, size_t z,
+                              size_t depth, size_t *element, CUdeviceptr *address,
+                              size_t *pitch, size_t *height, size_t *available)
+{
+    CUDA_ARRAY3D_DESCRIPTOR desc;
+    size_t bytes;
+    CUresult result = nvk_array_layout(array, &desc, address, &bytes);
+    if (result != CUDA_SUCCESS)
+        return result;
+    const size_t layers = desc.Depth ? desc.Depth : 1;
+    if ((*element && *element != bytes) || x % bytes || width % bytes ||
+        z >= layers || depth > layers - z)
+        return CUDA_ERROR_INVALID_VALUE;
+    *element = bytes;
+    *pitch = desc.Width * bytes;
+    *height = desc.Height ? desc.Height : 1;
+    *available = *pitch * *height * layers;
+    return CUDA_SUCCESS;
+}
+
 static CUresult prepare_copy3d(CUDA_MEMCPY3D *copy,
                                DriverCopy3DPlan *plan)
 {
@@ -205,10 +227,34 @@ static CUresult prepare_copy3d(CUDA_MEMCPY3D *copy,
             copy->dstDevice = 0;
         }
     }
-    if (copy->srcArray || copy->dstArray ||
-        copy->srcMemoryType == CU_MEMORYTYPE_ARRAY ||
-        copy->dstMemoryType == CU_MEMORYTYPE_ARRAY)
-        return CUDA_ERROR_NOT_SUPPORTED;
+    CUDA_MEMCPY3D linear;
+    if (copy->srcMemoryType == CU_MEMORYTYPE_ARRAY || copy->dstMemoryType == CU_MEMORYTYPE_ARRAY) {
+        linear = *copy;
+        copy = &linear;
+        size_t element = 0;
+        if (copy->srcMemoryType == CU_MEMORYTYPE_ARRAY) {
+            CUresult result = resolve_array(copy->srcArray, copy->srcXInBytes,
+                copy->WidthInBytes, copy->srcZ, copy->Depth, &element, &copy->srcDevice,
+                &copy->srcPitch, &copy->srcHeight, &source_available);
+            if (result != CUDA_SUCCESS)
+                return result;
+            copy->srcArray = NULL;
+            copy->srcHost = NULL;
+            copy->srcMemoryType = CU_MEMORYTYPE_DEVICE;
+        }
+        if (copy->dstMemoryType == CU_MEMORYTYPE_ARRAY) {
+            CUresult result = resolve_array(copy->dstArray, copy->dstXInBytes,
+                copy->WidthInBytes, copy->dstZ, copy->Depth, &element, &copy->dstDevice,
+                &copy->dstPitch, &copy->dstHeight, &destination_available);
+            if (result != CUDA_SUCCESS)
+                return result;
+            copy->dstArray = NULL;
+            copy->dstHost = NULL;
+            copy->dstMemoryType = CU_MEMORYTYPE_DEVICE;
+        }
+    }
+    if (copy->srcArray || copy->dstArray)
+        return CUDA_ERROR_INVALID_VALUE;
     if (copy->srcMemoryType != CU_MEMORYTYPE_HOST &&
         copy->srcMemoryType != CU_MEMORYTYPE_DEVICE)
         return CUDA_ERROR_INVALID_VALUE;
@@ -520,23 +566,56 @@ static CUresult prepare_batch_item(BatchCopy *item, const CUDA_MEMCPY3D_BATCH_OP
         (op->flags & ~CU_MEMCPY_FLAG_PREFER_OVERLAP_WITH_COMPUTE) ||
         !op->extent.width || !op->extent.height || !op->extent.depth)
         return CUDA_ERROR_INVALID_VALUE;
-    if (op->src.type == CU_MEMCPY_OPERAND_TYPE_ARRAY ||
-        op->dst.type == CU_MEMCPY_OPERAND_TYPE_ARRAY)
-        return CUDA_ERROR_NOT_SUPPORTED;
-    if (op->src.type != CU_MEMCPY_OPERAND_TYPE_POINTER ||
-        op->dst.type != CU_MEMCPY_OPERAND_TYPE_POINTER)
+    const bool src_array = op->src.type == CU_MEMCPY_OPERAND_TYPE_ARRAY;
+    const bool dst_array = op->dst.type == CU_MEMCPY_OPERAND_TYPE_ARRAY;
+    if ((!src_array && op->src.type != CU_MEMCPY_OPERAND_TYPE_POINTER) ||
+        (!dst_array && op->dst.type != CU_MEMCPY_OPERAND_TYPE_POINTER))
         return CUDA_ERROR_INVALID_VALUE;
 
+    size_t element = 1;
+    if (src_array || dst_array) {
+        CUresult status = nvk_array_layout(src_array ? op->src.op.array.array :
+            op->dst.op.array.array, NULL, NULL, &element);
+        if (status != CUDA_SUCCESS)
+            return status;
+    }
     item->drain_source = op->srcAccessOrder == CU_MEMCPY_SRC_ACCESS_ORDER_DURING_API_CALL;
-    item->volume = (CUDA_MEMCPY3D){
-        .srcMemoryType = CU_MEMORYTYPE_UNIFIED, .srcDevice = op->src.op.ptr.ptr,
-        .dstMemoryType = CU_MEMORYTYPE_UNIFIED, .dstDevice = op->dst.op.ptr.ptr,
-        .srcPitch = op->src.op.ptr.rowLength ? op->src.op.ptr.rowLength : op->extent.width,
-        .dstPitch = op->dst.op.ptr.rowLength ? op->dst.op.ptr.rowLength : op->extent.width,
-        .srcHeight = op->src.op.ptr.layerHeight ? op->src.op.ptr.layerHeight : op->extent.height,
-        .dstHeight = op->dst.op.ptr.layerHeight ? op->dst.op.ptr.layerHeight : op->extent.height,
-        .WidthInBytes = op->extent.width, .Height = op->extent.height, .Depth = op->extent.depth
-    };
+    CUDA_MEMCPY3D *v = &item->volume;
+    *v = (CUDA_MEMCPY3D){.Height = op->extent.height, .Depth = op->extent.depth};
+    if (!multiply_checked(op->extent.width, element, &v->WidthInBytes))
+        return CUDA_ERROR_INVALID_VALUE;
+    if (src_array) {
+        v->srcMemoryType = CU_MEMORYTYPE_ARRAY;
+        v->srcArray = op->src.op.array.array;
+        if (!multiply_checked(op->src.op.array.offset.x, element, &v->srcXInBytes))
+            return CUDA_ERROR_INVALID_VALUE;
+        v->srcY = op->src.op.array.offset.y;
+        v->srcZ = op->src.op.array.offset.z;
+    } else {
+        v->srcMemoryType = CU_MEMORYTYPE_UNIFIED;
+        v->srcDevice = op->src.op.ptr.ptr;
+        if (!multiply_checked(op->src.op.ptr.rowLength, element, &v->srcPitch))
+            return CUDA_ERROR_INVALID_VALUE;
+        if (!v->srcPitch)
+            v->srcPitch = v->WidthInBytes;
+        v->srcHeight = op->src.op.ptr.layerHeight ? op->src.op.ptr.layerHeight : v->Height;
+    }
+    if (dst_array) {
+        v->dstMemoryType = CU_MEMORYTYPE_ARRAY;
+        v->dstArray = op->dst.op.array.array;
+        if (!multiply_checked(op->dst.op.array.offset.x, element, &v->dstXInBytes))
+            return CUDA_ERROR_INVALID_VALUE;
+        v->dstY = op->dst.op.array.offset.y;
+        v->dstZ = op->dst.op.array.offset.z;
+    } else {
+        v->dstMemoryType = CU_MEMORYTYPE_UNIFIED;
+        v->dstDevice = op->dst.op.ptr.ptr;
+        if (!multiply_checked(op->dst.op.ptr.rowLength, element, &v->dstPitch))
+            return CUDA_ERROR_INVALID_VALUE;
+        if (!v->dstPitch)
+            v->dstPitch = v->WidthInBytes;
+        v->dstHeight = op->dst.op.ptr.layerHeight ? op->dst.op.ptr.layerHeight : v->Height;
+    }
     CUresult result = prepare_copy3d(&item->volume, &item->plan);
     if (result != CUDA_SUCCESS)
         return result;
@@ -707,6 +786,146 @@ static CUresult copy3d(const CUDA_MEMCPY3D *copy, CUstream stream, bool asynchro
     return execute_copy3d(&volume, &plan, stream, asynchronous);
 }
 
+CUresult cuMemcpyDtoA_v2(CUarray dst, size_t dstOffset, CUdeviceptr src, size_t bytes)
+{
+    const CUDA_MEMCPY3D copy = {
+        .srcMemoryType = CU_MEMORYTYPE_DEVICE, .srcDevice = src, .srcPitch = bytes,
+        .dstMemoryType = CU_MEMORYTYPE_ARRAY, .dstArray = dst, .dstXInBytes = dstOffset,
+        .WidthInBytes = bytes, .Height = 1, .Depth = 1
+    };
+    return copy3d(&copy, CU_STREAM_LEGACY, false);
+}
+
+CUresult cuMemcpyDtoA_v2_ptds(CUarray dst, size_t dstOffset, CUdeviceptr src, size_t bytes)
+{
+    const CUDA_MEMCPY3D copy = {
+        .srcMemoryType = CU_MEMORYTYPE_DEVICE, .srcDevice = src, .srcPitch = bytes,
+        .dstMemoryType = CU_MEMORYTYPE_ARRAY, .dstArray = dst, .dstXInBytes = dstOffset,
+        .WidthInBytes = bytes, .Height = 1, .Depth = 1
+    };
+    return copy3d(&copy, CU_STREAM_PER_THREAD, false);
+}
+
+CUresult cuMemcpyAtoD_v2(CUdeviceptr dst, CUarray src, size_t srcOffset, size_t bytes)
+{
+    const CUDA_MEMCPY3D copy = {
+        .srcMemoryType = CU_MEMORYTYPE_ARRAY, .srcArray = src, .srcXInBytes = srcOffset,
+        .dstMemoryType = CU_MEMORYTYPE_DEVICE, .dstDevice = dst, .dstPitch = bytes,
+        .WidthInBytes = bytes, .Height = 1, .Depth = 1
+    };
+    return copy3d(&copy, CU_STREAM_LEGACY, false);
+}
+
+CUresult cuMemcpyAtoD_v2_ptds(CUdeviceptr dst, CUarray src, size_t srcOffset, size_t bytes)
+{
+    const CUDA_MEMCPY3D copy = {
+        .srcMemoryType = CU_MEMORYTYPE_ARRAY, .srcArray = src, .srcXInBytes = srcOffset,
+        .dstMemoryType = CU_MEMORYTYPE_DEVICE, .dstDevice = dst, .dstPitch = bytes,
+        .WidthInBytes = bytes, .Height = 1, .Depth = 1
+    };
+    return copy3d(&copy, CU_STREAM_PER_THREAD, false);
+}
+
+CUresult cuMemcpyHtoA_v2(CUarray dst, size_t dstOffset, const void *src, size_t bytes)
+{
+    const CUDA_MEMCPY3D copy = {
+        .srcMemoryType = CU_MEMORYTYPE_HOST, .srcHost = src, .srcPitch = bytes,
+        .dstMemoryType = CU_MEMORYTYPE_ARRAY, .dstArray = dst, .dstXInBytes = dstOffset,
+        .WidthInBytes = bytes, .Height = 1, .Depth = 1
+    };
+    return copy3d(&copy, CU_STREAM_LEGACY, false);
+}
+
+CUresult cuMemcpyHtoA_v2_ptds(CUarray dst, size_t dstOffset, const void *src, size_t bytes)
+{
+    const CUDA_MEMCPY3D copy = {
+        .srcMemoryType = CU_MEMORYTYPE_HOST, .srcHost = src, .srcPitch = bytes,
+        .dstMemoryType = CU_MEMORYTYPE_ARRAY, .dstArray = dst, .dstXInBytes = dstOffset,
+        .WidthInBytes = bytes, .Height = 1, .Depth = 1
+    };
+    return copy3d(&copy, CU_STREAM_PER_THREAD, false);
+}
+
+CUresult cuMemcpyAtoH_v2(void *dst, CUarray src, size_t srcOffset, size_t bytes)
+{
+    const CUDA_MEMCPY3D copy = {
+        .srcMemoryType = CU_MEMORYTYPE_ARRAY, .srcArray = src, .srcXInBytes = srcOffset,
+        .dstMemoryType = CU_MEMORYTYPE_HOST, .dstHost = dst, .dstPitch = bytes,
+        .WidthInBytes = bytes, .Height = 1, .Depth = 1
+    };
+    return copy3d(&copy, CU_STREAM_LEGACY, false);
+}
+
+CUresult cuMemcpyAtoH_v2_ptds(void *dst, CUarray src, size_t srcOffset, size_t bytes)
+{
+    const CUDA_MEMCPY3D copy = {
+        .srcMemoryType = CU_MEMORYTYPE_ARRAY, .srcArray = src, .srcXInBytes = srcOffset,
+        .dstMemoryType = CU_MEMORYTYPE_HOST, .dstHost = dst, .dstPitch = bytes,
+        .WidthInBytes = bytes, .Height = 1, .Depth = 1
+    };
+    return copy3d(&copy, CU_STREAM_PER_THREAD, false);
+}
+
+CUresult cuMemcpyAtoA_v2(CUarray dst, size_t dstOffset, CUarray src, size_t srcOffset, size_t bytes)
+{
+    const CUDA_MEMCPY3D copy = {
+        .srcMemoryType = CU_MEMORYTYPE_ARRAY, .srcArray = src, .srcXInBytes = srcOffset,
+        .dstMemoryType = CU_MEMORYTYPE_ARRAY, .dstArray = dst, .dstXInBytes = dstOffset,
+        .WidthInBytes = bytes, .Height = 1, .Depth = 1
+    };
+    return copy3d(&copy, CU_STREAM_LEGACY, false);
+}
+
+CUresult cuMemcpyAtoA_v2_ptds(CUarray dst, size_t dstOffset, CUarray src, size_t srcOffset, size_t bytes)
+{
+    const CUDA_MEMCPY3D copy = {
+        .srcMemoryType = CU_MEMORYTYPE_ARRAY, .srcArray = src, .srcXInBytes = srcOffset,
+        .dstMemoryType = CU_MEMORYTYPE_ARRAY, .dstArray = dst, .dstXInBytes = dstOffset,
+        .WidthInBytes = bytes, .Height = 1, .Depth = 1
+    };
+    return copy3d(&copy, CU_STREAM_PER_THREAD, false);
+}
+
+CUresult cuMemcpyHtoAAsync_v2(CUarray dst, size_t dstOffset, const void *src, size_t bytes, CUstream stream)
+{
+    const CUDA_MEMCPY3D copy = {
+        .srcMemoryType = CU_MEMORYTYPE_HOST, .srcHost = src, .srcPitch = bytes,
+        .dstMemoryType = CU_MEMORYTYPE_ARRAY, .dstArray = dst, .dstXInBytes = dstOffset,
+        .WidthInBytes = bytes, .Height = 1, .Depth = 1
+    };
+    return copy3d(&copy, stream ? stream : CU_STREAM_LEGACY, true);
+}
+
+CUresult cuMemcpyHtoAAsync_v2_ptsz(CUarray dst, size_t dstOffset, const void *src, size_t bytes, CUstream stream)
+{
+    const CUDA_MEMCPY3D copy = {
+        .srcMemoryType = CU_MEMORYTYPE_HOST, .srcHost = src, .srcPitch = bytes,
+        .dstMemoryType = CU_MEMORYTYPE_ARRAY, .dstArray = dst, .dstXInBytes = dstOffset,
+        .WidthInBytes = bytes, .Height = 1, .Depth = 1
+    };
+    return copy3d(&copy, stream ? stream : CU_STREAM_PER_THREAD, true);
+}
+
+CUresult cuMemcpyAtoHAsync_v2(void *dst, CUarray src, size_t srcOffset, size_t bytes, CUstream stream)
+{
+    const CUDA_MEMCPY3D copy = {
+        .srcMemoryType = CU_MEMORYTYPE_ARRAY, .srcArray = src, .srcXInBytes = srcOffset,
+        .dstMemoryType = CU_MEMORYTYPE_HOST, .dstHost = dst, .dstPitch = bytes,
+        .WidthInBytes = bytes, .Height = 1, .Depth = 1
+    };
+    return copy3d(&copy, stream ? stream : CU_STREAM_LEGACY, true);
+}
+
+CUresult cuMemcpyAtoHAsync_v2_ptsz(void *dst, CUarray src, size_t srcOffset, size_t bytes, CUstream stream)
+{
+    const CUDA_MEMCPY3D copy = {
+        .srcMemoryType = CU_MEMORYTYPE_ARRAY, .srcArray = src, .srcXInBytes = srcOffset,
+        .dstMemoryType = CU_MEMORYTYPE_HOST, .dstHost = dst, .dstPitch = bytes,
+        .WidthInBytes = bytes, .Height = 1, .Depth = 1
+    };
+    return copy3d(&copy, stream ? stream : CU_STREAM_PER_THREAD, true);
+}
+
 static CUresult copy_linear(CUdeviceptr dst, CUdeviceptr src, size_t bytes,
                             CUstream stream, bool asynchronous)
 {
@@ -813,8 +1032,9 @@ static CUresult validate_2d_pitch_limit(const CUDA_MEMCPY2D *copy)
                                   device);
     if (result != CUDA_SUCCESS)
         return result;
-    if (max_pitch <= 0 || copy->srcPitch > (size_t)max_pitch ||
-        copy->dstPitch > (size_t)max_pitch)
+    if (max_pitch <= 0 ||
+        (copy->srcMemoryType != CU_MEMORYTYPE_ARRAY && copy->srcPitch > (size_t)max_pitch) ||
+        (copy->dstMemoryType != CU_MEMORYTYPE_ARRAY && copy->dstPitch > (size_t)max_pitch))
         return CUDA_ERROR_INVALID_VALUE;
     return CUDA_SUCCESS;
 }

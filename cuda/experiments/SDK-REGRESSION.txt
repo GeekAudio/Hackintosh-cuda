@@ -90,6 +90,8 @@ From this extracted directory, run:
   ./bin/driver_unified_copy_ptds ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/batch_copy ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/batch_copy_ptds ./cuda/kernels/vector_add.sm_86.cubin
+  ./bin/cuda_arrays ./cuda/kernels/vector_add.sm_86.cubin
+  ./bin/cuda_arrays_ptds ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/runtime_graph_dependencies ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/cache-nvrtc
   ./bin/cache-nvrtc --verify

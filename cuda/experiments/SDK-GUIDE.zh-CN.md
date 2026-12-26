@@ -130,12 +130,28 @@ python3 tests/verify_jit_lto_sample.py /path/to/jitLto.cpp
 
 本 SDK 能识别自身分配的内存并判断复制方向。GPU 内核访问锁页内存仍需使用 `cuMemHostGetDevicePointer` 返回的设备别名。Driver 和 Runtime 的统一寻址能力属性均返回零。暂不支持托管内存分配和透明迁移。[NVIDIA 内存管理文档](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__MEM.html)
 
-<a id="batched-pointer-copies"></a>
-### 批量指针复制
+<a id="cuda-arrays"></a>
+### CUDA 数组
+
+使用 `cuArrayCreate` 或 `cudaMallocArray` 分配一维、二维存储。使用 `cuArray3DCreate` 或 `cudaMalloc3DArray` 分配三维、分层或立方体贴图存储。高度为零表示一维，深度为零表示非分层的一维或二维数组。Driver 与 Runtime 在同一 CUDA 上下文中共用数组句柄，每个数组只需调用一次 `cuArrayDestroy` 或 `cudaFreeArray` 释放。
+
+SDK 使用私有设备缓冲区保存紧密排列的数组。支持 1、2 或 4 个等宽通道，类型包括有符号及无符号的 8、16、32 位整数，以及 FP16 和 FP32。分层数组和立方体贴图支持描述符查询与数据传输。暂不支持纹理采样、表面访问、稀疏数组、延迟映射、多级纹理、压缩格式及平面格式。
+
+| 接口 | 数组横向偏移 | 复制宽度 |
+| --- | --- | --- |
+| Driver 一维、二维和三维复制 | 字节 | 字节 |
+| Runtime 一维和二维复制 | 字节 | 字节 |
+| 涉及数组的 Runtime 三维复制 | 元素 | 元素 |
+| 涉及数组的 Driver 和 Runtime 三维批量复制 | 元素 | 元素 |
+
+以字节表示的偏移和宽度必须按完整的数组元素对齐。例如，5 个像素宽的 RGBA8 区域在 `cudaMemcpy2DToArray` 中使用 20 字节，在 `cudaMemcpy3D` 中宽度填 5。`cudaPitchedPtr` 的行步幅始终以字节为单位。图重放期间须保持数组句柄有效。详见[数组回归测试](../tests/cuda_arrays.c)。
+
+<a id="batched-copies"></a>
+### 批量复制
 
 使用 `cuMemcpyBatchAsync` 或 `cudaMemcpyBatchAsync` 提交相互独立的线性复制。`attrsIdxs` 的每个元素指定一组属性的起始位置。首项必须为零，后续索引须严格递增且小于复制总数。例如，13 项复制可通过 `{0, 4, 9}` 分成三组。具有先后依赖的复制须分批提交。
 
-`cuMemcpy3DBatchAsync` 和 `cudaMemcpy3DBatchAsync` 支持指针操作数。宽度和行长以字节为单位。行长或层高为零时，分别使用复制宽度或高度。三个维度均须为正。暂不支持 CUDA 数组。请使用非传统默认流。每线程版本会把空流参数映射到当前线程的默认流。
+`cuMemcpy3DBatchAsync` 和 `cudaMemcpy3DBatchAsync` 支持指针和数组。两端都是指针时，宽度和行长以字节为单位。涉及数组时，两者以数组元素为单位。两个数组的元素大小必须相同。行长或层高为零时，分别使用复制宽度或高度。三个维度均须为正。请使用非传统默认流。每线程版本会把空流参数映射到当前线程的默认流。
 
 如果源数据由流内先前的操作生成，选择按流顺序读取。源数据的生命周期仅到调用结束时，选择调用期间读取。此模式可能等待流完成，不能用于图捕获。任意顺序模式允许延迟读取，须保留源数据直到操作完成。计算重叠标志仅为提示，当前支持的固定位置缓冲区会忽略位置提示。
 

@@ -131,7 +131,14 @@ struct CUmemoryPool_st {
     int reuse_internal_dependencies;
 };
 
+struct CUarray_st {
+    CUarray handle;
+    CUDA_ARRAY3D_DESCRIPTOR desc;
+    size_t element;
+};
+
 struct CudaAllocation {
+    struct CUarray_st *array;
     CUcontext context;
     struct CudaHostAllocation *host_owner;
     unsigned long long buffer_id;
@@ -4398,6 +4405,164 @@ CUresult cuMemAlloc_v2(CUdeviceptr *device_pointer, size_t bytes)
     return result;
 }
 
+/* Arrays use private device buffers. Only the opaque generation token crosses
+ * the API boundary. A reused buffer address must not revive a stale array. */
+static CUresult find_array(CUarray handle, struct CudaAllocation ***out)
+{
+    CUcontext context;
+    CUresult result = current_context(&context);
+    if (result != CUDA_SUCCESS)
+        return result;
+    for (struct CudaAllocation **p = &g_allocations; *p; p = &(*p)->next) {
+        if (!(*p)->array || (*p)->array->handle != handle)
+            continue;
+        if ((*p)->context != context)
+            return CUDA_ERROR_INVALID_CONTEXT;
+        *out = p;
+        return CUDA_SUCCESS;
+    }
+    return CUDA_ERROR_INVALID_HANDLE;
+}
+
+CUresult nvk_array_layout(CUarray handle, CUDA_ARRAY3D_DESCRIPTOR *desc,
+                          CUdeviceptr *address, size_t *element)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    struct CudaAllocation **link;
+    CUresult result = find_array(handle, &link);
+    if (result != CUDA_SUCCESS)
+        return result;
+    if (desc)
+        *desc = (*link)->array->desc;
+    if (address)
+        *address = (*link)->address;
+    if (element)
+        *element = (*link)->array->element;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuArray3DCreate_v2(CUarray *out, const CUDA_ARRAY3D_DESCRIPTOR *desc)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    CUcontext context;
+    CUresult result = current_context(&context);
+    if (result != CUDA_SUCCESS)
+        return result;
+    if (!out || !desc || !desc->Width ||
+        (desc->NumChannels != 1 && desc->NumChannels != 2 && desc->NumChannels != 4))
+        return CUDA_ERROR_INVALID_VALUE;
+    const bool layered = (desc->Flags & CUDA_ARRAY3D_LAYERED) != 0;
+    const bool cube = (desc->Flags & CUDA_ARRAY3D_CUBEMAP) != 0;
+    if ((layered && !desc->Depth) || (!layered && desc->Depth && !desc->Height) ||
+        (cube && (desc->Height != desc->Width || !desc->Depth || desc->Depth % 6 ||
+                  (!layered && desc->Depth != 6))))
+        return CUDA_ERROR_INVALID_VALUE;
+    if (desc->Flags & ~(CUDA_ARRAY3D_LAYERED | CUDA_ARRAY3D_CUBEMAP))
+        return CUDA_ERROR_NOT_SUPPORTED;
+    size_t component;
+    switch (desc->Format) {
+    case CU_AD_FORMAT_UNSIGNED_INT8:
+    case CU_AD_FORMAT_SIGNED_INT8: component = 1; break;
+    case CU_AD_FORMAT_UNSIGNED_INT16:
+    case CU_AD_FORMAT_SIGNED_INT16:
+    case CU_AD_FORMAT_HALF: component = 2; break;
+    case CU_AD_FORMAT_UNSIGNED_INT32:
+    case CU_AD_FORMAT_SIGNED_INT32:
+    case CU_AD_FORMAT_FLOAT: component = 4; break;
+    default: return CUDA_ERROR_NOT_SUPPORTED;
+    }
+    size_t element = component * desc->NumChannels;
+    size_t bytes = element;
+    size_t extents[] = {desc->Width, desc->Height ? desc->Height : 1,
+                        desc->Depth ? desc->Depth : 1};
+    for (unsigned i = 0; i < 3; i++) {
+        if (extents[i] > UINT32_MAX || extents[i] > SIZE_MAX / bytes)
+            return CUDA_ERROR_INVALID_VALUE;
+        bytes *= extents[i];
+    }
+    if (g_device.max_allocation && bytes > g_device.max_allocation)
+        return CUDA_ERROR_OUT_OF_MEMORY;
+    result = nvk_graph_check_context(context->handle, false);
+    if (result != CUDA_SUCCESS)
+        return result;
+    result = reap_memory_pools(NULL, 0, false, NULL);
+    if (result != CUDA_SUCCESS)
+        return result;
+    struct CUarray_st *array = calloc(1, sizeof(*array));
+    if (!array)
+        return CUDA_ERROR_OUT_OF_MEMORY;
+    array->handle = nvk_cuda_handle_token();
+    if (!array->handle) {
+        free(array);
+        return CUDA_ERROR_OUT_OF_MEMORY;
+    }
+    struct CudaAllocation *allocation;
+    result = create_device_allocation(context, bytes, &allocation);
+    if (result != CUDA_SUCCESS) {
+        free(array);
+        return result;
+    }
+    array->desc = *desc;
+    array->element = element;
+    allocation->array = array;
+    register_allocation(allocation);
+    *out = array->handle;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuArrayCreate_v2(CUarray *out, const CUDA_ARRAY_DESCRIPTOR *desc)
+{
+    if (!desc)
+        return CUDA_ERROR_INVALID_VALUE;
+    CUDA_ARRAY3D_DESCRIPTOR volume = {
+        .Width = desc->Width, .Height = desc->Height,
+        .Format = desc->Format, .NumChannels = desc->NumChannels
+    };
+    return cuArray3DCreate_v2(out, &volume);
+}
+
+CUresult cuArray3DGetDescriptor_v2(CUDA_ARRAY3D_DESCRIPTOR *out, CUarray handle)
+{
+    if (!out)
+        return CUDA_ERROR_INVALID_VALUE;
+    return nvk_array_layout(handle, out, NULL, NULL);
+}
+
+CUresult cuArrayGetDescriptor_v2(CUDA_ARRAY_DESCRIPTOR *out, CUarray handle)
+{
+    if (!out)
+        return CUDA_ERROR_INVALID_VALUE;
+    CUDA_ARRAY3D_DESCRIPTOR desc;
+    CUresult result = cuArray3DGetDescriptor_v2(&desc, handle);
+    if (result != CUDA_SUCCESS)
+        return result;
+    if (desc.Depth)
+        return CUDA_ERROR_INVALID_VALUE;
+    *out = (CUDA_ARRAY_DESCRIPTOR){desc.Width, desc.Height, desc.Format, desc.NumChannels};
+    return CUDA_SUCCESS;
+}
+
+CUresult cuArrayDestroy(CUarray handle)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    struct CudaAllocation **link;
+    CUresult result = find_array(handle, &link);
+    if (result != CUDA_SUCCESS)
+        return result;
+    struct CudaAllocation *allocation = *link;
+    result = nvk_graph_check_context(allocation->context->handle, false);
+    if (result != CUDA_SUCCESS)
+        return result;
+    char error[512] = {0};
+    if (cuda_vk_synchronize(allocation->context->vk, error, sizeof(error)) != 0)
+        return CUDA_ERROR_UNKNOWN;
+    *link = allocation->next;
+    cuda_vk_buffer_destroy(allocation->vk);
+    free(allocation->array);
+    free(allocation);
+    return CUDA_SUCCESS;
+}
+
 static CUresult get_async_allocation_context(CUcontext *context, CUstream stream)
 {
     CUresult result = require_initialized();
@@ -4556,7 +4721,7 @@ CUresult cuMemFreeAsync(CUdeviceptr address, CUstream stream)
         return nvk_graph_capture_free(capture, address);
     for (struct CudaAllocation *a = g_allocations; a; a = a->next) {
         if (a->live && a->context == context && a->address == address) {
-            if (a->module_owner || a->vmm_reserved ||
+            if (a->array || a->module_owner || a->vmm_reserved ||
                 (a->free_node_owner == a->graph_owner && a->free_node_owner))
                 return CUDA_ERROR_INVALID_VALUE;
             retire_device_allocation(a, stream);
@@ -5232,7 +5397,7 @@ CUresult cuMemFree_v2(CUdeviceptr device_pointer)
         struct CudaAllocation *allocation = *link;
         if (!allocation->live || allocation->context != context || allocation->address != device_pointer)
             continue;
-        if (allocation->module_owner || allocation->vmm_reserved)
+        if (allocation->array || allocation->module_owner || allocation->vmm_reserved)
             return CUDA_ERROR_INVALID_VALUE;
         if (allocation->pool || allocation->graph_owner) {
             if (allocation->free_node_owner == allocation->graph_owner && allocation->free_node_owner)
@@ -7573,6 +7738,7 @@ static CUresult destroy_context_resources(CUcontext context,
                 g_graph_used -= allocation->size;
         }
         cuda_vk_buffer_destroy(allocation->vk);
+        free(allocation->array);
         while (allocation->vmm_mappings) {
             struct CudaVmmMapping *mapping = allocation->vmm_mappings;
             allocation->vmm_mappings = mapping->next;

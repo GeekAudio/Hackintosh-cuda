@@ -58,6 +58,7 @@ typedef enum cudaError {
     cudaErrorNoDevice = 100,
     cudaErrorInvalidDevicePointer = 17,
     cudaErrorInvalidDevice = 101,
+    cudaErrorInvalidChannelDescriptor = 20,
     cudaErrorInvalidMemcpyDirection = 21,
     cudaErrorNotReady = 600,
     cudaErrorInvalidResourceHandle = 400,
@@ -155,6 +156,24 @@ typedef enum cudaMemcpyKind {
 /* CUDA Runtime 3D linear-memory copy parameter ABI. */
 typedef struct cudaArray *cudaArray_t;
 typedef const struct cudaArray *cudaArray_const_t;
+enum cudaChannelFormatKind {
+    cudaChannelFormatKindSigned = 0,
+    cudaChannelFormatKindUnsigned = 1,
+    cudaChannelFormatKindFloat = 2,
+    cudaChannelFormatKindNone = 3
+};
+struct cudaChannelFormatDesc {
+    int x, y, z, w;
+    enum cudaChannelFormatKind f;
+};
+#define cudaArrayDefault 0x00
+#define cudaArrayLayered 0x01
+#define cudaArraySurfaceLoadStore 0x02
+#define cudaArrayCubemap 0x04
+#define cudaArrayTextureGather 0x08
+#define cudaArrayColorAttachment 0x20
+#define cudaArraySparse 0x40
+#define cudaArrayDeferredMapping 0x80
 
 struct cudaPitchedPtr {
     void *ptr;
@@ -1092,6 +1111,36 @@ cudaError_t CUDARTAPI cudaMemcpyFromSymbol_ptds(
 #define NVK_CUDART_DEFAULT_FLAGS
 #define NVK_CUDART_DEFAULT_COUNT(value)
 #endif
+struct cudaChannelFormatDesc CUDARTAPI cudaCreateChannelDesc(
+    int x, int y, int z, int w, enum cudaChannelFormatKind f);
+cudaError_t CUDARTAPI cudaMallocArray(cudaArray_t *array, const struct cudaChannelFormatDesc *desc,
+    size_t width, size_t height NVK_CUDART_DEFAULT_COUNT(0), unsigned int flags NVK_CUDART_DEFAULT_FLAGS);
+cudaError_t CUDARTAPI cudaMalloc3DArray(cudaArray_t *array, const struct cudaChannelFormatDesc *desc,
+    struct cudaExtent extent, unsigned int flags NVK_CUDART_DEFAULT_FLAGS);
+cudaError_t CUDARTAPI cudaFreeArray(cudaArray_t array);
+cudaError_t CUDARTAPI cudaGetChannelDesc(struct cudaChannelFormatDesc *desc, cudaArray_const_t array);
+cudaError_t CUDARTAPI cudaArrayGetInfo(struct cudaChannelFormatDesc *desc, struct cudaExtent *extent,
+                                      unsigned int *flags, cudaArray_t array);
+cudaError_t CUDARTAPI cudaMemcpyToArray(cudaArray_t dst, size_t dx, size_t dy, const void *src, size_t width, enum cudaMemcpyKind kind);
+cudaError_t CUDARTAPI cudaMemcpyToArray_ptds(cudaArray_t dst, size_t dx, size_t dy, const void *src, size_t width, enum cudaMemcpyKind kind);
+cudaError_t CUDARTAPI cudaMemcpyToArrayAsync(cudaArray_t dst, size_t dx, size_t dy, const void *src, size_t width, enum cudaMemcpyKind kind, cudaStream_t stream NVK_CUDART_DEFAULT_STREAM);
+cudaError_t CUDARTAPI cudaMemcpyToArrayAsync_ptsz(cudaArray_t dst, size_t dx, size_t dy, const void *src, size_t width, enum cudaMemcpyKind kind, cudaStream_t stream NVK_CUDART_DEFAULT_STREAM);
+cudaError_t CUDARTAPI cudaMemcpyFromArray(void *dst, cudaArray_const_t src, size_t sx, size_t sy, size_t width, enum cudaMemcpyKind kind);
+cudaError_t CUDARTAPI cudaMemcpyFromArray_ptds(void *dst, cudaArray_const_t src, size_t sx, size_t sy, size_t width, enum cudaMemcpyKind kind);
+cudaError_t CUDARTAPI cudaMemcpyFromArrayAsync(void *dst, cudaArray_const_t src, size_t sx, size_t sy, size_t width, enum cudaMemcpyKind kind, cudaStream_t stream NVK_CUDART_DEFAULT_STREAM);
+cudaError_t CUDARTAPI cudaMemcpyFromArrayAsync_ptsz(void *dst, cudaArray_const_t src, size_t sx, size_t sy, size_t width, enum cudaMemcpyKind kind, cudaStream_t stream NVK_CUDART_DEFAULT_STREAM);
+cudaError_t CUDARTAPI cudaMemcpyArrayToArray(cudaArray_t dst, size_t dx, size_t dy, cudaArray_const_t src, size_t sx, size_t sy, size_t width, enum cudaMemcpyKind kind NVK_CUDART_DEFAULT_COUNT(cudaMemcpyDeviceToDevice));
+cudaError_t CUDARTAPI cudaMemcpyArrayToArray_ptds(cudaArray_t dst, size_t dx, size_t dy, cudaArray_const_t src, size_t sx, size_t sy, size_t width, enum cudaMemcpyKind kind NVK_CUDART_DEFAULT_COUNT(cudaMemcpyDeviceToDevice));
+cudaError_t CUDARTAPI cudaMemcpy2DToArray(cudaArray_t dst, size_t dx, size_t dy, const void *src, size_t spitch, size_t width, size_t height, enum cudaMemcpyKind kind);
+cudaError_t CUDARTAPI cudaMemcpy2DToArray_ptds(cudaArray_t dst, size_t dx, size_t dy, const void *src, size_t spitch, size_t width, size_t height, enum cudaMemcpyKind kind);
+cudaError_t CUDARTAPI cudaMemcpy2DToArrayAsync(cudaArray_t dst, size_t dx, size_t dy, const void *src, size_t spitch, size_t width, size_t height, enum cudaMemcpyKind kind, cudaStream_t stream NVK_CUDART_DEFAULT_STREAM);
+cudaError_t CUDARTAPI cudaMemcpy2DToArrayAsync_ptsz(cudaArray_t dst, size_t dx, size_t dy, const void *src, size_t spitch, size_t width, size_t height, enum cudaMemcpyKind kind, cudaStream_t stream NVK_CUDART_DEFAULT_STREAM);
+cudaError_t CUDARTAPI cudaMemcpy2DFromArray(void *dst, size_t dpitch, cudaArray_const_t src, size_t sx, size_t sy, size_t width, size_t height, enum cudaMemcpyKind kind);
+cudaError_t CUDARTAPI cudaMemcpy2DFromArray_ptds(void *dst, size_t dpitch, cudaArray_const_t src, size_t sx, size_t sy, size_t width, size_t height, enum cudaMemcpyKind kind);
+cudaError_t CUDARTAPI cudaMemcpy2DFromArrayAsync(void *dst, size_t dpitch, cudaArray_const_t src, size_t sx, size_t sy, size_t width, size_t height, enum cudaMemcpyKind kind, cudaStream_t stream NVK_CUDART_DEFAULT_STREAM);
+cudaError_t CUDARTAPI cudaMemcpy2DFromArrayAsync_ptsz(void *dst, size_t dpitch, cudaArray_const_t src, size_t sx, size_t sy, size_t width, size_t height, enum cudaMemcpyKind kind, cudaStream_t stream NVK_CUDART_DEFAULT_STREAM);
+cudaError_t CUDARTAPI cudaMemcpy2DArrayToArray(cudaArray_t dst, size_t dx, size_t dy, cudaArray_const_t src, size_t sx, size_t sy, size_t width, size_t height, enum cudaMemcpyKind kind NVK_CUDART_DEFAULT_COUNT(cudaMemcpyDeviceToDevice));
+cudaError_t CUDARTAPI cudaMemcpy2DArrayToArray_ptds(cudaArray_t dst, size_t dx, size_t dy, cudaArray_const_t src, size_t sx, size_t sy, size_t width, size_t height, enum cudaMemcpyKind kind NVK_CUDART_DEFAULT_COUNT(cudaMemcpyDeviceToDevice));
 cudaError_t CUDARTAPI cudaMemcpy2D(void *destination, size_t destination_pitch,
                                   const void *source, size_t source_pitch,
                                   size_t width, size_t height, cudaMemcpyKind kind);
@@ -1549,6 +1598,16 @@ cudaError_t CUDARTAPI cudaGetDriverEntryPointByVersion_ptsz(
 #define cudaMemcpyToSymbol cudaMemcpyToSymbol_ptds
 #define cudaMemcpyFromSymbol cudaMemcpyFromSymbol_ptds
 #define cudaMemcpyAsync cudaMemcpyAsync_ptsz
+#define cudaMemcpyToArray cudaMemcpyToArray_ptds
+#define cudaMemcpyToArrayAsync cudaMemcpyToArrayAsync_ptsz
+#define cudaMemcpyFromArray cudaMemcpyFromArray_ptds
+#define cudaMemcpyFromArrayAsync cudaMemcpyFromArrayAsync_ptsz
+#define cudaMemcpyArrayToArray cudaMemcpyArrayToArray_ptds
+#define cudaMemcpy2DToArray cudaMemcpy2DToArray_ptds
+#define cudaMemcpy2DToArrayAsync cudaMemcpy2DToArrayAsync_ptsz
+#define cudaMemcpy2DFromArray cudaMemcpy2DFromArray_ptds
+#define cudaMemcpy2DFromArrayAsync cudaMemcpy2DFromArrayAsync_ptsz
+#define cudaMemcpy2DArrayToArray cudaMemcpy2DArrayToArray_ptds
 #define cudaMemcpyBatchAsync cudaMemcpyBatchAsync_ptsz
 #define cudaMemcpy3DBatchAsync cudaMemcpy3DBatchAsync_ptsz
 #define cudaMemcpyToSymbolAsync cudaMemcpyToSymbolAsync_ptsz

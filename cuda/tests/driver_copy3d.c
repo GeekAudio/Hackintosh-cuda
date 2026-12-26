@@ -229,7 +229,7 @@ int main(void)
     invalid.dstDevice = device_a;
     invalid.dstPitch = DEVICE_A_PITCH;
     invalid.dstHeight = DEVICE_HEIGHT;
-    EXPECT(cuMemcpy3D(&invalid), CUDA_ERROR_NOT_SUPPORTED);
+    EXPECT(cuMemcpy3D(&invalid), CUDA_ERROR_INVALID_HANDLE);
     unsigned char array_reject_sentinel = 0;
     CHECK(cuMemcpyDtoH(&array_reject_sentinel,
                        device_a + DEVICE_A_PITCH + invalid.dstXInBytes, 1));

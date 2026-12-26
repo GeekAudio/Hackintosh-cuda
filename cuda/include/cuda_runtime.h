@@ -86,6 +86,26 @@ inline cudaError_t cudaFuncGetAttributes(struct cudaFuncAttributes *attributes, 
     return ::cudaFuncGetAttributes(attributes, reinterpret_cast<const void *>(function));
 }
 
+#ifndef __CHANNEL_DESCRIPTOR_H__
+template <class T> inline cudaChannelFormatDesc cudaCreateChannelDesc()
+{
+    return ::cudaCreateChannelDesc(0, 0, 0, 0, cudaChannelFormatKindNone);
+}
+#define NVK_CUDA_CHANNEL(T, kind) \
+    template <> inline cudaChannelFormatDesc cudaCreateChannelDesc<T>() { \
+        return ::cudaCreateChannelDesc(sizeof(T) * 8, 0, 0, 0, kind); \
+    }
+NVK_CUDA_CHANNEL(char, cudaChannelFormatKindSigned)
+NVK_CUDA_CHANNEL(signed char, cudaChannelFormatKindSigned)
+NVK_CUDA_CHANNEL(unsigned char, cudaChannelFormatKindUnsigned)
+NVK_CUDA_CHANNEL(short, cudaChannelFormatKindSigned)
+NVK_CUDA_CHANNEL(unsigned short, cudaChannelFormatKindUnsigned)
+NVK_CUDA_CHANNEL(int, cudaChannelFormatKindSigned)
+NVK_CUDA_CHANNEL(unsigned int, cudaChannelFormatKindUnsigned)
+NVK_CUDA_CHANNEL(float, cudaChannelFormatKindFloat)
+#undef NVK_CUDA_CHANNEL
+#endif
+
 template <class T>
 inline cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessor(
     int *numBlocks, T function, int blockSize, size_t dynamicSharedMemoryBytes)

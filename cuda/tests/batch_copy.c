@@ -251,7 +251,8 @@ static void volume(CUstream stream)
     CHECK(fail == 1);
     write[1].extent.depth = D;
     write[1].dst.type = CU_MEMCPY_OPERAND_TYPE_ARRAY;
-    EXPECT(cuMemcpy3DBatchAsync(2, write, &fail, 0, stream), CUDA_ERROR_NOT_SUPPORTED);
+    write[1].dst.op.array.array = (CUarray)(uintptr_t)1;
+    EXPECT(cuMemcpy3DBatchAsync(2, write, &fail, 0, stream), CUDA_ERROR_INVALID_HANDLE);
     CHECK(fail == 1);
     DR(cuMemFree(p));
     puts("PASS packed and pitched 3D batch round trip, slice padding, invalid extents and operands");

@@ -383,6 +383,8 @@ required_build_files=(
     driver_unified_copy_ptds
     batch_copy
     batch_copy_ptds
+    cuda_arrays
+    cuda_arrays_ptds
     runtime_graph_dependencies
     nvrtc_compile_run
     nvrtc_extended_abi
@@ -981,6 +983,7 @@ copy_source cuda/tests/driver_vmm.c tests/driver_vmm.c
 copy_source cuda/tests/pointer_attributes.c tests/pointer_attributes.c
 copy_source cuda/tests/driver_unified_copy.c tests/driver_unified_copy.c
 copy_source cuda/tests/batch_copy.c tests/batch_copy.c
+copy_source cuda/tests/cuda_arrays.c tests/cuda_arrays.c
 copy_source cuda/tests/runtime_graph_dependencies.c tests/runtime_graph_dependencies.c
 copy_source cuda/tests/device_reset.c tests/device_reset.c
 copy_source cuda/tests/nvrtc_compile_run.c tests/nvrtc_compile_run.c
@@ -3649,6 +3652,8 @@ for relative_file in \
     bin/driver_unified_copy_ptds \
     bin/batch_copy \
     bin/batch_copy_ptds \
+    bin/cuda_arrays \
+    bin/cuda_arrays_ptds \
     bin/runtime_graph_dependencies \
     bin/cuda_graph \
     bin/stream_capture_dependencies_cpu \
@@ -4241,6 +4246,7 @@ for relative_file in \
     tests/pointer_attributes.c \
     tests/driver_unified_copy.c \
     tests/batch_copy.c \
+    tests/cuda_arrays.c \
     tests/runtime_graph_dependencies.c \
     tests/cuda_graph.c \
     tests/stream_capture_dependencies_cpu.c \

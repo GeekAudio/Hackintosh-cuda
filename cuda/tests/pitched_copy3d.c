@@ -202,7 +202,7 @@ int main(void)
     struct cudaMemcpy3DParms invalid = copy;
     invalid.srcPtr = make_cudaPitchedPtr(NULL, 0, 0, 0);
     invalid.srcArray = (cudaArray_t)(uintptr_t)1;
-    EXPECT(cudaMemcpy3D(&invalid), cudaErrorNotSupported);
+    EXPECT(cudaMemcpy3D(&invalid), cudaErrorInvalidResourceHandle);
     invalid.srcArray = NULL;
     EXPECT(cudaMemcpy3D(&invalid), cudaErrorInvalidValue);
 
@@ -227,6 +227,6 @@ int main(void)
     CHECK(cudaStreamDestroy(stream));
     CHECK(cudaFree(device_b.ptr));
     CHECK(cudaFree(device_a.ptr));
-    puts("PASS cudaMalloc3D, pitched linear cudaMemcpy3D sync/async, PTDS symbols, offsets, bounds, and array rejection");
+    puts("PASS cudaMalloc3D, pitched linear cudaMemcpy3D sync/async, PTDS symbols, offsets, bounds, and invalid array handle rejection");
     return 0;
 }

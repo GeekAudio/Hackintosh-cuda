@@ -3862,7 +3862,8 @@ static CUresult replay_node(const GraphNode *node, CUstream stream, bool auto_fr
     if (node->type == CU_GRAPH_NODE_TYPE_MEMCPY) {
         const CUDA_MEMCPY3D *copy = &node->command.copy;
         // Captured linear copies have no offsets and need no pitched preflight.
-        if (copy->Height == 1 && copy->Depth == 1 && !copy->srcXInBytes && !copy->srcY &&
+        if (copy->srcMemoryType != CU_MEMORYTYPE_ARRAY && copy->dstMemoryType != CU_MEMORYTYPE_ARRAY &&
+            copy->Height == 1 && copy->Depth == 1 && !copy->srcXInBytes && !copy->srcY &&
             !copy->srcZ && !copy->dstXInBytes && !copy->dstY && !copy->dstZ) {
             if (copy->srcMemoryType == CU_MEMORYTYPE_DEVICE && copy->dstMemoryType == CU_MEMORYTYPE_DEVICE)
                 return cuMemcpyDtoDAsync_v2(copy->dstDevice, copy->srcDevice, copy->WidthInBytes, stream);

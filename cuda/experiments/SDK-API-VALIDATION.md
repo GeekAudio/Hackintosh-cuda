@@ -2233,9 +2233,15 @@ On the RTX 3080, [driver_unified_copy.c](../tests/driver_unified_copy.c) ran wit
 
 A five-node graph copied two inputs, added 257 pairs on the GPU and copied the results through a second device buffer. Three replays with different inputs matched all 771 sums and both guard words. A separate graph ordered a pinned host copy before upload and download. Executable updates preserved the original copy direction. The [VMM regression](../tests/driver_vmm.c) checked cross-page transfers and revoked access. These operations use address classification. Both unified-addressing capability queries return zero because the GPU still needs explicit aliases for host buffers.
 
+### CUDA array storage and transfers
+
+The [array test](../tests/cuda_arrays.c) ran on an RTX 3080 with both SDK and NVIDIA CUDA 12.9 headers in legacy and per-thread default-stream builds. It checks 24 combinations of format and channel count, including cross-API creation, queries and release. It also checks layered and cubemap dimensions, context ownership and invalidated handles.
+
+Two array inputs supplied a vector-add kernel through device buffers. All 257 sums and both guard words matched. FP16x4 pitched copies preserved padding. Three graph replays retained 3D array handles and converted correctly between Driver byte offsets and Runtime element offsets. Reallocating storage after array destruction did not make the old graph valid. The RGBA8 batch test covers pointer and array endpoints, row lengths in elements, and an invalid second item that leaves both destinations untouched.
+
 ### Driver and Runtime batch copies
 
-The [batch client](../tests/batch_copy.c) ran on an RTX 3080 with the SDK headers and NVIDIA CUDA 12.9 headers, each in legacy and per-thread default-stream mode. It verifies the 24-byte attributes, 40-byte operands, 112-byte 3D operations and the CUDA 12.8 entry-point lookup boundary. Both the Driver and Runtime paths accept pointer operands. The array operand path returns an unsupported status.
+The [batch client](../tests/batch_copy.c) ran on an RTX 3080 with the SDK headers and NVIDIA CUDA 12.9 headers, each in legacy and per-thread default-stream mode. It verifies the 24-byte attributes, 40-byte operands, 112-byte 3D operations and the CUDA 12.8 entry-point lookup boundary. The 3D batch entry points accept pointers and dense arrays.
 
 The client submits 13 independent copies across three attribute groups. It verifies ordering after a host callback, event dependencies, immediate reuse of short-lived source buffers, and an invalid final item that leaves every destination unchanged. Two pitched 3D volumes round-trip with row and slice guards. A four-node graph captures a two-item Runtime upload, a vector kernel and a Driver 3D readback. Three replays after descriptor storage is cleared produce 771 correct sums with both guards intact. During-call source reads invalidate capture because deferred replay cannot satisfy the source lifetime.
 
@@ -2246,7 +2252,7 @@ linear row-copy implementation and have separate default-stream ABI symbols.
 RTX 3080 tests built with official CUDA 12.9 headers exercise byte and row
 offsets, padded host/device copies, the 3020 lookup boundary, PTDS/PTSZ
 resolution and rejection guards. Linear `CU_MEMORYTYPE_UNIFIED` endpoints
-are supported. CUDA arrays remain unsupported. [ABI and hardware test](../tests/driver_copy2d.c)
+and dense array endpoints are supported. [ABI and hardware test](../tests/driver_copy2d.c)
 
 ### CUDA Driver 16-bit and 32-bit fills
 
@@ -2265,15 +2271,15 @@ support pitched linear host/device storage and byte/row/slice offsets. RTX 3080
 tests built with the NVIDIA 12.9 Driver header exercise the canonical and
 per-thread default streams, pinned asynchronous transfers, all four direction
 pairs, padding guards and rejection before writes when a virtual-memory row is
-unmapped. Either linear endpoint may use `CU_MEMORYTYPE_UNIFIED`. CUDA
-arrays and nonzero LOD remain unsupported. [ABI and hardware test](../tests/driver_copy3d.c)
+unmapped. Either linear endpoint may use `CU_MEMORYTYPE_UNIFIED`. Dense
+arrays support LOD zero. [ABI and hardware test](../tests/driver_copy3d.c)
 
 ### CUDA Runtime 3D memory
 
 `cudaMalloc3D`, `cudaMemcpy3D`, and `cudaMemcpy3DAsync` accept pitched
 linear memory, including inferred copy directions, 3D offsets, and the
 per-thread default-stream entry points. RTX 3080 regressions verify
-synchronous and asynchronous copies, bounds, and CUDA array rejection in
+synchronous and asynchronous copies, bounds, and invalid array handles in
 both default-stream modes. [Hardware test](../tests/pitched_copy3d.c)
 
 `cudaMemset2D`, `cudaMemset3D`, their asynchronous and per-thread variants,

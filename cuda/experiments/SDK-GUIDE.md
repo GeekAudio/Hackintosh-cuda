@@ -144,11 +144,26 @@ For a pitched transfer, set either memory type to `CU_MEMORYTYPE_UNIFIED` and pu
 
 This SDK supports copy direction inference on its own allocations. A kernel accessing pinned storage still needs the device alias from `cuMemHostGetDevicePointer`. The Driver and Runtime unified-addressing attributes report zero. Managed allocation and transparent migration are unavailable. [NVIDIA memory management](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__MEM.html)
 
-### Batched pointer copies
+### CUDA arrays
+
+Use `cuArrayCreate` or `cudaMallocArray` for 1D and 2D storage. Use `cuArray3DCreate` or `cudaMalloc3DArray` for volumes, layers and cubemap faces. A zero height denotes 1D storage and a zero depth denotes a non-layered 1D or 2D allocation. The Driver and Runtime share the same opaque handles in a CUDA context. Release each array once with `cuArrayDestroy` or `cudaFreeArray`.
+
+The SDK stores dense arrays in private device buffers. It accepts one, two or four equal-width channels of signed or unsigned 8-, 16- or 32-bit integers, FP16 or FP32. Layered arrays and cubemaps support descriptor queries and transfers. Texture sampling, surface access, sparse and deferred arrays, mipmaps, compressed formats and planar formats remain unsupported.
+
+| API | Horizontal offset on an array | Copy width |
+| --- | --- | --- |
+| Driver 1D, 2D and 3D copies | Bytes | Bytes |
+| Runtime 1D and 2D copies | Bytes | Bytes |
+| Runtime 3D copies with an array | Elements | Elements |
+| Driver and Runtime 3D batches with an array | Elements | Elements |
+
+Byte offsets and widths must cover whole array elements. For example, an RGBA8 region five pixels wide uses 20 bytes in `cudaMemcpy2DToArray` and a width of 5 in `cudaMemcpy3D`. A pointer's pitch in `cudaPitchedPtr` is always in bytes. Keep array handles alive through every graph replay. See the [array regression](../tests/cuda_arrays.c).
+
+### Batched copies
 
 Use `cuMemcpyBatchAsync` or `cudaMemcpyBatchAsync` for independent linear copies. A group starts at each entry of `attrsIdxs`. The first index must be zero, and subsequent indices must increase and stay below the copy count. For example, indices `{0, 4, 9}` select three groups for a batch of 13 copies. Do not put dependent copies in the same batch.
 
-`cuMemcpy3DBatchAsync` and `cudaMemcpy3DBatchAsync` accept pointer operands. Width and row length are measured in bytes. A zero row length or layer height selects the matching extent. All three dimensions must be positive. CUDA array operands are unsupported. Use a non-legacy stream. The per-thread variants map a null stream to the per-thread default.
+`cuMemcpy3DBatchAsync` and `cudaMemcpy3DBatchAsync` accept pointers and arrays. With two pointers, width and row length are measured in bytes. With an array, both use the array element size. Two arrays must have the same element size. A zero row length or layer height selects the matching extent. All three dimensions must be positive. Use a non-legacy stream. The per-thread variants map a null stream to the per-thread default.
 
 Choose stream order when a prior operation produces the source. For a short-lived source, use the during-call order to complete all reads before return. This mode may wait for the stream and cannot be captured. The any-order option permits deferred reads, so keep the source alive through completion. The overlap flag is a hint. Location hints are ignored for the supported fixed-location buffers.
 

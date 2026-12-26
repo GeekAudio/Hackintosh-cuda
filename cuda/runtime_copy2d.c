@@ -651,6 +651,297 @@ static cudaError_t validate_pitched_3d_region(
     return cudaSuccess;
 }
 
+/* Driver widths and X offsets are bytes. Runtime 3D widths and array X
+ * offsets are elements. Pointer offsets and 1D/2D calls always use bytes. */
+static cudaError_t array_copy_params(const struct cudaMemcpy3DParms *input, bool byte_units,
+                                      CUDA_MEMCPY3D *copy)
+{
+    if (!!input->srcArray == !!input->srcPtr.ptr ||
+        !!input->dstArray == !!input->dstPtr.ptr ||
+        (!input->srcArray && !input->dstArray))
+        return cudaErrorInvalidValue;
+    if (input->kind < cudaMemcpyHostToHost || input->kind > cudaMemcpyDefault)
+        return cudaErrorInvalidMemcpyDirection;
+    struct cudaMemcpy3DParms p = *input;
+    size_t element = 1;
+    cudaError_t status = nvkRuntimeArrayElement(p.srcArray ? p.srcArray : p.dstArray, &element);
+    if (status != cudaSuccess)
+        return status;
+    if (!byte_units) {
+        if (p.extent.width > SIZE_MAX / element ||
+            (p.srcArray && p.srcPos.x > SIZE_MAX / element) ||
+            (p.dstArray && p.dstPos.x > SIZE_MAX / element))
+            return cudaErrorInvalidValue;
+        p.extent.width *= element;
+        if (p.srcArray)
+            p.srcPos.x *= element;
+        if (p.dstArray)
+            p.dstPos.x *= element;
+    }
+    RuntimeCopyPointerInfo src = {.type = RUNTIME_COPY_DEVICE};
+    RuntimeCopyPointerInfo dst = {.type = RUNTIME_COPY_DEVICE};
+    uintptr_t start;
+    size_t stride;
+    if (!p.srcArray) {
+        status = validate_pitched_3d_region(&p.srcPtr, &p.srcPos, &p.extent, &start, &stride);
+        if (status == cudaSuccess)
+            status = nvkRuntimeClassifyCopyPointer((const void *)start, &src);
+    } else if (!p.dstArray) {
+        status = validate_pitched_3d_region(&p.dstPtr, &p.dstPos, &p.extent, &start, &stride);
+        if (status == cudaSuccess)
+            status = nvkRuntimeClassifyCopyPointer((const void *)start, &dst);
+    }
+    if (status == cudaSuccess)
+        status = nvkRuntimeResolveCopyKind(&dst, &src, &p.kind);
+    if (status != cudaSuccess)
+        return status;
+    *copy = driver_copy_params(&p, p.kind);
+    if (p.srcArray) {
+        copy->srcMemoryType = CU_MEMORYTYPE_ARRAY;
+        copy->srcArray = (CUarray)p.srcArray;
+    }
+    if (p.dstArray) {
+        copy->dstMemoryType = CU_MEMORYTYPE_ARRAY;
+        copy->dstArray = (CUarray)p.dstArray;
+    }
+    return cudaSuccess;
+}
+
+static cudaError_t array_transfer(const struct cudaMemcpy3DParms *p, bool byte_units,
+                                   bool async, cudaStream_t stream)
+{
+    if (!p->extent.width || !p->extent.height || !p->extent.depth)
+        return cudaSuccess;
+    CUDA_MEMCPY3D copy;
+    cudaError_t status = array_copy_params(p, byte_units, &copy);
+    if (status != cudaSuccess)
+        return return_error(status);
+    if (async)
+        return driver_error(cuMemcpy3DAsync_v2(&copy, stream));
+    return driver_error(stream == cudaStreamPerThread
+        ? cuMemcpy3D_v2_ptds(&copy) : cuMemcpy3D_v2(&copy));
+}
+
+cudaError_t CUDARTAPI cudaMemcpyToArray(cudaArray_t dst, size_t dx, size_t dy,
+    const void *src,
+    size_t width,
+    enum cudaMemcpyKind kind)
+{
+    return cudaMemcpy2DToArray(dst, dx, dy, src, width,
+        width, 1, kind);
+}
+
+cudaError_t CUDARTAPI cudaMemcpyToArray_ptds(cudaArray_t dst, size_t dx, size_t dy,
+    const void *src,
+    size_t width,
+    enum cudaMemcpyKind kind)
+{
+    return cudaMemcpy2DToArray_ptds(dst, dx, dy, src, width,
+        width, 1, kind);
+}
+
+cudaError_t CUDARTAPI cudaMemcpyToArrayAsync(cudaArray_t dst, size_t dx, size_t dy,
+    const void *src,
+    size_t width,
+    enum cudaMemcpyKind kind, cudaStream_t stream)
+{
+    return cudaMemcpy2DToArrayAsync(dst, dx, dy, src, width,
+        width, 1, kind, stream);
+}
+
+cudaError_t CUDARTAPI cudaMemcpyToArrayAsync_ptsz(cudaArray_t dst, size_t dx, size_t dy,
+    const void *src,
+    size_t width,
+    enum cudaMemcpyKind kind, cudaStream_t stream)
+{
+    return cudaMemcpy2DToArrayAsync_ptsz(dst, dx, dy, src, width,
+        width, 1, kind, stream);
+}
+
+cudaError_t CUDARTAPI cudaMemcpyFromArray(void *dst,
+    cudaArray_const_t src, size_t sx, size_t sy,
+    size_t width,
+    enum cudaMemcpyKind kind)
+{
+    return cudaMemcpy2DFromArray(dst, width, src, sx, sy,
+        width, 1, kind);
+}
+
+cudaError_t CUDARTAPI cudaMemcpyFromArray_ptds(void *dst,
+    cudaArray_const_t src, size_t sx, size_t sy,
+    size_t width,
+    enum cudaMemcpyKind kind)
+{
+    return cudaMemcpy2DFromArray_ptds(dst, width, src, sx, sy,
+        width, 1, kind);
+}
+
+cudaError_t CUDARTAPI cudaMemcpyFromArrayAsync(void *dst,
+    cudaArray_const_t src, size_t sx, size_t sy,
+    size_t width,
+    enum cudaMemcpyKind kind, cudaStream_t stream)
+{
+    return cudaMemcpy2DFromArrayAsync(dst, width, src, sx, sy,
+        width, 1, kind, stream);
+}
+
+cudaError_t CUDARTAPI cudaMemcpyFromArrayAsync_ptsz(void *dst,
+    cudaArray_const_t src, size_t sx, size_t sy,
+    size_t width,
+    enum cudaMemcpyKind kind, cudaStream_t stream)
+{
+    return cudaMemcpy2DFromArrayAsync_ptsz(dst, width, src, sx, sy,
+        width, 1, kind, stream);
+}
+
+cudaError_t CUDARTAPI cudaMemcpyArrayToArray(cudaArray_t dst, size_t dx, size_t dy,
+    cudaArray_const_t src, size_t sx, size_t sy,
+    size_t width,
+    enum cudaMemcpyKind kind)
+{
+    return cudaMemcpy2DArrayToArray(dst, dx, dy, src, sx, sy,
+        width, 1, kind);
+}
+
+cudaError_t CUDARTAPI cudaMemcpyArrayToArray_ptds(cudaArray_t dst, size_t dx, size_t dy,
+    cudaArray_const_t src, size_t sx, size_t sy,
+    size_t width,
+    enum cudaMemcpyKind kind)
+{
+    return cudaMemcpy2DArrayToArray_ptds(dst, dx, dy, src, sx, sy,
+        width, 1, kind);
+}
+
+cudaError_t CUDARTAPI cudaMemcpy2DToArray(cudaArray_t dst, size_t dx, size_t dy,
+    const void *src, size_t spitch,
+    size_t width, size_t height,
+    enum cudaMemcpyKind kind)
+{
+    const struct cudaMemcpy3DParms p = {
+        .srcPtr = {(void *)src, spitch, spitch, height},
+        .dstArray = dst, .dstPos = {dx, dy, 0},
+        .extent = {width, height, 1}, .kind = kind
+    };
+    return array_transfer(&p, true, false, cudaStreamLegacy);
+}
+
+cudaError_t CUDARTAPI cudaMemcpy2DToArray_ptds(cudaArray_t dst, size_t dx, size_t dy,
+    const void *src, size_t spitch,
+    size_t width, size_t height,
+    enum cudaMemcpyKind kind)
+{
+    const struct cudaMemcpy3DParms p = {
+        .srcPtr = {(void *)src, spitch, spitch, height},
+        .dstArray = dst, .dstPos = {dx, dy, 0},
+        .extent = {width, height, 1}, .kind = kind
+    };
+    return array_transfer(&p, true, false, cudaStreamPerThread);
+}
+
+cudaError_t CUDARTAPI cudaMemcpy2DToArrayAsync(cudaArray_t dst, size_t dx, size_t dy,
+    const void *src, size_t spitch,
+    size_t width, size_t height,
+    enum cudaMemcpyKind kind, cudaStream_t stream)
+{
+    const struct cudaMemcpy3DParms p = {
+        .srcPtr = {(void *)src, spitch, spitch, height},
+        .dstArray = dst, .dstPos = {dx, dy, 0},
+        .extent = {width, height, 1}, .kind = kind
+    };
+    return array_transfer(&p, true, true, stream ? stream : cudaStreamLegacy);
+}
+
+cudaError_t CUDARTAPI cudaMemcpy2DToArrayAsync_ptsz(cudaArray_t dst, size_t dx, size_t dy,
+    const void *src, size_t spitch,
+    size_t width, size_t height,
+    enum cudaMemcpyKind kind, cudaStream_t stream)
+{
+    const struct cudaMemcpy3DParms p = {
+        .srcPtr = {(void *)src, spitch, spitch, height},
+        .dstArray = dst, .dstPos = {dx, dy, 0},
+        .extent = {width, height, 1}, .kind = kind
+    };
+    return array_transfer(&p, true, true, stream ? stream : cudaStreamPerThread);
+}
+
+cudaError_t CUDARTAPI cudaMemcpy2DFromArray(void *dst, size_t dpitch,
+    cudaArray_const_t src, size_t sx, size_t sy,
+    size_t width, size_t height,
+    enum cudaMemcpyKind kind)
+{
+    const struct cudaMemcpy3DParms p = {
+        .srcArray = (cudaArray_t)src, .srcPos = {sx, sy, 0},
+        .dstPtr = {dst, dpitch, dpitch, height},
+        .extent = {width, height, 1}, .kind = kind
+    };
+    return array_transfer(&p, true, false, cudaStreamLegacy);
+}
+
+cudaError_t CUDARTAPI cudaMemcpy2DFromArray_ptds(void *dst, size_t dpitch,
+    cudaArray_const_t src, size_t sx, size_t sy,
+    size_t width, size_t height,
+    enum cudaMemcpyKind kind)
+{
+    const struct cudaMemcpy3DParms p = {
+        .srcArray = (cudaArray_t)src, .srcPos = {sx, sy, 0},
+        .dstPtr = {dst, dpitch, dpitch, height},
+        .extent = {width, height, 1}, .kind = kind
+    };
+    return array_transfer(&p, true, false, cudaStreamPerThread);
+}
+
+cudaError_t CUDARTAPI cudaMemcpy2DFromArrayAsync(void *dst, size_t dpitch,
+    cudaArray_const_t src, size_t sx, size_t sy,
+    size_t width, size_t height,
+    enum cudaMemcpyKind kind, cudaStream_t stream)
+{
+    const struct cudaMemcpy3DParms p = {
+        .srcArray = (cudaArray_t)src, .srcPos = {sx, sy, 0},
+        .dstPtr = {dst, dpitch, dpitch, height},
+        .extent = {width, height, 1}, .kind = kind
+    };
+    return array_transfer(&p, true, true, stream ? stream : cudaStreamLegacy);
+}
+
+cudaError_t CUDARTAPI cudaMemcpy2DFromArrayAsync_ptsz(void *dst, size_t dpitch,
+    cudaArray_const_t src, size_t sx, size_t sy,
+    size_t width, size_t height,
+    enum cudaMemcpyKind kind, cudaStream_t stream)
+{
+    const struct cudaMemcpy3DParms p = {
+        .srcArray = (cudaArray_t)src, .srcPos = {sx, sy, 0},
+        .dstPtr = {dst, dpitch, dpitch, height},
+        .extent = {width, height, 1}, .kind = kind
+    };
+    return array_transfer(&p, true, true, stream ? stream : cudaStreamPerThread);
+}
+
+cudaError_t CUDARTAPI cudaMemcpy2DArrayToArray(cudaArray_t dst, size_t dx, size_t dy,
+    cudaArray_const_t src, size_t sx, size_t sy,
+    size_t width, size_t height,
+    enum cudaMemcpyKind kind)
+{
+    const struct cudaMemcpy3DParms p = {
+        .srcArray = (cudaArray_t)src, .srcPos = {sx, sy, 0},
+        .dstArray = dst, .dstPos = {dx, dy, 0},
+        .extent = {width, height, 1}, .kind = kind
+    };
+    return array_transfer(&p, true, false, cudaStreamLegacy);
+}
+
+cudaError_t CUDARTAPI cudaMemcpy2DArrayToArray_ptds(cudaArray_t dst, size_t dx, size_t dy,
+    cudaArray_const_t src, size_t sx, size_t sy,
+    size_t width, size_t height,
+    enum cudaMemcpyKind kind)
+{
+    const struct cudaMemcpy3DParms p = {
+        .srcArray = (cudaArray_t)src, .srcPos = {sx, sy, 0},
+        .dstArray = dst, .dstPos = {dx, dy, 0},
+        .extent = {width, height, 1}, .kind = kind
+    };
+    return array_transfer(&p, true, false, cudaStreamPerThread);
+}
+
 cudaError_t nvkRuntimePrepareGraphCopy(const struct cudaMemcpy3DParms *params,
                                       CUDA_MEMCPY3D *copy)
 {
@@ -659,7 +950,7 @@ cudaError_t nvkRuntimePrepareGraphCopy(const struct cudaMemcpy3DParms *params,
     if (params->kind < cudaMemcpyHostToHost || params->kind > cudaMemcpyDefault)
         return cudaErrorInvalidMemcpyDirection;
     if (params->srcArray || params->dstArray)
-        return cudaErrorNotSupported;
+        return array_copy_params(params, false, copy);
 
     uintptr_t source_start, destination_start;
     size_t plane_stride;
@@ -736,8 +1027,15 @@ cudaError_t CUDARTAPI cudaGraphMemcpyNodeGetParams(
     CUresult result = cuGraphMemcpyNodeGetParams(node, &copy);
     if (result != CUDA_SUCCESS)
         return driver_error(result);
-    const bool source_device = copy.srcMemoryType == CU_MEMORYTYPE_DEVICE;
-    const bool destination_device = copy.dstMemoryType == CU_MEMORYTYPE_DEVICE;
+    const bool source_device = copy.srcMemoryType != CU_MEMORYTYPE_HOST;
+    const bool destination_device = copy.dstMemoryType != CU_MEMORYTYPE_HOST;
+    size_t element = 1;
+    if (copy.srcArray || copy.dstArray) {
+        status = nvkRuntimeArrayElement((cudaArray_t)(copy.srcArray ? copy.srcArray : copy.dstArray),
+                                        &element);
+        if (status != cudaSuccess)
+            return return_error(status);
+    }
     const cudaMemcpyKind kind = source_device
         ? (destination_device ? cudaMemcpyDeviceToDevice : cudaMemcpyDeviceToHost)
         : (destination_device ? cudaMemcpyHostToDevice : cudaMemcpyHostToHost);
@@ -748,9 +1046,19 @@ cudaError_t CUDARTAPI cudaGraphMemcpyNodeGetParams(
         .dstPtr = {destination_device ? (void *)(uintptr_t)copy.dstDevice : copy.dstHost,
                    copy.dstPitch, copy.dstPitch, copy.dstHeight ? copy.dstHeight : copy.dstY + copy.Height},
         .dstPos = {copy.dstXInBytes, copy.dstY, copy.dstZ},
-        .extent = {copy.WidthInBytes, copy.Height, copy.Depth},
+        .extent = {copy.WidthInBytes / element, copy.Height, copy.Depth},
         .kind = kind
     };
+    if (copy.srcArray) {
+        params->srcPtr = (struct cudaPitchedPtr){0};
+        params->srcArray = (cudaArray_t)copy.srcArray;
+        params->srcPos.x /= element;
+    }
+    if (copy.dstArray) {
+        params->dstPtr = (struct cudaPitchedPtr){0};
+        params->dstArray = (cudaArray_t)copy.dstArray;
+        params->dstPos.x /= element;
+    }
     return cudaSuccess;
 }
 
@@ -848,17 +1156,6 @@ static cudaError_t prepare_3d_plan(const struct cudaMemcpy3DParms *p,
         p->extent.depth == 0)
         return cudaSuccess;
 
-    bool source_is_array = p->srcArray != NULL;
-    bool source_is_pointer = p->srcPtr.ptr != NULL;
-    bool destination_is_array = p->dstArray != NULL;
-    bool destination_is_pointer = p->dstPtr.ptr != NULL;
-    if (source_is_array == source_is_pointer ||
-        destination_is_array == destination_is_pointer)
-        return cudaErrorInvalidValue;
-    /* Array endpoints are intentionally outside this linear-memory path. */
-    if (source_is_array || destination_is_array)
-        return cudaErrorNotSupported;
-
     cudaError_t status = validate_pitched_3d_region(
         &p->srcPtr, &p->srcPos, &p->extent,
         &plan->source, &plan->source_plane_stride);
@@ -903,6 +1200,8 @@ static cudaError_t memcpy3d(const struct cudaMemcpy3DParms *p,
                             bool async,
                             cudaStream_t stream)
 {
+    if (p->srcArray || p->dstArray)
+        return array_transfer(p, false, async, stream);
     Runtime3DPlan plan = { .destination = 0 };
     cudaError_t status = prepare_3d_plan(p, async, stream, &plan);
     if (status != cudaSuccess)

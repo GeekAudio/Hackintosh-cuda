@@ -254,7 +254,7 @@ int main(void)
     copy.dstDevice = device_a;
     copy.dstXInBytes = 4;
     copy.dstY = 0;
-    EXPECT(cuMemcpy2D(&copy), CUDA_ERROR_NOT_SUPPORTED);
+    EXPECT(cuMemcpy2D(&copy), CUDA_ERROR_INVALID_HANDLE);
     unsigned char sentinel = 0;
     CHECK(cuMemcpyDtoH(&sentinel, device_a + 4, 1));
     if (sentinel != 0xCD) {

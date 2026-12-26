@@ -280,6 +280,18 @@ typedef struct {
 #define STREAM(base, impl, version, ptsz) { #base, #impl, version, (void *)impl, (void *)ptsz }
 
 static const Entry entries[] = {
+    VERSIONED(cuArrayCreate, cuArrayCreate_v2, 3020),
+    VERSIONED(cuArrayGetDescriptor, cuArrayGetDescriptor_v2, 3020),
+    VERSIONED(cuArray3DCreate, cuArray3DCreate_v2, 3020),
+    VERSIONED(cuArray3DGetDescriptor, cuArray3DGetDescriptor_v2, 3020),
+    API(cuArrayDestroy, 2000),
+    STREAM(cuMemcpyDtoA, cuMemcpyDtoA_v2, 3020, cuMemcpyDtoA_v2_ptds),
+    STREAM(cuMemcpyAtoD, cuMemcpyAtoD_v2, 3020, cuMemcpyAtoD_v2_ptds),
+    STREAM(cuMemcpyHtoA, cuMemcpyHtoA_v2, 3020, cuMemcpyHtoA_v2_ptds),
+    STREAM(cuMemcpyAtoH, cuMemcpyAtoH_v2, 3020, cuMemcpyAtoH_v2_ptds),
+    STREAM(cuMemcpyAtoA, cuMemcpyAtoA_v2, 3020, cuMemcpyAtoA_v2_ptds),
+    STREAM(cuMemcpyHtoAAsync, cuMemcpyHtoAAsync_v2, 3020, cuMemcpyHtoAAsync_v2_ptsz),
+    STREAM(cuMemcpyAtoHAsync, cuMemcpyAtoHAsync_v2, 3020, cuMemcpyAtoHAsync_v2_ptsz),
     VERSIONED(cuCtxCreate, cuCtxCreate_v2, 3020),
     VERSIONED(cuCtxCreate, cuCtxCreate_v3, 11040),
     VERSIONED(cuCtxCreate, cuCtxCreate_v4, 12050),

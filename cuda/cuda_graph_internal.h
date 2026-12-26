@@ -40,6 +40,8 @@ typedef struct {
     CudaGraphFillAllocationKind fill_allocation_kind;
 } CudaGraphMemory;
 
+CUresult nvk_array_layout(CUarray array, CUDA_ARRAY3D_DESCRIPTOR *desc,
+                          CUdeviceptr *address, size_t *element);
 /* Resolve unified endpoints in a private descriptor before storing a node. */
 CUresult nvk_graph_validate_copy3d(CUDA_MEMCPY3D *params, CUgraph owner);
 CUresult nvk_graph_validate_copy_row(CUgraph owner, CUdeviceptr device_source,

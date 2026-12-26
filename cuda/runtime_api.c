@@ -2685,6 +2685,7 @@ const char *CUDARTAPI cudaGetErrorName(cudaError_t error)
     case cudaErrorInvalidDeviceFunction: return "cudaErrorInvalidDeviceFunction";
     case cudaErrorNoDevice: return "cudaErrorNoDevice";
     case cudaErrorInvalidDevice: return "cudaErrorInvalidDevice";
+    case cudaErrorInvalidChannelDescriptor: return "cudaErrorInvalidChannelDescriptor";
     case cudaErrorInvalidMemcpyDirection: return "cudaErrorInvalidMemcpyDirection";
     case cudaErrorPeerAccessAlreadyEnabled: return "cudaErrorPeerAccessAlreadyEnabled";
     case cudaErrorPeerAccessNotEnabled: return "cudaErrorPeerAccessNotEnabled";
@@ -2736,6 +2737,7 @@ const char *CUDARTAPI cudaGetErrorString(cudaError_t error)
     case cudaErrorInvalidDeviceFunction: return "the kernel has no compatible image for this GPU";
     case cudaErrorNoDevice: return "no supported NVIDIA device was found";
     case cudaErrorInvalidDevice: return "the requested CUDA device index is invalid";
+    case cudaErrorInvalidChannelDescriptor: return "invalid channel descriptor";
     case cudaErrorInvalidMemcpyDirection: return "the requested memory-copy direction is invalid";
     case cudaErrorPeerAccessAlreadyEnabled: return "peer access is already enabled";
     case cudaErrorPeerAccessNotEnabled: return "peer access is not enabled";
