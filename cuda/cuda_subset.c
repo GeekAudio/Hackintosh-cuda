@@ -72,6 +72,10 @@ struct CUctx_st {
     uint64_t latest_submission;
     uint64_t wait_barrier;
     struct CudaVmmPhysical *vmm_physical;
+    struct CudaAllocation *reserved_kv;
+    pthread_t kv_owner;
+    bool kv_armed;
+    bool kv_bound;
 };
 
 struct CUstream_st {
@@ -4526,6 +4530,59 @@ CUresult cuMemUnmap(CUdeviceptr ptr, size_t size)
     return CUDA_SUCCESS;
 }
 
+static void release_kv_reservation(CUcontext context)
+{
+    if (context->reserved_kv) {
+        cuda_vk_buffer_destroy(context->reserved_kv->vk);
+        free(context->reserved_kv);
+        context->reserved_kv = NULL;
+    }
+    context->kv_armed = false;
+    context->kv_bound = false;
+}
+
+/* Package-private handoff for a dedicated inference process. Reserve an
+ * actual local buffer before model loading. Only an exact-size allocation
+ * by the same thread during context creation can take ownership. */
+CUresult nvkCudaInferenceKV(unsigned operation, size_t bytes)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    CUcontext context = NULL;
+    CUresult result = require_initialized();
+    if (result == CUDA_SUCCESS)
+        result = current_context(&context);
+    if (result == CUDA_SUCCESS)
+        result = nvk_graph_check_context(context->handle, false);
+    if (result != CUDA_SUCCESS)
+        return result;
+    if (operation == 0) {
+        if (bytes == 0 || context->reserved_kv || context->kv_bound)
+            return CUDA_ERROR_INVALID_VALUE;
+        result = create_device_allocation(context, bytes, &context->reserved_kv);
+        if (result != CUDA_SUCCESS)
+            return result;
+        if (!cuda_vk_buffer_is_device_local(context->reserved_kv->vk)) {
+            release_kv_reservation(context);
+            return CUDA_ERROR_OUT_OF_MEMORY;
+        }
+        context->kv_owner = pthread_self();
+        return CUDA_SUCCESS;
+    }
+    if ((!context->reserved_kv && !context->kv_bound) ||
+        !pthread_equal(context->kv_owner, pthread_self()))
+        return CUDA_ERROR_INVALID_VALUE;
+    if (operation == 1 && context->reserved_kv && !context->kv_armed) {
+        context->kv_armed = true;
+        return CUDA_SUCCESS;
+    }
+    if (operation == 2) {
+        const bool bound = context->kv_bound;
+        release_kv_reservation(context);
+        return bound ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+    }
+    return CUDA_ERROR_INVALID_VALUE;
+}
+
 CUresult cuMemAlloc_v2(CUdeviceptr *device_pointer, size_t bytes)
 {
     NVK_CUDA_DRIVER_GUARD();
@@ -4543,7 +4600,15 @@ CUresult cuMemAlloc_v2(CUdeviceptr *device_pointer, size_t bytes)
     if (result != CUDA_SUCCESS)
         return result;
     struct CudaAllocation *allocation;
-    result = create_device_allocation(context, bytes, &allocation);
+    if (context->kv_armed && context->reserved_kv && context->reserved_kv->size == bytes &&
+        pthread_equal(context->kv_owner, pthread_self())) {
+        allocation = context->reserved_kv;
+        context->reserved_kv = NULL;
+        context->kv_armed = false;
+        context->kv_bound = true;
+    } else {
+        result = create_device_allocation(context, bytes, &allocation);
+    }
     if (result == CUDA_SUCCESS) {
         register_allocation(allocation);
         *device_pointer = allocation->address;
@@ -8394,6 +8459,7 @@ static CUresult destroy_context_resources(CUcontext context,
     }
 
     nvkCudaContextLocalStorageDestroyContext(context->handle);
+    release_kv_reservation(context);
 
     nvk_graph_destroy_context(context->handle);
     nvk_driver_link_context_destroy(context->handle);

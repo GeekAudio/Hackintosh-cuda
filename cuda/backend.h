@@ -258,6 +258,7 @@ uint64_t cuda_vk_submitted_serial(const CudaVkContext *context);
 uint64_t cuda_vk_buffer_address(const CudaVkBuffer *buffer);
 size_t cuda_vk_buffer_size(const CudaVkBuffer *buffer);
 int cuda_vk_buffer_is_host_pinned(const CudaVkBuffer *buffer);
+int cuda_vk_buffer_is_device_local(const CudaVkBuffer *buffer);
 /* Pageable uploads copy into an owned, mapped staging buffer before returning.
  * Asynchronous downloads require a pinned endpoint so the backend never retains
  * a caller-owned pageable destination pointer. All transfers share the kernel

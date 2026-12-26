@@ -5,6 +5,7 @@
 #endif
 #include <llama.h>
 #include <cuda.h>
+#include <dlfcn.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -53,6 +54,29 @@ int main(int argc, char **argv) {
     auto mp = llama_model_default_params();
     mp.devices = devices;
     mp.n_gpu_layers = 99;
+    using KV = CUresult (*)(unsigned, size_t);
+    auto kv = reinterpret_cast<KV>(dlsym(RTLD_DEFAULT, "nvkCudaInferenceKV"));
+    const char *strict = std::getenv("NVK_CUDA_REQUIRE_DEVICE_LOCAL");
+    // b12921 normally leaves token_embd.weight in a CPU-mapped buffer
+    // even at 37/37. In strict mode place every weight on the CUDA device.
+    const llama_model_tensor_buft_override all_weights[] = {
+        {".*", ggml_backend_dev_buffer_type(devices[0])}, {nullptr, nullptr}
+    };
+    if (strict && !std::strcmp(strict, "1")) {
+        require(kv != nullptr, "the loaded CUDA driver does not support strict KV residency");
+        require(all_weights[0].buft != nullptr, "CUDA device has no native buffer type");
+        mp.tensor_buft_overrides = all_weights;
+    }
+    constexpr int context_length = 2048;
+    // K and V, 36 layers, eight KV heads of width 128, FP16.
+    constexpr size_t kv_bytes = 2ull * 36 * context_length * 8 * 128 * sizeof(uint16_t);
+    if (kv) {
+        CUcontext primary = nullptr;
+        require(cuDevicePrimaryCtxRetain(&primary, 0) == CUDA_SUCCESS &&
+                cuCtxPushCurrent(primary) == CUDA_SUCCESS, "cannot enter CUDA primary context");
+        require(kv(0, kv_bytes) == CUDA_SUCCESS, "cannot reserve device-local Qwen3 KV storage");
+        std::fprintf(stderr, "Qwen3 KV: reserved %zu bytes in VRAM before weights\n", kv_bytes);
+    }
     auto *model = llama_model_load_from_file(argv[3], mp);
     char arch[64] = {};
     require(model && llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch)) > 0 &&
@@ -60,7 +84,7 @@ int main(int argc, char **argv) {
             llama_model_n_embd(model) == 4096 && llama_model_n_head(model) == 32,
             "Qwen3-8B model required");
     auto cp = llama_context_default_params();
-    cp.n_ctx = 2048;
+    cp.n_ctx = context_length;
     cp.n_batch = 128;
     cp.n_ubatch = 64;
     cp.n_threads = cp.n_threads_batch = 8;
@@ -68,7 +92,12 @@ int main(int argc, char **argv) {
     cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
     cp.type_k = cp.type_v = GGML_TYPE_F16;
     cp.offload_kqv = true;
+    if (kv) require(kv(1, 0) == CUDA_SUCCESS, "cannot arm KV handoff");
     auto *ctx = llama_init_from_model(model, cp);
+    if (kv) {
+        require(kv(2, 0) == CUDA_SUCCESS, "unexpected Qwen3 KV allocation layout");
+        std::fprintf(stderr, "Qwen3 KV: bound %zu bytes in VRAM\n", kv_bytes);
+    }
     require(ctx, "cannot create context");
     const auto *vocab = llama_model_get_vocab(model);
     std::string chat = "<|im_start|>user\n" + std::string(argv[4]) +
@@ -125,4 +154,9 @@ int main(int argc, char **argv) {
     llama_free(ctx);
     llama_model_free(model);
     llama_backend_free();
+    if (kv) {
+        CUcontext previous;
+        require(cuCtxPopCurrent(&previous) == CUDA_SUCCESS &&
+                cuDevicePrimaryCtxRelease(0) == CUDA_SUCCESS, "cannot release CUDA primary context");
+    }
 }

@@ -15,6 +15,21 @@ training frameworks are outside its support scope.
 
 ## Qwen3-8B GGUF preview
 
+### Strict VRAM placement
+
+With a matching build of the client and driver, add `--require-vram` to
+`./qwen3-8b` to place the input embedding and all other weights on CUDA0.
+The driver reserves the 288 MiB FP16 KV buffer before weight loading and
+hands it to the matching allocation during context creation. Strict mode
+rejects host placement for device buffers. It cannot free memory held by
+other applications. Pinned CPU I/O buffers remain separate.
+
+For Q4_K_L check the placement log for 399 tensor overrides, a 5,229.68 MiB
+CUDA0 model buffer, 2,048 KV cells, one graph split and `Qwen3 KV: bound`.
+Every device allocation should report `placement=local`. A 37/37 offload
+message alone does not verify residency. This option requires a newer build
+than the published v0.2.12 ZIP.
+
 All three profiles use the same launch commands. The CUDA driver prepares
 reusable command groups for large flat graphs at first use and can upload
 weights directly to mapped memory when idle. Kernel ordering and checks
@@ -208,6 +223,18 @@ See the RTX 3080 comparison using the official NullMoth v3.2 renderer.
 模型训练、微调和训练框架不在支持范围内。
 
 ### Qwen3-8B GGUF 预发布
+
+#### 严格显存模式
+
+配套的新客户端和驱动支持为 `./qwen3-8b` 添加 `--require-vram`，把输入词嵌入和
+其他全部权重都放在 CUDA0。驱动在加载权重前预留 288 MiB FP16 KV 缓存，并在
+创建上下文时将其交给对应的分配请求。严格模式禁止设备缓冲区回退至主机内存，
+无法释放其他应用占用的显存。固定页 CPU 输入输出缓冲区仍独立存在。
+
+Q4_K_L 的日志应显示 399 个张量放入 CUDA0、5,229.68 MiB 的 CUDA0 模型缓冲区、
+2,048 个 KV 位置、单段计算图和 `Qwen3 KV: bound`。每个设备分配均应显示
+`placement=local`。仅看到 37/37 层卸载无法证明实际驻留位置。
+已发布的 v0.2.12 ZIP 尚不包含这个选项。
 
 三个显卡配置使用相同命令。运行库在大型无子图计算图首次执行时录制可复用的
 命令组，并在队列空闲时直接向可映射显存上传权重。保留内核执行顺序和校验。

@@ -2944,23 +2944,31 @@ buffer_create_internal(CudaVkContext *context,
      * Prefer local storage for large cudaMalloc buffers and stage transfers.
      * Keep small allocations directly writable, and keep full-BAR mappings. */
     const char *local = getenv("NVK_CUDA_DEVICE_LOCAL");
-    const bool prefer_local = usage == BUFFER_DEVICE && size >= 1024u * 1024u &&
-        !(memory_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
-        (!local || strcmp(local, "0") != 0);
+    const char *strict = getenv("NVK_CUDA_REQUIRE_DEVICE_LOCAL");
+    const bool require_local = usage == BUFFER_DEVICE && strict && strcmp(strict, "1") == 0;
+    const bool prefer_local = !(memory_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+        (require_local || (usage == BUFFER_DEVICE && size >= 1024u * 1024u &&
+                           (!local || strcmp(local, "0") != 0)));
     VkMemoryPropertyFlags local_flags = 0;
     const bool try_local = prefer_local &&
         choose_memory_type_with_flags(context, requirements.memoryTypeBits,
                                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                                       &allocation_info.memoryTypeIndex, &local_flags) == 0;
+    if (require_local && prefer_local && !try_local) {
+        context->vk.DestroyBuffer(context->device, buffer->buffer, NULL);
+        free(buffer);
+        return set_error(error, error_capacity, "no compatible device-local memory type");
+    }
     /* A successful large allocation can still leave NVK unable to allocate
      * command or shader storage at the first dispatch. With inference host
      * fallback enabled, hold a short-lived reservation while placing a
      * large device buffer. Never consume it for staging or pinned memory. */
     const char *fallback = getenv("NVK_CUDA_HOST_FALLBACK");
-    const bool may_spill = usage == BUFFER_DEVICE && fallback && strcmp(fallback, "1") == 0;
+    const bool may_spill = !require_local && usage == BUFFER_DEVICE &&
+        fallback && strcmp(fallback, "1") == 0;
     VkDeviceMemory headroom = VK_NULL_HANDLE;
     result = VK_SUCCESS;
-    if (may_spill && size >= 32u * 1024u * 1024u &&
+    if ((require_local || may_spill) && size >= 32u * 1024u * 1024u &&
         ((try_local ? local_flags : memory_flags) & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
         VkMemoryAllocateInfo reserve = allocation_info;
         reserve.allocationSize = 128u * 1024u * 1024u;
@@ -2972,7 +2980,7 @@ buffer_create_internal(CudaVkContext *context,
         result = context->vk.AllocateMemory(context->device, &allocation_info, NULL, &buffer->memory);
     if (headroom)
         context->vk.FreeMemory(context->device, headroom, NULL);
-    if (try_local && result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+    if (try_local && !require_local && result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
         allocation_info.memoryTypeIndex = memory_type_index;
         result = context->vk.AllocateMemory(context->device, &allocation_info, NULL, &buffer->memory);
     } else if (try_local) {
@@ -3001,7 +3009,8 @@ buffer_create_internal(CudaVkContext *context,
     if (result != VK_SUCCESS) {
         context->vk.DestroyBuffer(context->device, buffer->buffer, NULL);
         free(buffer);
-        return vk_error(error, error_capacity, "vkAllocateMemory", result);
+        return vk_error(error, error_capacity,
+                        require_local ? "vkAllocateMemory (VRAM required)" : "vkAllocateMemory", result);
     }
     buffer->allocation_size = requirements.size;
     buffer->memory_flags = memory_flags;
@@ -3464,6 +3473,12 @@ int
 cuda_vk_buffer_is_host_pinned(const CudaVkBuffer *buffer)
 {
     return buffer && buffer->host_pinned;
+}
+
+int
+cuda_vk_buffer_is_device_local(const CudaVkBuffer *buffer)
+{
+    return buffer && (buffer->memory_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
 }
 
 int

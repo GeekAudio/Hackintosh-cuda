@@ -330,6 +330,7 @@ $(LIB): Makefile $(DRIVER_SOURCES) $(ZSTD_SOURCES) $(ZSTD_HEADERS) driver_state_
 	    '-Wl,-exported_symbol,_nvkCuRuntimeEnsureMapHost' \
 	    '-Wl,-exported_symbol,_nvkCuRequireContextThread' \
 	    '-Wl,-exported_symbol,_nvkCudaReserveInferenceVA' \
+	    '-Wl,-exported_symbol,_nvkCudaInferenceKV' \
 	    '-Wl,-exported_symbol,_nvkCuRuntimeReset' \
 	    '-Wl,-exported_symbol,_nvkCudaTrace*' \
 	    '-Wl,-exported_symbol,_nvkCudaRegisterActivityScopeHooks' \

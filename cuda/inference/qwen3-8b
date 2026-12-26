@@ -3,7 +3,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd -P)
 usage() {
-    echo "Usage: ./qwen3-8b --quant IQ4_XS|Q4_K_L --prompt TEXT [--models DIR] [--new-tokens N] [--runs N] [--compare | --baseline]"
+    echo "Usage: ./qwen3-8b --quant IQ4_XS|Q4_K_L --prompt TEXT [--models DIR] [--new-tokens N] [--runs N] [--compare | --baseline] [--require-vram]"
 }
 fail() { echo "$*" >&2; exit 2; }
 models="$HOME/Library/Caches/llama.cpp/models"
@@ -11,6 +11,9 @@ quant= prompt= limit=128 runs=0 mode=optimized
 while (($#)); do
     case "$1" in
         -h|--help) usage; exit 0 ;;
+        --require-vram)
+            export NVK_CUDA_REQUIRE_DEVICE_LOCAL=1 NVK_CUDA_TRACE_PLACEMENT=1
+            shift ;;
         --compare|--baseline)
             [[ $mode == optimized ]] || fail "Choose one comparison mode"
             mode=${1#--}; shift ;;
