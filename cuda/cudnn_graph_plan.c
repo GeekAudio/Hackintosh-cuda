@@ -4720,6 +4720,141 @@ static void mark_attention_softmax_pointwise(
     }
 }
 
+static bool composite_scalar(const nvk_cudnn_tensor_view *value)
+{
+    if (!value->present || value->is_virtual || !value->is_by_value ||
+        value->data_type != CUDNN_DATA_FLOAT)
+        return false;
+    for (int i = 0; i < value->rank; ++i)
+        if (value->dimensions[i] != 1)
+            return false;
+    return true;
+}
+
+static bool composite_virtual(const nvk_cudnn_tensor_view *value,
+                              cudnnDataType_t type, const int64_t *shape)
+{
+    return value->is_virtual && !value->is_by_value && value->data_type == type &&
+           sdpa_shape(value, shape[0], shape[1], shape[2], shape[3]);
+}
+
+/* Match only after normal validation. Every operation must be accounted for
+ * and all score/statistics intermediates must be private. The terminal PV
+ * and the log-sum-exp branch need not be in a particular list order. */
+static bool fuse_inference_attention(const nvk_execution_candidate *candidate,
+                                     nvk_cudnn_graph_node_view *fused)
+{
+    if (candidate->node_count != 10 && candidate->node_count != 11 &&
+        candidate->node_count != 14)
+        return false;
+    const nvk_cudnn_graph_node_view *qk = NULL, *pv = NULL, *scale = NULL, *bias = NULL;
+    const nvk_cudnn_graph_node_view *maximum = NULL, *sum = NULL, *sub = NULL, *exp = NULL;
+    const nvk_cudnn_graph_node_view *log = NULL, *stats = NULL, *div = NULL;
+    const nvk_cudnn_graph_node_view *row = NULL, *col = NULL, *ge = NULL, *select = NULL;
+    for (size_t i = 0; i < candidate->node_count; ++i) {
+        const nvk_cudnn_graph_node_view *v = &candidate->nodes[i].view;
+        const nvk_cudnn_graph_node_view **slot = NULL;
+        if (v->op_kind == NVK_CUDNN_GRAPH_MATMUL) {
+            if (!candidate->nodes[i].grouped_attention || v->matmul.m_override.present ||
+                v->matmul.n_override.present || v->matmul.k_override.present)
+                return false;
+            slot = v->y.is_virtual ? &qk : &pv;
+        } else if (v->op_kind == NVK_CUDNN_GRAPH_REDUCTION) {
+            if (v->reduction_operation == CUDNN_REDUCE_TENSOR_MAX)
+                slot = &maximum;
+            else if (v->reduction_operation == CUDNN_REDUCE_TENSOR_ADD)
+                slot = &sum;
+        } else if (v->op_kind == NVK_CUDNN_GRAPH_POINTWISE &&
+                   v->alpha1 == 1.0f && v->alpha2 == 1.0f) {
+            switch (v->pointwise_mode) {
+            case CUDNN_POINTWISE_MUL: slot = &scale; break;
+            case CUDNN_POINTWISE_ADD: slot = v->b.is_virtual ? &stats : &bias; break;
+            case CUDNN_POINTWISE_SUB: slot = &sub; break;
+            case CUDNN_POINTWISE_EXP: slot = &exp; break;
+            case CUDNN_POINTWISE_LOG: slot = &log; break;
+            case CUDNN_POINTWISE_DIV: slot = &div; break;
+            case CUDNN_POINTWISE_GEN_INDEX:
+                if (v->pointwise_axis == 2) slot = &row;
+                if (v->pointwise_axis == 3) slot = &col;
+                break;
+            case CUDNN_POINTWISE_CMP_GE: slot = &ge; break;
+            case CUDNN_POINTWISE_BINARY_SELECT: slot = &select; break;
+            default: return false;
+            }
+        }
+        if (!slot || *slot)
+            return false;
+        *slot = v;
+    }
+    if (!qk || !pv || !scale || !maximum || !sum || !sub || !exp || !log || !stats || !div ||
+        !sub->pointwise_safe_softmax || !div->pointwise_safe_softmax ||
+        qk->x.is_virtual || qk->w.is_virtual || pv->w.is_virtual ||
+        qk->x.is_by_value || qk->w.is_by_value || pv->w.is_by_value || pv->y.is_by_value ||
+        qk->x.rank != 4 || qk->w.rank != 4 || pv->w.rank != 4 || pv->y.rank != 4 ||
+        !composite_scalar(&scale->b) || scale->x.uid != qk->y.uid)
+        return false;
+    const cudnnDataType_t type = qk->x.data_type;
+    const int64_t *shape = qk->y.dimensions;
+    const int64_t rows[4] = {shape[0], shape[1], shape[2], 1};
+    if ((type != CUDNN_DATA_HALF && type != CUDNN_DATA_BFLOAT16) ||
+        pv->w.data_type != type || pv->y.data_type != type ||
+        shape[3] > NVK_CUDNN_SDPA_COMPOSITE_MAX_KEYS ||
+        pv->y.dimensions[3] > NVK_CUDNN_SDPA_THREADS ||
+        !composite_virtual(&qk->y, CUDNN_DATA_FLOAT, shape) ||
+        !composite_virtual(&scale->y, CUDNN_DATA_FLOAT, shape))
+        return false;
+
+    int64_t score = scale->y.uid;
+    if (bias) {
+        if (bias->x.uid != score || bias->b.is_by_value ||
+            !composite_virtual(&bias->y, CUDNN_DATA_FLOAT, shape))
+            return false;
+        score = bias->y.uid;
+    }
+    if (select || row || col || ge) {
+        if (!select || !row || !col || !ge || bias ||
+            row->x.uid != score || col->x.uid != score ||
+            ge->x.uid != row->y.uid || ge->b.uid != col->y.uid ||
+            select->x.uid != score || select->pointwise_t.uid != ge->y.uid ||
+            !composite_scalar(&select->b) ||
+            !composite_virtual(&row->y, CUDNN_DATA_INT32, shape) ||
+            !composite_virtual(&col->y, CUDNN_DATA_INT32, shape) ||
+            !composite_virtual(&ge->y, CUDNN_DATA_BOOLEAN, shape) ||
+            !composite_virtual(&select->y, CUDNN_DATA_FLOAT, shape))
+            return false;
+        score = select->y.uid;
+    }
+    if (maximum->x.uid != score || sub->x.uid != score || sub->b.uid != maximum->y.uid ||
+        exp->x.uid != sub->y.uid || sum->x.uid != exp->y.uid ||
+        log->x.uid != sum->y.uid || stats->x.uid != maximum->y.uid || stats->b.uid != log->y.uid ||
+        div->x.uid != exp->y.uid || div->b.uid != sum->y.uid || pv->x.uid != div->y.uid ||
+        !composite_virtual(&maximum->y, CUDNN_DATA_FLOAT, rows) ||
+        !composite_virtual(&sum->y, CUDNN_DATA_FLOAT, rows) ||
+        !composite_virtual(&log->y, CUDNN_DATA_FLOAT, rows) ||
+        !composite_virtual(&stats->y, CUDNN_DATA_FLOAT, rows) ||
+        !composite_virtual(&sub->y, CUDNN_DATA_FLOAT, shape) ||
+        !composite_virtual(&exp->y, CUDNN_DATA_FLOAT, shape) ||
+        !composite_virtual(&div->y, type, shape))
+        return false;
+
+    *fused = (nvk_cudnn_graph_node_view){
+        .op_kind = NVK_CUDNN_GRAPH_SDPA_FORWARD,
+        .x = qk->x, .b = qk->w, .w = pv->w, .y = pv->y,
+        .sdpa_composite_forward = true, .sdpa_scale = scale->b,
+        .sdpa_score_length = (uint32_t)shape[3]
+    };
+    /* The product consumes K transposed. Restore its logical KV layout. */
+    fused->b.dimensions[2] = qk->w.dimensions[3];
+    fused->b.dimensions[3] = qk->w.dimensions[2];
+    fused->b.strides[2] = qk->w.strides[3];
+    fused->b.strides[3] = qk->w.strides[2];
+    if (bias)
+        fused->sdpa_bias = bias->b;
+    if (select)
+        fused->sdpa_composite_padding_fill = select->b;
+    return validate_sdpa_node(fused) == CUDNN_STATUS_SUCCESS;
+}
+
 static cudnnStatus_t build_graph(cudnnBackendDescriptor_t descriptor,
                                 struct cudnnBackendDescriptorStruct *entry,
                                 nvk_compiled_graph **compiled_out)
@@ -5232,6 +5367,8 @@ static cudnnStatus_t build_graph(cudnnBackendDescriptor_t descriptor,
             goto cleanup_graph;
     }
 
+    const bool fused_inference = !dynamic_shape && !override_shape_enabled &&
+        fuse_inference_attention(&candidate, &fused);
     nvk_compiled_graph *compiled = calloc(1, sizeof(*compiled));
     if (!compiled) {
         status = CUDNN_STATUS_ALLOC_FAILED;
@@ -5242,9 +5379,9 @@ static cudnnStatus_t build_graph(cudnnBackendDescriptor_t descriptor,
     compiled->context = candidate.context;
     compiled->dynamic_shape_enabled = dynamic_shape;
     compiled->override_shape_enabled = override_shape_enabled;
-    compiled->node_count = candidate.node_count;
-    compiled->nodes = calloc(candidate.node_count, sizeof(*compiled->nodes));
-    compiled->workspace_size = workspace_cursor;
+    compiled->node_count = fused_inference ? 1 : candidate.node_count;
+    compiled->nodes = calloc(compiled->node_count, sizeof(*compiled->nodes));
+    compiled->workspace_size = fused_inference ? 0 : workspace_cursor;
     compiled->virtual_count = virtual_count;
     compiled->virtual_uids = calloc(virtual_count ? virtual_count : 1u,
                                     sizeof(*compiled->virtual_uids));
@@ -5253,7 +5390,9 @@ static cudnnStatus_t build_graph(cudnnBackendDescriptor_t descriptor,
         status = CUDNN_STATUS_ALLOC_FAILED;
         goto cleanup_graph;
     }
-    for (size_t index = 0; index < candidate.node_count; ++index) {
+    if (fused_inference)
+        compiled->nodes[0] = fused;
+    for (size_t index = 0; !fused_inference && index < candidate.node_count; ++index) {
         nvk_graph_node *node = &candidate.nodes[index];
         materialize_node_tensors(node, candidate.tensors);
         compiled->nodes[index] = node->view;

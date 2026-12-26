@@ -339,6 +339,8 @@ gradient checks. Its image override is `NVK_CUDNN_NORM_BACKWARD_CUBIN`.
 
 ### cuDNN scaled dot-product attention
 
+The `sm_86` SDK can execute a static grouped-query inference graph in one kernel when it recognizes the complete score product, scalar scale, expanded row softmax and value product. It accepts FP16 or BF16 inputs with up to 4,096 keys and a value depth of at most 128. The score path may include a broadcast additive bias or an upper-left causal selection. Boolean masks may require extra PyTorch conversion nodes. Other validated graphs, including those with externally visible statistics, retain their general execution path. See the [34-case PyTorch check](QWEN3-HF-PRETRAINED-ACCEPTANCE.md).
+
 Composite grouped-query attention can keep K and V at their original head counts. The planner recognizes either a softmax descriptor or its row-reduction and pointwise expansion between the score and value products. The GPU maps each consecutive group of query heads to its KV head. Head counts must divide evenly, and the batch, sequence and contraction dimensions must match. Standalone matrix multiplication keeps its normal broadcast rules. See the [PyTorch replay and Qwen3 tests](QWEN3-HF-PRETRAINED-ACCEPTANCE.md).
 
 The unified SDPA forward operation uses FP32 accumulation with FP32, FP16,

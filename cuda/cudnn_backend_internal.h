@@ -148,6 +148,9 @@ cudnnStatus_t nvk_cudnn_graph_softmax_launch(
 
 cudnnStatus_t nvk_cudnn_graph_sdpa_forward_prepare(cudnnHandle_t candidate, bool bias, bool sink, bool paged);
 cudnnStatus_t nvk_cudnn_graph_sdpa_forward_fp8_prepare(cudnnHandle_t candidate);
+cudnnStatus_t nvk_cudnn_graph_sdpa_composite_prepare(cudnnHandle_t candidate);
+cudnnStatus_t nvk_cudnn_graph_sdpa_composite_launch(
+    cudnnHandle_t handle, const nvk_cudnn_sdpa_composite_params *params, uint32_t rows);
 cudnnStatus_t nvk_cudnn_graph_paged_cache_prepare(cudnnHandle_t candidate);
 cudnnStatus_t nvk_cudnn_graph_paged_cache_fp8_prepare(cudnnHandle_t candidate);
 cudnnStatus_t nvk_cudnn_validate_paged_cache_load(struct cudnnBackendDescriptorStruct *operation);

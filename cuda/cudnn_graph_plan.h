@@ -154,6 +154,7 @@ typedef struct nvk_cudnn_graph_node_view {
     nvk_cudnn_sdpa_band_view sdpa_bands[NVK_SDPA_BAND_SIDES];
     bool diagonal_band_left;
     bool sdpa_stats_log2;
+    bool sdpa_composite_forward;
     bool paged_cache_transposed;
     nvk_cudnn_tensor_view sdpa_dq, sdpa_dk, sdpa_dv, sdpa_dout, sdpa_dbias;
     nvk_cudnn_tensor_view sdpa_sink, sdpa_dsink;

@@ -619,6 +619,112 @@ struct BackendPlan {
     }
 };
 
+// Match the expanded inference graph used by the PyTorch Frontend. Making
+// log-sum-exp externally visible must keep the original graph executable.
+void check_composite_inference(const Session &session, cudnnDataType_t type, bool expose_stats) {
+    Data data(type, D, 0.125f, expose_stats, false, false, false, false,
+              {}, {129,129}, 5, 2, 2, {}, false, {1,H,1,129}, CUDNN_DATA_FLOAT, 129);
+    data.use_composite_reference();
+    enum { Query, KeyT, Value, Output, Scale, Score, Scaled, Maximum, Shifted, Exp,
+           Sum, LogSum, Stats, Probability, Total };
+    std::array<Descriptor, Total> tensor;
+    auto external = [&](int id, const Tensor &t) {
+        describe_tensor(tensor[id], t.dim, t.stride, type, 100 + id, false, false);
+    };
+    external(Query, data.q);
+    external(Value, data.v);
+    external(Output, data.o);
+    Shape kt = data.k.dim, stride = data.k.stride;
+    std::swap(kt[2], kt[3]);
+    std::swap(stride[2], stride[3]);
+    describe_tensor(tensor[KeyT], kt, stride, type, 100 + KeyT, false, false);
+    describe_tensor(tensor[Scale], {1,1,1,1}, {1,1,1,1}, CUDNN_DATA_FLOAT, 100 + Scale, false, true);
+    for (int id : {Score, Scaled, Shifted, Exp, Probability})
+        describe_tensor(tensor[id], {B,H,5,129}, {H*5*129,5*129,129,1},
+                        id == Probability ? type : CUDNN_DATA_FLOAT, 100 + id, true, false);
+    for (int id : {Maximum, Sum, LogSum, Stats})
+        describe_tensor(tensor[id], data.stats_out.dim, data.stats_out.stride,
+                        CUDNN_DATA_FLOAT, 100 + id, !(id == Stats && expose_stats), false);
+
+    constexpr cudnnDataType_t fp32 = CUDNN_DATA_FLOAT;
+    std::array<Descriptor,10> ops, params;
+    auto mm = [&](int i, int a, int b, int c) {
+        params[i].create(CUDNN_BACKEND_MATMUL_DESCRIPTOR);
+        params[i].set(CUDNN_ATTR_MATMUL_COMP_TYPE, CUDNN_TYPE_DATA_TYPE, &fp32);
+        params[i].finalize();
+        ops[i].create(CUDNN_BACKEND_OPERATION_MATMUL_DESCRIPTOR);
+        ops[i].set(CUDNN_ATTR_OPERATION_MATMUL_DESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, &params[i].value);
+        ops[i].set(CUDNN_ATTR_OPERATION_MATMUL_ADESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, &tensor[a].value);
+        ops[i].set(CUDNN_ATTR_OPERATION_MATMUL_BDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, &tensor[b].value);
+        ops[i].set(CUDNN_ATTR_OPERATION_MATMUL_CDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, &tensor[c].value);
+        ops[i].finalize();
+    };
+    auto point = [&](int i, cudnnPointwiseMode_t mode, int x, int b, int y) {
+        params[i].create(CUDNN_BACKEND_POINTWISE_DESCRIPTOR);
+        params[i].set(CUDNN_ATTR_POINTWISE_MODE, CUDNN_TYPE_POINTWISE_MODE, &mode);
+        params[i].set(CUDNN_ATTR_POINTWISE_MATH_PREC, CUDNN_TYPE_DATA_TYPE, &fp32);
+        params[i].finalize();
+        ops[i].create(CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR);
+        ops[i].set(CUDNN_ATTR_OPERATION_POINTWISE_PW_DESCRIPTOR, CUDNN_TYPE_BACKEND_DESCRIPTOR, &params[i].value);
+        ops[i].set(CUDNN_ATTR_OPERATION_POINTWISE_XDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, &tensor[x].value);
+        if (b >= 0)
+            ops[i].set(CUDNN_ATTR_OPERATION_POINTWISE_BDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, &tensor[b].value);
+        ops[i].set(CUDNN_ATTR_OPERATION_POINTWISE_YDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, &tensor[y].value);
+        ops[i].finalize();
+    };
+    auto reduce = [&](int i, cudnnReduceTensorOp_t op, int x, int y) {
+        params[i].create(CUDNN_BACKEND_REDUCTION_DESCRIPTOR);
+        params[i].set(CUDNN_ATTR_REDUCTION_OPERATOR, CUDNN_TYPE_REDUCTION_OPERATOR_TYPE, &op);
+        params[i].set(CUDNN_ATTR_REDUCTION_COMP_TYPE, CUDNN_TYPE_DATA_TYPE, &fp32);
+        params[i].finalize();
+        ops[i].create(CUDNN_BACKEND_OPERATION_REDUCTION_DESCRIPTOR);
+        ops[i].set(CUDNN_ATTR_OPERATION_REDUCTION_DESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, &params[i].value);
+        ops[i].set(CUDNN_ATTR_OPERATION_REDUCTION_XDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, &tensor[x].value);
+        ops[i].set(CUDNN_ATTR_OPERATION_REDUCTION_YDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, &tensor[y].value);
+        ops[i].finalize();
+    };
+    mm(0, Query, KeyT, Score);
+    point(1, CUDNN_POINTWISE_MUL, Score, Scale, Scaled);
+    reduce(2, CUDNN_REDUCE_TENSOR_MAX, Scaled, Maximum);
+    point(3, CUDNN_POINTWISE_SUB, Scaled, Maximum, Shifted);
+    point(4, CUDNN_POINTWISE_EXP, Shifted, -1, Exp);
+    reduce(5, CUDNN_REDUCE_TENSOR_ADD, Exp, Sum);
+    point(6, CUDNN_POINTWISE_LOG, Sum, -1, LogSum);
+    point(7, CUDNN_POINTWISE_ADD, Maximum, LogSum, Stats);
+    point(8, CUDNN_POINTWISE_DIV, Exp, Sum, Probability);
+    mm(9, Probability, Value, Output);
+
+    std::array<cudnnBackendDescriptor_t,10> list{};
+    for (size_t i = 0; i < list.size(); ++i)
+        list[i] = ops[list.size() - 1 - i].value;
+    Descriptor graph, pack;
+    graph.create(CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR);
+    graph.set(CUDNN_ATTR_OPERATIONGRAPH_OPS, CUDNN_TYPE_BACKEND_DESCRIPTOR, list.data(), list.size());
+    graph.set(CUDNN_ATTR_OPERATIONGRAPH_HANDLE, CUDNN_TYPE_HANDLE, &session.handle);
+    graph.finalize();
+    BackendPlan plan(session,graph);
+    int64_t bytes = -1, count = 0;
+    check(cudnnBackendGetAttribute(plan.plan.value, CUDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE,
+                                   CUDNN_TYPE_INT64, 1, &count, &bytes));
+    require(count == 1 && (expose_stats ? bytes > 0 : bytes == 0), "unexpected composite GQA workspace");
+    Buffer workspace((size_t)bytes);
+    alignas(16) float scale = data.scale;
+    void *addresses[] = {data.q.data(), data.k.data(), data.v.data(), data.o.data(), &scale, data.stats_out.data()};
+    const int64_t uids[] = {100+Query, 100+KeyT, 100+Value, 100+Output, 100+Scale, 100+Stats};
+    pack.create(CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR);
+    pack.set(CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS, CUDNN_TYPE_VOID_PTR, addresses, expose_stats ? 6 : 5);
+    pack.set(CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS, CUDNN_TYPE_INT64, uids, expose_stats ? 6 : 5);
+    if (bytes)
+        pack.set(CUDNN_ATTR_VARIANT_PACK_WORKSPACE, CUDNN_TYPE_VOID_PTR, &workspace.data);
+    pack.finalize();
+    execute_and_capture(session, data, [&] {
+        check(cudnnBackendExecute(session.handle, plan.plan.value, pack.value));
+    }, expose_stats ? 10 : 1);
+    std::printf("PASS cuDNN composite GQA %s, B=2 Q=5 KV=129, %s, strided guards and graph replay\n",
+                type == CUDNN_DATA_HALF ? "FP16" : "BF16",
+                expose_stats ? "external LSE preserved" : "one kernel and zero workspace");
+}
+
 float decode_fp8_reference(unsigned char bits, cudnnDataType_t type) {
     const bool negative = (bits & 0x80u) != 0;
     float value;
@@ -2171,6 +2277,10 @@ int main() {
         check(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device));
         std::printf("SDPA device %d, compute capability %d.%d\n", device, major, minor);
 #ifndef NVK_TEST_FRONTEND
+        for (auto type : {CUDNN_DATA_HALF, CUDNN_DATA_BFLOAT16}) {
+            check_composite_inference(session, type, false);
+            check_composite_inference(session, type, true);
+        }
         check_paged_cache_load_finalize_rejections();
         check_paged_cache_load_backend(session, CUDNN_DATA_HALF, true, CUDNN_DATA_INT32);
         check_paged_cache_load_backend(session, CUDNN_DATA_BFLOAT16, true, CUDNN_DATA_INT64);

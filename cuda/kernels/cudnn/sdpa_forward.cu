@@ -166,6 +166,92 @@ DEVICE void sdpa_forward_impl(
   }
 }
 
+/* Fuse the inference-only Frontend QK, softmax and PV chain. Keep the
+ * explicit graph's FP32 dot-product order, increasing-key sum, and rounding
+ * of probabilities to the declared intermediate storage before PV. */
+extern "C" __global__ void nvk_cudnn_sdpa_composite_v1(nvk_cudnn_sdpa_composite_params args) {
+  const auto &p = args.base.base;
+  const auto &bias = args.base.bias;
+  __attribute__((shared)) float scores[NVK_CUDNN_SDPA_COMPOSITE_MAX_KEYS];
+  __attribute__((shared)) float scratch[NVK_CUDNN_SDPA_THREADS];
+  __attribute__((shared)) float denominator;
+  const unsigned lane = threadIdx.x;
+  const unsigned query = blockIdx.x % p.query_length;
+  const unsigned head = blockIdx.x / p.query_length % p.query_heads;
+  const uint64_t batch = blockIdx.x / p.query_length / p.query_heads;
+  const unsigned kh = head / (p.query_heads / p.key_heads);
+  const unsigned vh = head / (p.query_heads / p.value_heads);
+  const uint64_t q = row_offset(p, NVK_SDPA_Q, batch, head, query);
+  const float scale = attention_scale(p);
+  float maximum = -__builtin_inff();
+  for (unsigned key = lane; key < p.kv_length; key += NVK_CUDNN_SDPA_THREADS) {
+    float score = args.fill;
+    if (!args.causal || key <= query) {
+      const uint64_t k = row_offset(p, NVK_SDPA_K, batch, kh, key);
+      score = 0.0f;
+      for (unsigned d = 0; d < p.qk_depth; ++d) {
+        float a = load_value(p.addresses[NVK_SDPA_Q], q + d * p.strides[NVK_SDPA_Q][3],
+                             p.types[NVK_SDPA_Q]);
+        float b = load_value(p.addresses[NVK_SDPA_K], k + d * p.strides[NVK_SDPA_K][3],
+                             p.types[NVK_SDPA_K]);
+        asm("fma.rn.f32 %0, %1, %2, %0;" : "+f"(score) : "f"(a), "f"(b));
+      }
+      score *= scale;
+      if (bias.address) {
+        const uint64_t pos = batch * bias.strides[0] + head * bias.strides[1] +
+                             query * bias.strides[2] + key * bias.strides[3];
+        score += load_value(bias.address, pos, bias.type);
+      }
+    }
+    scores[key] = score;
+    maximum = max_value(maximum, score);
+  }
+  maximum = reduce(maximum, scratch, true);
+  for (unsigned key = lane; key < p.kv_length; key += NVK_CUDNN_SDPA_THREADS) {
+    float weight = 0.0f;
+    if (maximum != -__builtin_inff()) {
+      const float exponent = (scores[key] - maximum) * 1.4426950408889634f;
+      asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(weight) : "f"(exponent));
+    }
+    scores[key] = weight;
+  }
+  __syncthreads();
+  if (lane == 0) {
+    float sum = 0.0f;
+    for (unsigned key = 0; key < p.kv_length; ++key)
+      sum += scores[key];
+    denominator = sum;
+  }
+  __syncthreads();
+  for (unsigned key = lane; key < p.kv_length; key += NVK_CUDNN_SDPA_THREADS) {
+    float prob = 0.0f;
+    if (denominator != 0.0f)
+      asm("div.rn.f32 %0, %1, %2;" : "=f"(prob) : "f"(scores[key]), "f"(denominator));
+    uint16_t bits;
+    if (p.types[NVK_SDPA_V] == 2) {
+      asm("cvt.rn.f16.f32 %0, %1;" : "=h"(bits) : "f"(prob));
+      asm("cvt.f32.f16 %0, %1;" : "=f"(prob) : "h"(bits));
+    } else {
+      asm("cvt.rn.bf16.f32 %0, %1;" : "=h"(bits) : "f"(prob));
+      asm("cvt.f32.bf16 %0, %1;" : "=f"(prob) : "h"(bits));
+    }
+    scores[key] = prob;
+  }
+  __syncthreads();
+  if (lane < p.value_depth) {
+    float value = 0.0f;
+    for (unsigned key = 0; key < p.kv_length; ++key) {
+      const uint64_t v = row_offset(p, NVK_SDPA_V, batch, vh, key);
+      float b = load_value(p.addresses[NVK_SDPA_V], v + lane * p.strides[NVK_SDPA_V][3],
+                           p.types[NVK_SDPA_V]);
+      asm("fma.rn.f32 %0, %1, %2, %0;" : "+f"(value) : "f"(scores[key]), "f"(b));
+    }
+    const uint64_t out = row_offset(p, NVK_SDPA_O, batch, head, query);
+    store_value(p.addresses[NVK_SDPA_O], out + lane * p.strides[NVK_SDPA_O][3],
+                p.types[NVK_SDPA_O], value);
+  }
+}
+
 DEVICE float fp8_scalar(uint64_t address) {
   return ((const float *)address)[0];
 }

@@ -220,6 +220,7 @@ struct cudnnContext {
   CUfunction bn_graph_function;
   CUmodule sdpa_forward_module;
   CUfunction sdpa_forward_function;
+  CUfunction sdpa_composite_function;
   CUfunction sdpa_forward_fp8_function;
   CUfunction sdpa_forward_bias_function;
   CUfunction sdpa_forward_sink_function;
@@ -4185,6 +4186,31 @@ cudnnStatus_t nvk_cudnn_graph_sdpa_forward_prepare(cudnnHandle_t candidate, bool
     return prepare_graph_kernel(handle->sdpa_forward_module, "nvk_cudnn_sdpa_forward_bias_v1",
         sizeof(nvk_cudnn_sdpa_forward_bias_params), &handle->sdpa_forward_bias_function);
   return CUDNN_STATUS_SUCCESS;
+}
+
+cudnnStatus_t nvk_cudnn_graph_sdpa_composite_prepare(cudnnHandle_t candidate) {
+  cudnnStatus_t status = nvk_cudnn_graph_sdpa_forward_prepare(candidate, false, false, false);
+  if (status != CUDNN_STATUS_SUCCESS)
+    return status;
+  return prepare_graph_kernel(candidate->sdpa_forward_module, "nvk_cudnn_sdpa_composite_v1",
+      sizeof(nvk_cudnn_sdpa_composite_params), &candidate->sdpa_composite_function);
+}
+
+cudnnStatus_t nvk_cudnn_graph_sdpa_composite_launch(
+    cudnnHandle_t candidate, const nvk_cudnn_sdpa_composite_params *params, uint32_t rows) {
+  cudnnHandle_t handle;
+  cudnnStatus_t status = validate_handle(candidate, &handle);
+  if (status != CUDNN_STATUS_SUCCESS)
+    return status;
+  if (!params || !rows || !params->base.base.kv_length ||
+      params->base.base.kv_length > NVK_CUDNN_SDPA_COMPOSITE_MAX_KEYS ||
+      params->base.base.value_depth > NVK_CUDNN_SDPA_THREADS)
+    return CUDNN_STATUS_BAD_PARAM;
+  if (!handle->sdpa_composite_function)
+    return CUDNN_STATUS_NOT_INITIALIZED;
+  void *args[] = {(void *)params};
+  return map_driver_error(cuLaunchKernel(handle->sdpa_composite_function, rows, 1, 1,
+      NVK_CUDNN_SDPA_THREADS, 1, 1, 0, (CUstream)handle->stream, args, NULL));
 }
 
 cudnnStatus_t nvk_cudnn_graph_sdpa_forward_fp8_prepare(

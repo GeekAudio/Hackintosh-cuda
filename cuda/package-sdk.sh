@@ -1086,6 +1086,7 @@ done
 for file in README.md CMakeLists.txt link_probe.cpp vector_add.cu stage-toolkit.py \
     nvk-cuda-toolkit.cmake nvk-clang-cuda-rules.cmake pytorch_python_smoke.py \
     pytorch_batchnorm_training.py pytorch_cublas_batched.py pytorch_fp8_sdpa.py pytorch_native_sdpa.py pytorch_graph_upload.py \
+    pytorch_sdpa_sweep.py \
     cmake-4.5.1-darwin-cuda.patch pytorch-v2.8.0-darwin-cuda.patch \
     pytorch_tensorbase_abi_probe.cu cutlass-ad7b2f5-darwin-libcxx.patch \
     pytorch-v2.8.0-nvk-sm86-only.patch pytorch-v2.8.0-nvk-bf16-batchnorm.patch \
@@ -2617,6 +2618,7 @@ verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_sdpa_forward_bias_v1
 verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_sdpa_forward_sink_v1
 verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_sdpa_forward_paged_v1
 verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_sdpa_forward_fp8_v1
+verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_sdpa_composite_v1
 verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_paged_cache_load
 verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_paged_cache_load_fp8
 verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_sdpa_diagonal_band_mask
@@ -2624,15 +2626,19 @@ verify_nvptx_fixture "$sdpa_fixture.ptx" nvk_cudnn_matmul_override_v1
 grep -Fqx '.version 7.1' "$sdpa_fixture.ptx" ||
     fail 'cuDNN SDPA PTX fixture version changed'
 verify_sha256 "${sdpa_fixture}.cu" \
-    c3ce3e92886402c8d511b06855af1060a7d8b00681f5cce069643e56e6cf55ff
+    1c336b0ea96a39db0e7fd5b29a97690550b4b6d90fdd5b7ca4f956f6b06e5a20
 verify_sha256 "${sdpa_fixture}.ptx" \
-    6048e54d3701121c78881e6859a98766ad90e4bb6bfa48a9506fae8e58f88dc5
+    9ab1a763440bf52dcba02a9d8667293fab888107a8723160a0ec3507258bd89d
 verify_sha256 "${sdpa_fixture}.sm_86.cubin" \
-    824209a03ecd6be32139820f59d5ba48db7daa12f9330c7ad76d1847b66c295c
+    be3663a8ab3488707a3a8a487375360ab0ccdb4cdf1c365706ef5c24cfcf59b7
 verify_sha256 "${sdpa_fixture}_abi.h" \
-    3d88b1a82244f8598582d0928b18d28cf12d3a5383b80c39fc2d6bc2173d7cab
+    965cdfff82756e79bb326a8827b0e85ab67f7e3a801e276064f221d155cb0a8d
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/rebuild-sdpa-forward.sh" \
-    9fc53efadeed4c9d035248af7236f4acee121d67674ea774afb42cdcff1a83cc
+    7f7a84bd1b69547b815a1b4c492cd3016758909d7cfc6ba11d685124b75f8060
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cudnn_sdpa_composite_v1 --parameter-size 632 \
+    --ptx "$sdpa_fixture.ptx" --cubin "$sdpa_fixture.sm_86.cubin" ||
+    fail 'cuDNN composite attention PTX/cubin ABI verification failed'
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/diagonal_band_mask_abi.h" 407af04fd3c20809fecea30ba3e7d4ac0f5b25b2ca0117419ab89838dda4ee5c
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/diagonal_band_mask.cuh" d274a505ab337f72e12c3316505b00633f0ebb9d2f4ce83ac6bd31e637db3c20
 verify_sha256 "$REPO_ROOT/cuda/kernels/cudnn/matmul_override_abi.h" 2f264df8e2ea7dc77a51079ab790d523b54f8656db3de6f3cff69839a79ca114
@@ -4781,6 +4787,7 @@ for relative_file in \
     tests/pytorch-toolchain/pytorch_batchnorm_training.py \
     tests/pytorch-toolchain/pytorch_native_sdpa.py \
     tests/pytorch-toolchain/pytorch_graph_upload.py \
+    tests/pytorch-toolchain/pytorch_sdpa_sweep.py \
     tests/pytorch-toolchain/pytorch_fp8_sdpa.py \
     tests/pytorch-toolchain/pytorch_fp8_attention_block.py \
     experiments/QWEN3-HF-PRETRAINED-ACCEPTANCE.md \

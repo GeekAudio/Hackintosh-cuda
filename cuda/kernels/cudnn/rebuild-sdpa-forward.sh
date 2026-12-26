@@ -88,6 +88,9 @@ build_once() {
         --entry nvk_cudnn_sdpa_diagonal_band_mask --parameter-size 192 \
         --ptx "$dir/sdpa_forward.ptx" --cubin "$dir/sdpa_forward.sm_86.cubin"
     "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
+        --entry nvk_cudnn_sdpa_composite_v1 --parameter-size 632 \
+        --ptx "$dir/sdpa_forward.ptx" --cubin "$dir/sdpa_forward.sm_86.cubin"
+    "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
         --entry nvk_cudnn_matmul_override_v1 --parameter-size 280 \
         --ptx "$dir/sdpa_forward.ptx" --cubin "$dir/sdpa_forward.sm_86.cubin"
 }

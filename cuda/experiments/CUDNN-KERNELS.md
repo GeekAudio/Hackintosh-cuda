@@ -361,6 +361,10 @@ checked 72 FP16/BF16 forward and gradient values.
 | `conv2d_device.h` | `38c9767a11b9f00296dff24cf0513e16e92d3e1b241c0794d5581f1e1ff8dea9` |
 
 
+## Composite SDPA inference
+
+`nvk_cudnn_sdpa_composite_v1` takes a 632-byte argument containing the forward bias parameters, a causal flag and the caller's fill value. One 128-thread block computes each query row. The kernel keeps up to 4,096 scores in shared memory, sums exponentials in key order and rounds probabilities to FP16 or BF16 before the value product. It preserves strided inputs and outputs. Only complete static inference graphs with private intermediate tensors qualify. Rebuild it with `kernels/cudnn/rebuild-sdpa-forward.sh` from the CUDA directory.
+
 ## Unified SDPA forward
 
 `nvk_cudnn_sdpa_forward` takes one 576-byte parameter block defined in

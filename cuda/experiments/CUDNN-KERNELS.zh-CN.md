@@ -272,6 +272,10 @@ RTX 3080套件检查了 FP32、FP16 和 BF16 前方的输入梯度和过滤梯�
 
 
 <a id="unified-sdpa-forward"></a>
+## 组合式 SDPA 推理
+
+`nvk_cudnn_sdpa_composite_v1` 使用 632 字节的参数块，包含前向偏置参数、因果标志和调用者传入的填充值。每个 128 线程的块计算一行查询，在共享内存中最多保存 4,096 个分数，按键顺序累加指数值。与值矩阵相乘前，概率会舍入至 FP16 或 BF16。内核保留输入和输出的步幅。仅完整且中间张量不对外可见的静态推理图可以走此路径。在 CUDA 目录运行 `kernels/cudnn/rebuild-sdpa-forward.sh` 可重新生成内核。
+
 ## 统一 SDPA 前向
 
 `nvk_cudnn_sdpa_forward` 需要一个 `sdpa_forward_abi.h` 定义的 576-byte 参数块。 128-thread 块处理一个查询行和一个数值列的牌子。它计算Q和K的注意概率，并在存储加权V结果之前使用在线日志和表达式合并键砖。可选行统计用第一列的牌子写入。每行键使用与序列长度无关的固定共享存储。 选择的左侧和右对角带在键铺设前与垫圈交叉。 ABI 带有界限和每个带的可选 query/KV 长度输入。 设备 INT64 seed/offset 驱动共享的 Philox Bernoulli 面具和可选的 FP32 RNG 倾弃符。

@@ -8,6 +8,7 @@
 #include "diagonal_band_mask_abi.h"
 
 #define NVK_CUDNN_SDPA_THREADS 128u
+#define NVK_CUDNN_SDPA_COMPOSITE_MAX_KEYS 4096u
 
 enum nvk_cudnn_sdpa_tensor {
   NVK_SDPA_Q, NVK_SDPA_K, NVK_SDPA_V, NVK_SDPA_O,
@@ -66,6 +67,12 @@ typedef struct nvk_cudnn_sdpa_forward_bias_params {
   nvk_cudnn_sdpa_bias_tensor bias;
 } nvk_cudnn_sdpa_forward_bias_params;
 
+typedef struct nvk_cudnn_sdpa_composite_params {
+  nvk_cudnn_sdpa_forward_bias_params base;
+  uint32_t causal;
+  float fill;
+} nvk_cudnn_sdpa_composite_params;
+
 typedef struct nvk_cudnn_sdpa_forward_sink_params {
   nvk_cudnn_sdpa_forward_bias_params base;
   uint64_t sink_address;
@@ -119,6 +126,7 @@ static_assert(sizeof(nvk_cudnn_sdpa_forward_params) == 576, "SDPA launch ABI");
 static_assert(offsetof(nvk_cudnn_sdpa_forward_params, bands) == 384, "SDPA band offsets");
 static_assert(sizeof(nvk_cudnn_sdpa_bias_tensor) == 48, "SDPA bias tensor ABI");
 static_assert(sizeof(nvk_cudnn_sdpa_forward_bias_params) == 624, "SDPA forward bias launch ABI");
+static_assert(sizeof(nvk_cudnn_sdpa_composite_params) == 632, "composite SDPA launch ABI");
 static_assert(offsetof(nvk_cudnn_sdpa_forward_bias_params, bias) == 576, "SDPA forward bias tensor offset");
 static_assert(sizeof(nvk_cudnn_sdpa_forward_sink_params) == 640, "SDPA forward sink launch ABI");
 static_assert(offsetof(nvk_cudnn_sdpa_forward_sink_params, sink_address) == 624, "SDPA forward sink address offset");
@@ -136,6 +144,7 @@ _Static_assert(sizeof(nvk_cudnn_sdpa_forward_params) == 576, "SDPA launch ABI");
 _Static_assert(offsetof(nvk_cudnn_sdpa_forward_params, bands) == 384, "SDPA band offsets");
 _Static_assert(sizeof(nvk_cudnn_sdpa_bias_tensor) == 48, "SDPA bias tensor ABI");
 _Static_assert(sizeof(nvk_cudnn_sdpa_forward_bias_params) == 624, "SDPA forward bias launch ABI");
+_Static_assert(sizeof(nvk_cudnn_sdpa_composite_params) == 632, "composite SDPA launch ABI");
 _Static_assert(offsetof(nvk_cudnn_sdpa_forward_bias_params, bias) == 576, "SDPA forward bias tensor offset");
 _Static_assert(sizeof(nvk_cudnn_sdpa_forward_sink_params) == 640, "SDPA forward sink launch ABI");
 _Static_assert(offsetof(nvk_cudnn_sdpa_forward_sink_params, sink_address) == 624, "SDPA forward sink address offset");

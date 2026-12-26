@@ -216,6 +216,22 @@ env NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
   python3.12 "$CLIENTS/pytorch_graph_upload.py" --sdk "$SDK_ROOT"
 ~~~
 
+### Attention masks and sequence lengths / 注意力掩码与序列长度
+
+With the same environment, run this check without loading model weights. Choose a new CSV filename for each run.
+
+保持上述环境即可运行此项检查，无需加载模型权重。每次运行请使用新的 CSV 文件名。
+
+~~~sh
+env NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
+  python3.12 "$CLIENTS/pytorch_sdpa_sweep.py" --sdk "$SDK_ROOT" \
+    --check-graph --csv attention.csv
+~~~
+
+The client forces cuDNN and runs 17 cases per dtype for FP16 and BF16. It checks direct GPU results against uploaded graph replay and a CPU FP32 reference. Fully masked rows and heads must return zeros. At 4,097 keys the general path must remain available. The CSV lists captured node counts, maximum absolute errors, output hashes and synchronized microseconds per replay. Each timed batch excludes capture, upload and three warmups. These times measure the attention operation only.
+
+客户端强制使用 cuDNN，分别对 FP16 和 BF16 各测 17 组，对照 GPU 直接执行、上传图重放和 CPU FP32 参考结果。完全遮蔽的查询行和注意力头必须输出零。键数为 4,097 时须保留通用路径。CSV 记录捕获节点数、最大绝对误差、输出哈希，以及含同步的单次重放平均微秒数。计时排除图捕获、上传和三次预热，仅测注意力操作。
+
 ## 5. Acceptance and RTX 3080 record / 验收标准与 RTX 3080 记录
 
 The pretrained client asserts the full pinned config and 596,049,920 parameters on each device. Every model parameter, buffer, input, output, and KV tensor must stay on the expected device. KV count is 2 × 28 = 56; each tensor must have shape (batch, 8, prompt_tokens + generated_tokens - 1, 128). CPU/GPU token IDs and decoded text must match; raw logits must be finite with relative RMSE ≤ 0.015 and cosine ≥ 0.9999 per generated step.

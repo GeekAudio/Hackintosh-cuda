@@ -95,6 +95,7 @@ typedef struct prepared_graph_node {
   nvk_cudnn_matmul_override_params matmul_override;
   union {
     nvk_cudnn_sdpa_forward_paged_params sdpa_forward;
+    nvk_cudnn_sdpa_composite_params sdpa_composite;
     nvk_cudnn_sdpa_forward_fp8_params sdpa_forward_fp8;
     nvk_cudnn_sdpa_backward_sink_params sdpa_backward;
     nvk_cudnn_paged_cache_load_params paged_cache;
@@ -2203,7 +2204,9 @@ static cudnnStatus_t prepare_graph_modules(const nvk_cudnn_graph_plan_view *view
         return status;
     }
     if (node->op_kind == NVK_CUDNN_GRAPH_SDPA_FORWARD) {
-      status = node->sdpa_fp8
+      status = node->sdpa_composite_forward
+          ? nvk_cudnn_graph_sdpa_composite_prepare(handle)
+          : node->sdpa_fp8
           ? nvk_cudnn_graph_sdpa_forward_fp8_prepare(handle)
           : nvk_cudnn_graph_sdpa_forward_prepare(
                 handle, node->sdpa_bias.present, node->sdpa_sink.present,
@@ -2477,6 +2480,8 @@ static cudnnStatus_t execute_node(cudnnHandle_t handle,
   case NVK_CUDNN_GRAPH_SDPA_FORWARD: {
     const uint32_t rows = (uint32_t)(node->x.dimensions[0] * node->x.dimensions[1] *
                                      node->x.dimensions[2]);
+    if (node->sdpa_composite_forward)
+      return nvk_cudnn_graph_sdpa_composite_launch(handle, &prepared->sdpa_composite, rows);
     if (node->sdpa_fp8)
       return nvk_cudnn_graph_sdpa_forward_fp8_launch(
           handle, &prepared->sdpa_forward_fp8, rows);
@@ -2751,6 +2756,16 @@ static cudnnStatus_t execute_graph_view(
               .block_size = (uint32_t)caches[i]->dimensions[2],
               .block_count = (uint32_t)caches[i]->dimensions[0]};
         }
+      } else if (node->sdpa_composite_forward) {
+        nvk_cudnn_sdpa_composite_params *args = &prepared[index].sdpa_composite;
+        status = prepare_sdpa_arguments(node, bindings, binding_count, &args->base.base);
+        if (status != CUDNN_STATUS_SUCCESS)
+          goto cleanup;
+        prepare_sdpa_bias(&node->sdpa_bias, bindings, binding_count, &args->base.bias);
+        args->causal = node->sdpa_composite_padding_fill.present;
+        args->fill = args->causal
+            ? resolve_host_scalar(bindings, binding_count, &node->sdpa_composite_padding_fill)
+            : 0.0f;
       } else {
         nvk_cudnn_sdpa_forward_paged_params *paged =
             &prepared[index].sdpa_forward;
