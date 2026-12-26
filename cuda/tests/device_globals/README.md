@@ -1,6 +1,24 @@
 # Device global symbol regression
 
-[简体中文](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/tests/device_globals/README.zh-CN.md)
+[简体中文](README.zh-CN.md)
+
+## Run the packaged graph tests
+
+Use an Intel macOS SDK with the NVK module-global bridge, such as the large-cubin build. From the SDK root, run these prebuilt clients without a compiler.
+
+```sh
+./bin/graph_symbols
+./bin/graph_symbols_ptds
+./bin/graph_symbol_lifetime ./cuda/kernels/runtime_device_globals.sm_86.nvfatbin
+```
+
+The first two programs test compiler-registered writable and constant symbols with both default-stream ABIs. Graph copies use byte offsets and sizes. Use CUDA-allocated pinned host memory or a device pointer. Keep the registration and memory alive through the last launch. Graph edits affect future instantiations. Executable edits affect subsequent launches of that executable.
+
+The last program deliberately unregisters the module. A stale copy must fail before earlier nodes write anything, even if re-registration reuses the device address. Rebind the graph's symbol nodes and instantiate it again. The client also resolves a registered kernel with `cudaGetFuncBySymbol`, checks the Driver module and launches through `cuLaunchKernel`.
+
+In a checkout, use `make -C cuda test-graph-symbols` with the compatible renderer selected. The checked-in fatbin comes from `runtime_device_globals.cu` using LLVM 21, CUDA 12.9 headers, nvJitLink 12.9.86 and nvFatbin 12.9.82. To reproduce it, set `NVK_SAVE_COMPILE_TEMPS` to an empty directory and add `-O2` to the compile command below. Compare the resulting `device.fatbin` with `cuda/kernels/runtime_device_globals.sm_86.nvfatbin`.
+
+## Build the Driver probes
 
 `device_globals_probe.ptx` is a minimal native `sm_86` module with an
 initialized writable `.global`, an initialized `.const`, and a kernel that

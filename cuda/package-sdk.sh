@@ -410,6 +410,9 @@ required_build_files=(
     cuda_arrays_ptds
     context_events
     context_events_ptds
+    graph_symbols
+    graph_symbols_ptds
+    graph_symbol_lifetime
     sparse_arrays
     sparse_arrays_ptds
     mipmapped_arrays
@@ -1008,7 +1011,7 @@ copy_source cuda/tests/cuda_graph_memcpy_nodes.c tests/cuda_graph_memcpy_nodes.c
 copy_source cuda/tests/runtime_library.c tests/runtime_library.c
 copy_source cuda/tests/driver_copy3d.c tests/driver_copy3d.c
 copy_source cuda/tests/driver_copy2d.c tests/driver_copy2d.c
-for file in README.md README.zh-CN.md device_globals_probe.ptx driver_device_globals.c runtime_device_globals.cu; do
+for file in README.md README.zh-CN.md device_globals_probe.ptx driver_device_globals.c runtime_device_globals.cu graph_symbol_lifetime.c; do
     copy_source "cuda/tests/device_globals/$file" "tests/device_globals/$file"
 done
 for file in build_probe.sh build_driver_probe.sh; do
@@ -1444,6 +1447,7 @@ copy_source cuda/kernels/vector_add.sm_89.cubin cuda/kernels/vector_add.sm_89.cu
 copy_source cuda/kernels/generic_address_spaces.ptx cuda/kernels/generic_address_spaces.ptx
 copy_source cuda/kernels/generic_address_spaces.sm_86.cubin cuda/kernels/generic_address_spaces.sm_86.cubin
 copy_source cuda/kernels/vector_add.sm_86.nvfatbin cuda/kernels/vector_add.sm_86.nvfatbin
+copy_source cuda/kernels/runtime_device_globals.sm_86.nvfatbin cuda/kernels/runtime_device_globals.sm_86.nvfatbin
 copy_source cuda/kernels/macuda/LICENSE licenses/macuda/LICENSE
 copy_source cuda/kernels/macuda/README.md cuda/kernels/macuda/README.md
 copy_source cuda/kernels/macuda/gemm.sm_86.cubin cuda/kernels/macuda/gemm.sm_86.cubin
@@ -2164,6 +2168,8 @@ verify_sha256 "$REPO_ROOT/cuda/kernels/vector_add.clang.ptx" \
     4c2b8926166d29acd648e3cc6ea9bff06a26d94edc2c400baec8db0fb80474e6
 verify_sha256 "$REPO_ROOT/cuda/kernels/vector_add.sm_86.nvfatbin" \
     343cbe0dbc4ce0e84d7cad4952cc3cf20882d16915feb4410c56a1cd678b096a
+verify_sha256 "$REPO_ROOT/cuda/kernels/runtime_device_globals.sm_86.nvfatbin" \
+    e188b2d7123cfd392e1e8644563b02fa1cdaad5280d37b7bdef5e04be7b950ea
 verify_nvptx_fixture "$REPO_ROOT/cuda/kernels/vector_add.clang.ptx" vector_add
 verify_sha256 "$REPO_ROOT/cuda/tests/llama-scale/LICENSE.llama.cpp" \
     94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d
@@ -3697,6 +3703,9 @@ for relative_file in \
     bin/cuda_arrays_ptds \
     bin/context_events \
     bin/context_events_ptds \
+    bin/graph_symbols \
+    bin/graph_symbols_ptds \
+    bin/graph_symbol_lifetime \
     bin/sparse_arrays \
     bin/sparse_arrays_ptds \
     bin/mipmapped_arrays \
@@ -4288,6 +4297,7 @@ for relative_file in \
     tests/device_globals/device_globals_probe.ptx \
     tests/device_globals/driver_device_globals.c \
     tests/device_globals/runtime_device_globals.cu \
+    tests/device_globals/graph_symbol_lifetime.c \
     tests/device_globals/build_probe.sh \
     tests/device_globals/build_driver_probe.sh \
     tests/driver_vmm.c \
@@ -4854,6 +4864,7 @@ for relative_file in \
     tests/cudnn_backward.c \
     cuda/kernels/vector_add.clang.ptx \
     cuda/kernels/vector_add.sm_86.nvfatbin \
+    cuda/kernels/runtime_device_globals.sm_86.nvfatbin \
     cuda/kernels/build-cu-app.sh \
     cuda/kernels/prepare-cu-rdc.py \
     tests/cuda-rdc/main.cu \

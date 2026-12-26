@@ -505,6 +505,7 @@ typedef struct CUmemoryPool_st *cudaMemPool_t;
 
 /* CUDA Runtime 12.9 handles and option enums used by the library API. */
 typedef struct CUkern_st *cudaKernel_t;
+typedef struct CUfunc_st *cudaFunction_t;
 typedef struct CUlib_st *cudaLibrary_t;
 
 enum cudaJitOption {
@@ -999,6 +1000,7 @@ cudaError_t CUDARTAPI cudaGetDeviceProperties_v2(struct cudaDeviceProp *prop,
                                                   int device);
 #define cudaGetDeviceProperties cudaGetDeviceProperties_v2
 
+cudaError_t CUDARTAPI cudaGetFuncBySymbol(cudaFunction_t *function, const void *symbol);
 cudaError_t CUDARTAPI cudaGetKernel(cudaKernel_t *kernel,
                                     const void *entry_function_address);
 cudaError_t CUDARTAPI cudaLibraryLoadData(
@@ -1435,6 +1437,26 @@ cudaError_t CUDARTAPI cudaGraphAddMemcpyNode(
 cudaError_t CUDARTAPI cudaGraphAddMemcpyNode1D(
     cudaGraphNode_t *node, cudaGraph_t graph, const cudaGraphNode_t *dependencies,
     size_t count, void *destination, const void *source, size_t bytes, cudaMemcpyKind kind);
+cudaError_t CUDARTAPI cudaGraphAddMemcpyNodeToSymbol(
+    cudaGraphNode_t *node, cudaGraph_t graph, const cudaGraphNode_t *dependencies,
+    size_t numDependencies, const void *symbol, const void *source,
+    size_t count, size_t offset, cudaMemcpyKind kind);
+cudaError_t CUDARTAPI cudaGraphAddMemcpyNodeFromSymbol(
+    cudaGraphNode_t *node, cudaGraph_t graph, const cudaGraphNode_t *dependencies,
+    size_t numDependencies, void *destination, const void *symbol,
+    size_t count, size_t offset, cudaMemcpyKind kind);
+cudaError_t CUDARTAPI cudaGraphMemcpyNodeSetParamsToSymbol(
+    cudaGraphNode_t node, const void *symbol, const void *source,
+    size_t count, size_t offset, cudaMemcpyKind kind);
+cudaError_t CUDARTAPI cudaGraphMemcpyNodeSetParamsFromSymbol(
+    cudaGraphNode_t node, void *destination, const void *symbol,
+    size_t count, size_t offset, cudaMemcpyKind kind);
+cudaError_t CUDARTAPI cudaGraphExecMemcpyNodeSetParamsToSymbol(
+    cudaGraphExec_t exec, cudaGraphNode_t node, const void *symbol, const void *source,
+    size_t count, size_t offset, cudaMemcpyKind kind);
+cudaError_t CUDARTAPI cudaGraphExecMemcpyNodeSetParamsFromSymbol(
+    cudaGraphExec_t exec, cudaGraphNode_t node, void *destination, const void *symbol,
+    size_t count, size_t offset, cudaMemcpyKind kind);
 cudaError_t CUDARTAPI cudaGraphMemcpyNodeGetParams(
     cudaGraphNode_t node, struct cudaMemcpy3DParms *params);
 cudaError_t CUDARTAPI cudaGraphMemcpyNodeSetParams(
@@ -1710,6 +1732,68 @@ template <typename T>
 inline cudaError_t cudaGetSymbolSize(size_t *size, const T &symbol)
 {
     return ::cudaGetSymbolSize(size, reinterpret_cast<const void *>(&symbol));
+}
+
+template <typename T>
+inline cudaError_t cudaGraphAddMemcpyNodeToSymbol(
+    cudaGraphNode_t *node, cudaGraph_t graph, const cudaGraphNode_t *dependencies,
+    size_t numDependencies, const T &symbol, const void *source,
+    size_t count, size_t offset, cudaMemcpyKind kind)
+{
+    return ::cudaGraphAddMemcpyNodeToSymbol(
+        node, graph, dependencies, numDependencies,
+        reinterpret_cast<const void *>(&symbol), source, count, offset, kind);
+}
+
+template <typename T>
+inline cudaError_t cudaGraphAddMemcpyNodeFromSymbol(
+    cudaGraphNode_t *node, cudaGraph_t graph, const cudaGraphNode_t *dependencies,
+    size_t numDependencies, void *destination, const T &symbol,
+    size_t count, size_t offset, cudaMemcpyKind kind)
+{
+    return ::cudaGraphAddMemcpyNodeFromSymbol(
+        node, graph, dependencies, numDependencies,
+        destination, reinterpret_cast<const void *>(&symbol), count, offset, kind);
+}
+
+template <typename T>
+inline cudaError_t cudaGraphMemcpyNodeSetParamsToSymbol(
+    cudaGraphNode_t node, const T &symbol, const void *source,
+    size_t count, size_t offset, cudaMemcpyKind kind)
+{
+    return ::cudaGraphMemcpyNodeSetParamsToSymbol(
+        node,
+        reinterpret_cast<const void *>(&symbol), source, count, offset, kind);
+}
+
+template <typename T>
+inline cudaError_t cudaGraphMemcpyNodeSetParamsFromSymbol(
+    cudaGraphNode_t node, void *destination, const T &symbol,
+    size_t count, size_t offset, cudaMemcpyKind kind)
+{
+    return ::cudaGraphMemcpyNodeSetParamsFromSymbol(
+        node,
+        destination, reinterpret_cast<const void *>(&symbol), count, offset, kind);
+}
+
+template <typename T>
+inline cudaError_t cudaGraphExecMemcpyNodeSetParamsToSymbol(
+    cudaGraphExec_t exec, cudaGraphNode_t node, const T &symbol, const void *source,
+    size_t count, size_t offset, cudaMemcpyKind kind)
+{
+    return ::cudaGraphExecMemcpyNodeSetParamsToSymbol(
+        exec, node,
+        reinterpret_cast<const void *>(&symbol), source, count, offset, kind);
+}
+
+template <typename T>
+inline cudaError_t cudaGraphExecMemcpyNodeSetParamsFromSymbol(
+    cudaGraphExec_t exec, cudaGraphNode_t node, void *destination, const T &symbol,
+    size_t count, size_t offset, cudaMemcpyKind kind)
+{
+    return ::cudaGraphExecMemcpyNodeSetParamsFromSymbol(
+        exec, node,
+        destination, reinterpret_cast<const void *>(&symbol), count, offset, kind);
 }
 
 template <typename T>

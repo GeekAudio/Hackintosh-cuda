@@ -727,6 +727,19 @@ static cudaError_t prune_stale_registered_modules_locked(
     return cudaSuccess;
 }
 
+static cudaError_t return_device_function(CUfunction function, void *out)
+{
+    *(cudaFunction_t *)out = function;
+    return cudaSuccess;
+}
+
+cudaError_t CUDARTAPI cudaGetFuncBySymbol(cudaFunction_t *function, const void *symbol)
+{
+    if (!function || !symbol)
+        return nvkCudaRuntimeSetLastError(cudaErrorInvalidValue);
+    return nvkCudaRuntimeWithFunction(symbol, return_device_function, function);
+}
+
 cudaError_t CUDARTAPI cudaGetKernel(cudaKernel_t *kernel_out,
                                     const void *entry_function_address)
 {

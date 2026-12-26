@@ -898,6 +898,12 @@ CUresult nvk_graph_validate_event(CUevent event, bool wait)
     return CUDA_SUCCESS;
 }
 
+uint64_t nvk_graph_symbol_id(CUdeviceptr address)
+{
+    (void)address;
+    return 0;
+}
+
 bool nvk_graph_kernel_live(CUfunction function, const void *identity)
 {
     return function == fixture_kernel_function &&

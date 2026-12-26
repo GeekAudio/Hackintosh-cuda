@@ -1101,6 +1101,130 @@ cudaError_t CUDARTAPI cudaGraphExecMemcpyNodeSetParams1D(
     return cudaGraphExecMemcpyNodeSetParams(exec, node, &params);
 }
 
+typedef struct {
+    enum { GRAPH_SYMBOL_ADD, GRAPH_SYMBOL_SET, GRAPH_SYMBOL_EXEC_SET } action;
+    cudaGraphNode_t *out;
+    cudaGraph_t graph;
+    const cudaGraphNode_t *dependencies;
+    size_t dependency_count;
+    cudaGraphNode_t node;
+    cudaGraphExec_t exec;
+    void *destination;
+    const void *source;
+    size_t count, offset;
+    cudaMemcpyKind kind;
+} GraphSymbolCopy;
+
+/* Keep the registration locked until the Driver has validated the device
+ * range and recorded its allocation identity. The graph stores the resolved
+ * address, never a pointer into the Runtime registration list. */
+static cudaError_t set_graph_symbol_address(CUdeviceptr address, size_t size, void *opaque)
+{
+    GraphSymbolCopy *c = opaque;
+    if (c->offset > size || c->count > size - c->offset ||
+        c->offset > UINTPTR_MAX - address)
+        return cudaErrorInvalidValue;
+    void *symbol = (void *)(uintptr_t)(address + c->offset);
+    void *dst = c->destination ? c->destination : symbol;
+    const void *src = c->source ? c->source : symbol;
+    switch (c->action) {
+    case GRAPH_SYMBOL_ADD:
+        return cudaGraphAddMemcpyNode1D(c->out, c->graph, c->dependencies,
+                                        c->dependency_count, dst, src, c->count, c->kind);
+    case GRAPH_SYMBOL_SET:
+        return cudaGraphMemcpyNodeSetParams1D(c->node, dst, src, c->count, c->kind);
+    case GRAPH_SYMBOL_EXEC_SET:
+        return cudaGraphExecMemcpyNodeSetParams1D(c->exec, c->node, dst, src, c->count, c->kind);
+    }
+    return cudaErrorInvalidValue;
+}
+
+static cudaError_t graph_symbol_copy(GraphSymbolCopy *copy, const void *symbol, bool to_symbol)
+{
+    if (!symbol)
+        return return_error(cudaErrorInvalidSymbol);
+    if (!copy->count || (to_symbol ? !copy->source : !copy->destination) ||
+        (copy->action == GRAPH_SYMBOL_ADD && (!copy->out || !copy->graph ||
+            (copy->dependency_count && !copy->dependencies))) ||
+        (copy->action != GRAPH_SYMBOL_ADD && !copy->node) ||
+        (copy->action == GRAPH_SYMBOL_EXEC_SET && !copy->exec))
+        return return_error(cudaErrorInvalidValue);
+    if (copy->kind != cudaMemcpyDefault && copy->kind != cudaMemcpyDeviceToDevice &&
+        copy->kind != (to_symbol ? cudaMemcpyHostToDevice : cudaMemcpyDeviceToHost))
+        return return_error(cudaErrorInvalidMemcpyDirection);
+    return nvkCudaRuntimeWithGlobal(symbol, set_graph_symbol_address, copy);
+}
+
+cudaError_t CUDARTAPI cudaGraphAddMemcpyNodeToSymbol(
+    cudaGraphNode_t *node, cudaGraph_t graph, const cudaGraphNode_t *dependencies,
+    size_t numDependencies, const void *symbol, const void *source,
+    size_t count, size_t offset, cudaMemcpyKind kind)
+{
+    GraphSymbolCopy copy = {
+        .action = GRAPH_SYMBOL_ADD, .out = node, .graph = graph, .dependencies = dependencies,
+        .dependency_count = numDependencies,
+        .source = source, .count = count, .offset = offset, .kind = kind
+    };
+    return graph_symbol_copy(&copy, symbol, true);
+}
+
+cudaError_t CUDARTAPI cudaGraphAddMemcpyNodeFromSymbol(
+    cudaGraphNode_t *node, cudaGraph_t graph, const cudaGraphNode_t *dependencies,
+    size_t numDependencies, void *destination, const void *symbol,
+    size_t count, size_t offset, cudaMemcpyKind kind)
+{
+    GraphSymbolCopy copy = {
+        .action = GRAPH_SYMBOL_ADD, .out = node, .graph = graph, .dependencies = dependencies,
+        .dependency_count = numDependencies,
+        .destination = destination, .count = count, .offset = offset, .kind = kind
+    };
+    return graph_symbol_copy(&copy, symbol, false);
+}
+
+cudaError_t CUDARTAPI cudaGraphMemcpyNodeSetParamsToSymbol(
+    cudaGraphNode_t node, const void *symbol, const void *source,
+    size_t count, size_t offset, cudaMemcpyKind kind)
+{
+    GraphSymbolCopy copy = {
+        .action = GRAPH_SYMBOL_SET, .node = node,
+        .source = source, .count = count, .offset = offset, .kind = kind
+    };
+    return graph_symbol_copy(&copy, symbol, true);
+}
+
+cudaError_t CUDARTAPI cudaGraphMemcpyNodeSetParamsFromSymbol(
+    cudaGraphNode_t node, void *destination, const void *symbol,
+    size_t count, size_t offset, cudaMemcpyKind kind)
+{
+    GraphSymbolCopy copy = {
+        .action = GRAPH_SYMBOL_SET, .node = node,
+        .destination = destination, .count = count, .offset = offset, .kind = kind
+    };
+    return graph_symbol_copy(&copy, symbol, false);
+}
+
+cudaError_t CUDARTAPI cudaGraphExecMemcpyNodeSetParamsToSymbol(
+    cudaGraphExec_t exec, cudaGraphNode_t node, const void *symbol, const void *source,
+    size_t count, size_t offset, cudaMemcpyKind kind)
+{
+    GraphSymbolCopy copy = {
+        .action = GRAPH_SYMBOL_EXEC_SET, .exec = exec, .node = node,
+        .source = source, .count = count, .offset = offset, .kind = kind
+    };
+    return graph_symbol_copy(&copy, symbol, true);
+}
+
+cudaError_t CUDARTAPI cudaGraphExecMemcpyNodeSetParamsFromSymbol(
+    cudaGraphExec_t exec, cudaGraphNode_t node, void *destination, const void *symbol,
+    size_t count, size_t offset, cudaMemcpyKind kind)
+{
+    GraphSymbolCopy copy = {
+        .action = GRAPH_SYMBOL_EXEC_SET, .exec = exec, .node = node,
+        .destination = destination, .count = count, .offset = offset, .kind = kind
+    };
+    return graph_symbol_copy(&copy, symbol, false);
+}
+
 static bool pitched_3d_regions_overlap(const Runtime3DPlan *plan,
                                       const struct cudaMemcpy3DParms *p)
 {

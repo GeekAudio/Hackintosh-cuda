@@ -64,6 +64,9 @@ def main():
     if args.external_call:
         run(sdk, "driver_link", "--require-external-call")
     if args.module_globals:
+        run(sdk, "graph_symbols")
+        run(sdk, "graph_symbols_ptds")
+        run(sdk, "graph_symbol_lifetime", kernels / "runtime_device_globals.sm_86.nvfatbin")
         probes = sdk / "tests/device_globals"
         with tempfile.TemporaryDirectory(prefix="CUDA globals ") as directory:
             cubin = Path(directory) / "globals.cubin"

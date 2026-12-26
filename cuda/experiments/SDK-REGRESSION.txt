@@ -95,6 +95,10 @@ From this extracted directory, run:
   ./bin/cuda_arrays_ptds ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/context_events ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/context_events_ptds ./cuda/kernels/vector_add.sm_86.cubin
+  # Requires the NVK module-global bridge, included in the large-cubin SDK.
+  ./bin/graph_symbols
+  ./bin/graph_symbols_ptds
+  ./bin/graph_symbol_lifetime ./cuda/kernels/runtime_device_globals.sm_86.nvfatbin
   ./bin/sparse_arrays ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/sparse_arrays_ptds ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/mipmapped_arrays ./cuda/kernels/vector_add.sm_86.cubin

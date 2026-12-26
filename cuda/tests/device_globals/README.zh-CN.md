@@ -2,6 +2,24 @@
 
 [English](README.md)
 
+## 运行包内的图测试
+
+请使用支持 NVK 模块全局变量接口的 Intel macOS SDK，例如内置大模块支持的版本。进入 SDK 根目录后运行以下预编译程序，无需编译器。
+
+```sh
+./bin/graph_symbols
+./bin/graph_symbols_ptds
+./bin/graph_symbol_lifetime ./cuda/kernels/runtime_device_globals.sm_86.nvfatbin
+```
+
+前两个程序分别使用两种默认流 ABI，检查由编译器注册的可写全局变量和常量。图复制的偏移和大小均以字节为单位。另一端应使用 CUDA 分配的页锁定主机内存或设备指针。符号注册和相关内存须保留到最后一次执行完成。修改原图会影响后续实例化，修改可执行图只影响该实例后续的启动。
+
+最后一个程序会主动注销模块。即使重新注册后复用了设备地址，旧图也应在前序节点写入前返回错误。要再次使用，请重新绑定原图的符号节点并重新实例化。程序还通过 `cudaGetFuncBySymbol` 解析注册的内核，核对 Driver 模块并用 `cuLaunchKernel` 启动。
+
+在源码仓库中选定兼容渲染器后运行 `make -C cuda test-graph-symbols`。仓库中的 fatbin 由 `runtime_device_globals.cu` 使用 LLVM 21、CUDA 12.9 头文件、nvJitLink 12.9.86 和 nvFatbin 12.9.82 生成。复现时，将 `NVK_SAVE_COMPILE_TEMPS` 设为空目录，在下方编译命令中加入 `-O2`，然后对比生成的 `device.fatbin` 和 `cuda/kernels/runtime_device_globals.sm_86.nvfatbin`。
+
+## 构建 Driver 探针
+
 `device_globals_probe.ptx` 是最小的原生 `sm_86` 模块，含已初始化的可写
 `.global`、已初始化的 `.const`，以及读取和更新这些值的内核。
 从解压后的 SDK 目录，用 SDK 的 `ptxjit` 和 x86-64 CUDA 12.9

@@ -293,6 +293,7 @@ all: $(OUT)/driver_unified_copy $(OUT)/driver_unified_copy_ptds
 all: $(OUT)/batch_copy $(OUT)/batch_copy_ptds
 all: $(OUT)/cuda_arrays $(OUT)/cuda_arrays_ptds
 all: $(OUT)/context_events $(OUT)/context_events_ptds
+all: $(OUT)/graph_symbols $(OUT)/graph_symbols_ptds $(OUT)/graph_symbol_lifetime
 all: $(OUT)/sparse_arrays $(OUT)/sparse_arrays_ptds
 all: $(OUT)/mipmapped_arrays $(OUT)/mipmapped_arrays_ptds
 all: $(OUT)/cudnn_rnn_tanh_training_f32_cuda
@@ -867,6 +868,28 @@ test-user-object-runtime-abi: $(OUT)/cuda_user_object_runtime_abi $(OUT)/cuda_us
 
 $(OUT)/cuda_user_object_runtime_local_abi.o: tests/cuda_user_object_runtime_local_abi.cpp include/cuda_runtime_api.h | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++14 $(WARNINGS) -Iinclude -c "$<" -o "$@"
+
+SYMBOL_FATBIN = kernels/runtime_device_globals.sm_86.nvfatbin
+$(OUT)/graph_symbols_ptds.o: PTDS_FLAGS = -DCUDA_API_PER_THREAD_DEFAULT_STREAM
+$(OUT)/graph_symbols.o $(OUT)/graph_symbols_ptds.o: tests/device_globals/runtime_device_globals.cu tests/clang_host_compat.h $(SYMBOL_FATBIN) include/cuda.h include/cuda_runtime.h include/cuda_runtime_api.h cuda_subset.h | $(OUT)
+	$(CXX) $(CPPFLAGS) $(PTDS_FLAGS) $(CFLAGS) $(WARNINGS) -std=c++17 -x cuda \
+	    --cuda-host-only --cuda-gpu-arch=sm_86 -nocudainc -nocudalib -Iinclude -I. \
+	    -include tests/clang_host_compat.h -Xclang -fcuda-include-gpubinary \
+	    -Xclang "$(SYMBOL_FATBIN)" -c "$<" -o "$@"
+
+$(OUT)/graph_symbols $(OUT)/graph_symbols_ptds: $(OUT)/%: $(OUT)/%.o $(RUNTIME) $(LIB)
+	$(CXX) "$<" $(LOCAL_LINK) -lcudart_nvk $(LDFLAGS) -o "$@"
+
+$(OUT)/graph_symbol_lifetime: tests/device_globals/graph_symbol_lifetime.c include/cuda_runtime_api.h include/cuda.h cuda_subset.h $(RUNTIME) $(LIB)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
+	    $(LOCAL_LINK) -lcudart_nvk -lcuda_nvk $(LDFLAGS) -o "$@"
+
+# This gate needs an NVK build with the CUDA module-global bridge.
+.PHONY: test-graph-symbols
+test-graph-symbols: $(OUT)/graph_symbols $(OUT)/graph_symbols_ptds $(OUT)/graph_symbol_lifetime
+	"$(OUT)/graph_symbols"
+	"$(OUT)/graph_symbols_ptds"
+	"$(OUT)/graph_symbol_lifetime" "$(SYMBOL_FATBIN)"
 
 $(OUT)/context_events_ptds: PTDS_FLAGS = -DCUDA_API_PER_THREAD_DEFAULT_STREAM
 $(OUT)/context_events $(OUT)/context_events_ptds: tests/context_events.c cuda_subset.h include/cuda.h include/cuda_runtime_api.h $(OUT)/libcuda.dylib $(OUT)/libcudart.dylib

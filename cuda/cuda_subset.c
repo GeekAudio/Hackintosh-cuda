@@ -7741,6 +7741,18 @@ CUresult nvkCuFunctionGetParameterInfo(CUfunction function,
     return CUDA_SUCCESS;
 }
 
+/* Called with the Driver state lock held. Module unload removes this
+ * allocation, and a new module at the same address gets a different ID. */
+uint64_t nvk_graph_symbol_id(CUdeviceptr address)
+{
+    CUcontext context;
+    struct CudaAllocation *allocation;
+    if (!address || current_context(&context) != CUDA_SUCCESS ||
+        find_buffer_range_scoped(context, address, 1, &allocation, NULL, NULL, true) != CUDA_SUCCESS)
+        return 0;
+    return allocation->module_owner ? allocation->buffer_id : 0;
+}
+
 bool nvk_graph_kernel_live(CUfunction function, const void *identity)
 {
     return nvk_graph_kernel_name(function, identity) != NULL;

@@ -1131,6 +1131,13 @@ RTX 3080 测试使用 NVIDIA CUDA 12.9 官方头文件，执行混合 Driver 和
 Runtime 的图，并验证 GPU 输出、边界保护值、回调顺序、参数更新和
 内存分配的生命周期。 [Driver API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__GRAPH.html) · [真机测试](../tests/cuda_graph_generic_nodes.c)
 
+<a id="cuda-graph-symbol-copies"></a>
+### CUDA Graph 符号复制
+
+Runtime 为 `cudaGraphAddMemcpyNode`、`cudaGraphMemcpyNodeSetParams` 和 `cudaGraphExecMemcpyNodeSetParams` 分别提供 `ToSymbol` 和 `FromSymbol` 接口。C++ 传入已注册变量的引用，C 传入主机注册标识。字节偏移和非零长度须在符号范围内。另一端可以是 CUDA 分配的页锁定主机指针或设备指针。更新可执行图时须保持复制方向不变。
+
+在 Intel macOS 和 RTX 3080 上，[符号测试客户端](../tests/device_globals/README.zh-CN.md) 使用 SDK 和 CUDA 12.9 头文件均通过。测试覆盖 GPU 写入、常量读取、图克隆、实例隔离、非对齐的两字节复制、更新失败和流捕获。重新注册模块后复用了原设备地址，旧节点在任何写入前拒绝重放，重新绑定并实例化后成功。Driver 用 `cudaGetFuncBySymbol` 返回的函数启动内核，三个输出值均符合预期。这些测试要求 NVK 支持模块全局变量接口。
+
 <a id="cuda-graph-memcpy-nodes"></a>
 ### CUDA Graph 内存拷贝节点
 

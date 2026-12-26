@@ -2405,6 +2405,12 @@ runs a mixed Driver and Runtime graph, compares GPU results and guard bytes,
 and checks callback ordering, source and executable updates, and allocation
 lifetimes. [Driver API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__GRAPH.html) · [Hardware test](../tests/cuda_graph_generic_nodes.c)
 
+### CUDA Graph symbol copies
+
+The Runtime provides both `ToSymbol` and `FromSymbol` variants of `cudaGraphAddMemcpyNode`, `cudaGraphMemcpyNodeSetParams` and `cudaGraphExecMemcpyNodeSetParams`. In C++, pass the registered variable by reference. In C, pass its host registration token. Byte offsets and nonzero lengths must fit the symbol. The other operand may be a CUDA-allocated pinned host pointer or a device pointer. Executable updates preserve the copy direction.
+
+On Intel macOS with an RTX 3080, the [symbol clients](../tests/device_globals/README.md) passed with SDK and CUDA 12.9 headers. They checked GPU writes and constant reads, graph cloning, executable isolation, unaligned two-byte copies, failed updates and capture. Re-registering the module reused its device address. Stale nodes rejected replay before any write. Rebinding and instantiating a new executable succeeded. The Driver launched the same function returned by `cudaGetFuncBySymbol` and produced the expected three words. These tests require the NVK module-global bridge.
+
 ### CUDA Graph memcpy nodes
 
 The CUDA 12.9 Driver and Runtime APIs can add, query and edit memcpy nodes

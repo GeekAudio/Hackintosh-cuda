@@ -32,6 +32,7 @@ typedef struct GraphNode {
         } allocation;
         CUdeviceptr free_address;
     } command;
+    uint64_t source_symbol_id, destination_symbol_id;
     CudaGraphAllocation *allocation;
     void **arguments;
     size_t *argument_sizes;
@@ -849,11 +850,29 @@ CUresult nvk_graph_capture_free(CudaCaptureStream *target, CUdeviceptr address)
     return result;
 }
 
+static void store_copy(GraphNode *node, const CUDA_MEMCPY3D *copy)
+{
+    node->command.copy = *copy;
+    node->source_symbol_id = copy->srcMemoryType == CU_MEMORYTYPE_DEVICE
+        ? nvk_graph_symbol_id(copy->srcDevice) : 0;
+    node->destination_symbol_id = copy->dstMemoryType == CU_MEMORYTYPE_DEVICE
+        ? nvk_graph_symbol_id(copy->dstDevice) : 0;
+}
+
+static bool copy_symbols_live(const GraphNode *node)
+{
+    const CUDA_MEMCPY3D *copy = &node->command.copy;
+    return (!node->source_symbol_id ||
+            node->source_symbol_id == nvk_graph_symbol_id(copy->srcDevice)) &&
+           (!node->destination_symbol_id ||
+            node->destination_symbol_id == nvk_graph_symbol_id(copy->dstDevice));
+}
+
 static GraphNode *new_copy_node(const CUDA_MEMCPY3D *copy)
 {
     GraphNode *node = new_node(CU_GRAPH_NODE_TYPE_MEMCPY);
     if (node)
-        node->command.copy = *copy;
+        store_copy(node, copy);
     return node;
 }
 
@@ -2204,6 +2223,8 @@ static CUresult clone_graph_node(const GraphNode *source, unsigned depth,
     switch (source->type) {
     case CU_GRAPH_NODE_TYPE_MEMCPY:
         clone->command.copy = source->command.copy;
+        clone->source_symbol_id = source->source_symbol_id;
+        clone->destination_symbol_id = source->destination_symbol_id;
         break;
     case CU_GRAPH_NODE_TYPE_MEMSET:
         clone->command.memory = source->command.memory;
@@ -3312,7 +3333,7 @@ static CUresult replace_copy_node(GraphNode **slot, const CUDA_MEMCPY3D *copy)
 {
     CUresult result = make_memory_node_unique(slot);
     if (result == CUDA_SUCCESS)
-        (*slot)->command.copy = *copy;
+        store_copy(*slot, copy);
     return result;
 }
 
@@ -3777,6 +3798,8 @@ CUresult cuGraphExecMemcpyNodeSetParams(
         exec->nodes[index]->type != CU_GRAPH_NODE_TYPE_MEMCPY)
         return CUDA_ERROR_INVALID_VALUE;
     const CUDA_MEMCPY3D *old = &exec->nodes[index]->command.copy;
+    if (!copy_symbols_live(exec->nodes[index]))
+        return CUDA_ERROR_INVALID_VALUE;
     CUDA_MEMCPY3D copy = *params;
     if (old->Height != 1 || old->Depth != 1 || copy.Height != 1 || copy.Depth != 1)
         return CUDA_ERROR_INVALID_VALUE;
@@ -3861,6 +3884,8 @@ static CUresult replay_node(const GraphNode *node, CUstream stream, bool auto_fr
     }
     if (node->type == CU_GRAPH_NODE_TYPE_MEMCPY) {
         const CUDA_MEMCPY3D *copy = &node->command.copy;
+        if (replay_phase == GRAPH_REPLAY_VALIDATE && !copy_symbols_live(node))
+            return CUDA_ERROR_INVALID_HANDLE;
         // Captured linear copies have no offsets and need no pitched preflight.
         if (copy->srcMemoryType != CU_MEMORYTYPE_ARRAY && copy->dstMemoryType != CU_MEMORYTYPE_ARRAY &&
             copy->Height == 1 && copy->Depth == 1 && !copy->srcXInBytes && !copy->srcY &&
@@ -4136,7 +4161,8 @@ static CUresult validate_graph_update(CUgraphExec exec, CUgraph graph,
             }
         }
         if (node->type == CU_GRAPH_NODE_TYPE_MEMCPY &&
-            !same_copy_types(&old->command.copy, &node->command.copy)) {
+            (!copy_symbols_live(old) || !copy_symbols_live(node) ||
+             !same_copy_types(&old->command.copy, &node->command.copy))) {
             info->result = CU_GRAPH_EXEC_UPDATE_ERROR_PARAMETERS_CHANGED;
             info->errorNode = node->handle;
             return CUDA_ERROR_GRAPH_EXEC_UPDATE_FAILURE;

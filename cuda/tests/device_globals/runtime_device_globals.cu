@@ -41,6 +41,123 @@ static bool check_value(unsigned int actual, unsigned int expected,
     return false;
 }
 
+#define GRAPH_OK(call) do { if (!check((call), #call)) return false; } while (0)
+#define GRAPH_REJECT(call, expected) do { \
+    cudaError_t result = (call); \
+    if (result != (expected) || cudaGetLastError() != (expected)) { \
+        std::fprintf(stderr, "%s returned %d, expected %d\n", #call, result, (expected)); \
+        return false; \
+    } \
+} while (0)
+
+static bool graph_symbols(cudaStream_t stream, unsigned *input, unsigned *output,
+                          unsigned *device, void *address)
+{
+    constexpr size_t word = sizeof(unsigned);
+    cudaGraph_t graph, clone;
+    cudaGraphNode_t upload, constant, kernel, read, read_constant, download;
+    cudaGraphExec_t original, edited, cloned;
+    GRAPH_OK(cudaGraphCreate(&graph, 0));
+    unsigned unknown = 0;
+    GRAPH_REJECT(cudaGraphAddMemcpyNodeToSymbol(&upload, graph, nullptr, 0,
+                 unknown, input, word, 0, cudaMemcpyDefault), cudaErrorInvalidSymbol);
+    GRAPH_REJECT(cudaGraphAddMemcpyNodeFromSymbol(&read, graph, nullptr, 0, output,
+                 writable_value, word, SIZE_MAX, cudaMemcpyDefault), cudaErrorInvalidValue);
+    GRAPH_REJECT(cudaGraphAddMemcpyNodeToSymbol(&upload, graph, nullptr, 0,
+                 writable_value, input, word, 0, cudaMemcpyDeviceToHost),
+                 cudaErrorInvalidMemcpyDirection);
+    GRAPH_REJECT(cudaGraphAddMemcpyNodeToSymbol(&upload, graph, nullptr, 0,
+                 writable_value, address, word, 0, cudaMemcpyDeviceToDevice), cudaErrorInvalidValue);
+    size_t count = 0;
+    GRAPH_OK(cudaGraphGetNodes(graph, nullptr, &count));
+    if (count != 0)
+        return false;
+
+    GRAPH_OK(cudaGraphAddMemcpyNodeToSymbol(&upload, graph, nullptr, 0,
+             writable_value, input, word, word, cudaMemcpyDefault));
+    GRAPH_OK(cudaGraphAddMemcpyNodeToSymbol(&constant, graph, &upload, 1,
+             constant_value, input + 1, word, word, cudaMemcpyHostToDevice));
+    void *args[] = {&device};
+    cudaKernelNodeParams params{};
+    params.func = reinterpret_cast<void *>(&device_globals_probe);
+    params.gridDim = dim3(1);
+    params.blockDim = dim3(1);
+    params.kernelParams = args;
+    GRAPH_OK(cudaGraphAddKernelNode(&kernel, graph, &constant, 1, &params));
+    GRAPH_OK(cudaGraphAddMemcpyNodeFromSymbol(&read, graph, &kernel, 1, output,
+             writable_value, word, word, cudaMemcpyDeviceToHost));
+    GRAPH_OK(cudaGraphAddMemcpyNodeFromSymbol(&read_constant, graph, &read, 1, output + 1,
+             constant_value, word, word, cudaMemcpyDefault));
+    GRAPH_OK(cudaGraphAddMemcpyNode1D(&download, graph, &read_constant, 1, output + 2,
+                                     device, 3 * word, cudaMemcpyDeviceToHost));
+    cudaMemcpy3DParms info{};
+    GRAPH_OK(cudaGraphMemcpyNodeGetParams(upload, &info));
+    if (info.srcPtr.ptr != input || info.dstPtr.ptr != static_cast<unsigned *>(address) + 1 ||
+        info.kind != cudaMemcpyHostToDevice || info.extent.width != word)
+        return false;
+    GRAPH_OK(cudaGraphInstantiate(&original, graph, 0));
+    GRAPH_OK(cudaGraphClone(&clone, graph));
+    GRAPH_OK(cudaGraphInstantiate(&cloned, clone, 0));
+    GRAPH_OK(cudaGraphDestroy(clone));
+    GRAPH_OK(cudaGraphMemcpyNodeSetParamsToSymbol(upload, writable_value,
+             input + 1, word, word, cudaMemcpyHostToDevice));
+    GRAPH_OK(cudaGraphMemcpyNodeSetParamsFromSymbol(read, output, constant_value,
+             word, 0, cudaMemcpyDefault));
+    GRAPH_REJECT(cudaGraphMemcpyNodeSetParamsFromSymbol(read, output, writable_value,
+                 word, 2 * word, cudaMemcpyDeviceToHost), cudaErrorInvalidValue);
+    GRAPH_REJECT(cudaGraphMemcpyNodeSetParamsToSymbol(upload, writable_value,
+                 input, 0, 0, cudaMemcpyHostToDevice), cudaErrorInvalidValue);
+    GRAPH_OK(cudaGraphInstantiate(&edited, graph, 0));
+    for (unsigned i = 0; i < 3; ++i) {
+        input[0] = 40 + i;
+        input[1] = 80 + i;
+        cudaGraphExec_t exec = i == 0 ? original : i == 1 ? edited : cloned;
+        GRAPH_OK(cudaGraphLaunch(exec, stream));
+        GRAPH_OK(cudaStreamSynchronize(stream));
+        unsigned incremented = input[i == 1 ? 1 : 0] + 1;
+        if (output[0] != (i == 1 ? 5 : incremented) || output[1] != input[1] ||
+            output[2] != 12 || output[3] != incremented || output[4] != input[1])
+            return false;
+    }
+    GRAPH_OK(cudaGraphExecMemcpyNodeSetParamsToSymbol(original, upload,
+             writable_value, input + 1, word, word, cudaMemcpyDefault));
+    GRAPH_OK(cudaGraphExecMemcpyNodeSetParamsFromSymbol(original, read,
+             output, writable_value, word, 0, cudaMemcpyDeviceToHost));
+    GRAPH_REJECT(cudaGraphExecMemcpyNodeSetParamsToSymbol(original, upload,
+                 writable_value, device, word, 0, cudaMemcpyDeviceToDevice), cudaErrorInvalidValue);
+    GRAPH_REJECT(cudaGraphExecMemcpyNodeSetParamsFromSymbol(original, read,
+                 output, writable_value, word, SIZE_MAX, cudaMemcpyDefault), cudaErrorInvalidValue);
+    GRAPH_OK(cudaGraphMemcpyNodeGetParams(read, &info));
+    if (info.dstPtr.ptr != output || info.srcPtr.ptr == address)
+        return false;
+    GRAPH_OK(cudaGraphDestroy(graph));
+    GRAPH_OK(cudaGraphLaunch(original, stream));
+    GRAPH_OK(cudaStreamSynchronize(stream));
+    if (output[0] != 7 || output[1] != input[1] || output[2] != 12 ||
+        output[3] != input[1] + 1 || output[4] != input[1])
+        return false;
+    GRAPH_OK(cudaGraphExecDestroy(original));
+    GRAPH_OK(cudaGraphExecDestroy(edited));
+    GRAPH_OK(cudaGraphExecDestroy(cloned));
+    std::puts("PASS graph symbol nodes, writable and constant storage, kernel, clone and independent updates");
+
+    GRAPH_OK(cudaGraphCreate(&graph, 0));
+    GRAPH_OK(cudaGraphAddMemcpyNodeToSymbol(&upload, graph, nullptr, 0,
+             writable_value, device + 1, word, word, cudaMemcpyDefault));
+    GRAPH_OK(cudaGraphAddMemcpyNodeFromSymbol(&read, graph, &upload, 1, device,
+             writable_value, word, word, cudaMemcpyDeviceToDevice));
+    GRAPH_OK(cudaGraphInstantiate(&original, graph, 0));
+    GRAPH_OK(cudaGraphLaunch(original, stream));
+    GRAPH_OK(cudaMemcpyAsync(output, device, 3 * word, cudaMemcpyDeviceToHost, stream));
+    GRAPH_OK(cudaStreamSynchronize(stream));
+    if (output[0] != input[1] + 1 || output[1] != input[1] + 1 || output[2] != input[1])
+        return false;
+    GRAPH_OK(cudaGraphExecDestroy(original));
+    GRAPH_OK(cudaGraphDestroy(graph));
+    std::puts("PASS graph symbol device copies, inferred and explicit directions, adjacent words intact");
+    return true;
+}
+
 int main()
 {
     cudaStream_t stream = nullptr;
@@ -64,6 +181,8 @@ int main()
     unsigned int async_constant = 23;
     cudaKernel_t registered_kernel = nullptr;
     cudaKernel_t repeated_kernel = nullptr;
+    cudaFunction_t function = nullptr;
+    cudaFunction_t after_adoption = nullptr;
     unsigned int unregistered_value = 0;
     void *unregistered_address = reinterpret_cast<void *>(std::uintptr_t{0x1234});
     size_t unregistered_size = 17;
@@ -232,6 +351,10 @@ int main()
     /* Resolve the compiler-registered entry after its ordinary launch, then
      * launch its Runtime handle and verify the same module globals continue
      * from the state observed above. */
+    if (!check(cudaGetFuncBySymbol(&function,
+                                  reinterpret_cast<const void *>(&device_globals_probe)),
+               "cudaGetFuncBySymbol before cudaGetKernel"))
+        goto cleanup;
     if (!check(cudaGetKernel(&registered_kernel,
                              reinterpret_cast<const void *>(&device_globals_probe)),
                "cudaGetKernel(device_globals_probe)"))
@@ -242,6 +365,13 @@ int main()
                "repeat cudaGetKernel(device_globals_probe)") ||
         repeated_kernel != registered_kernel) {
         std::fprintf(stderr, "cudaGetKernel did not return a stable registered handle\n");
+        goto cleanup;
+    }
+    if (!check(cudaGetFuncBySymbol(&after_adoption,
+                                  reinterpret_cast<const void *>(&device_globals_probe)),
+               "cudaGetFuncBySymbol after cudaGetKernel") ||
+        !function || function != after_adoption) {
+        std::fprintf(stderr, "registered function changed after library adoption\n");
         goto cleanup;
     }
 
@@ -284,6 +414,10 @@ int main()
 
     std::printf("PASS device globals: symbol addresses, sizes, sync/async copies, and kernel access\n");
     std::printf("PASS cudaGetKernel: stable registered handle shares device globals after regular launch\n");
+    if (!graph_symbols(stream, pinned_input, pinned_output, device_output, writable_address)) {
+        std::fprintf(stderr, "symbol graph validation failed\n");
+        goto cleanup;
+    }
     exit_status = EXIT_SUCCESS;
 
 cleanup:
