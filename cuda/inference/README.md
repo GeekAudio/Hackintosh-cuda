@@ -13,17 +13,42 @@ use the author’s CUDA patch for NullMoth v3.2 NVK. RTX 5080 and RTX 5060
 Use this release for local GGUF inference. Model training, fine-tuning and
 training frameworks are outside its support scope.
 
-## CUDA startup in v0.2.11
+## Qwen3-8B GGUF preview
+
+All three profiles use the same launch commands. The CUDA driver prepares
+reusable command groups for large flat graphs at first use and can upload
+weights directly to mapped memory when idle. Kernel ordering and checks
+remain enabled. If VRAM runs out, GPU-addressable host memory may be used
+and reported in the log. This can reduce generation speed. Set
+`NVK_CUDA_HOST_FALLBACK=0` to require the original allocation policy.
+
+Set `MODEL_DIR` to the folder containing
+`Qwen_Qwen3-8B-IQ4_XS.gguf` and/or `Qwen_Qwen3-8B-Q4_K_L.gguf`.
+Run from the extracted directory. No Python or compiler is required.
+
+```sh
+./qwen3-8b --models "$MODEL_DIR" --quant IQ4_XS --prompt 'Explain the phases of the Moon.' --new-tokens 32 --runs 10 --compare
+```
+
+Repeat with `--quant Q4_K_L`. The first request includes prefill and graph
+preparation. Loading is separate. Each repeated request clears the KV cache.
+`--compare` runs a baseline and the optimized mode in separate processes and
+checks all token IDs for the same weight file. Different quantizations can
+produce different answers. Remove `--compare` and `--runs 10` for a single
+request. Use `--baseline` to disable both optimizations. For `llama-infer`
+and `llama-infer-fast`, set `NVK_CUDA_GRAPH_PREPARE_ON_LAUNCH=0` and
+`NVK_CUDA_MAPPED_UPLOADS=0` for the same control.
+
+## CUDA startup in v0.2.12
 
 Use the full release ZIP; no overlay or external retry wrapper is needed.
-On the packaged sm_86 profile, the regular `./llama-infer` completion entry
-reserves the full 64 GiB of virtual address space at the 8 GiB base before
+On all three profiles, the regular `./llama-infer` completion entry and
+`./qwen3-8b` reserve the full 64 GiB of virtual address space at the 8 GiB base before
 model or backend initialization. This does not allocate 64 GiB of VRAM.
 Only a fixed-address collision at that entry permits up to two re-execs.
 An already-started model is never replayed. A persistent conflict fails
 without relaxing the guard. The separate GPU probe can also retry before a
-model runs. Speculative executables and other packaged profiles do not opt
-in to the new entry retry. No sm_75 binary is included.
+model runs. Speculative executables retain their previous startup path. No sm_75 binary is included.
 
 After extraction, run `bash tools/check-startup.sh 30` for separate ordinary
 and Flash Attention startup counts plus nine numerical checks. These are
@@ -73,7 +98,7 @@ the native vector kernel for prefill and decode.
 | GPU | Profile | Verification |
 | --- | --- | --- |
 | RTX 3080 | `sm_86` | GPU operation and Qwen3-8B inference tested |
-| RTX 4060 Ti | `sm_89` | Native backend built, hardware test pending |
+| RTX 4060 Ti / 4060 Laptop | `sm_89` | Native backend built, hardware test pending |
 | RTX 5060 and RTX 5080 | `sm_120` | Shared native backend built, hardware test pending on each card |
 
 From the extracted test package, run the GPU numerical check and then the
@@ -180,13 +205,34 @@ See the RTX 3080 comparison using the official NullMoth v3.2 renderer.
 [显卡与工作负载兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md#简体中文)
 模型训练、微调和训练框架不在支持范围内。
 
-### v0.2.11 的 CUDA 启动
+### Qwen3-8B GGUF 预发布
 
-下载正式完整 ZIP，无需额外覆盖包或外部重试脚本。对 sm_86 的普通
-`./llama-infer` 入口（包括 `-fa on`），在模型和后端初始化前完整保留从
+三个显卡配置使用相同命令。运行库在大型无子图计算图首次执行时录制可复用的
+命令组，并在队列空闲时直接向可映射显存上传权重。保留内核执行顺序和校验。
+若显存不足，运行库可改用 GPU 可访问的主机内存，并输出日志。这可能降低
+生成速度。设置 `NVK_CUDA_HOST_FALLBACK=0` 可恢复原分配策略。
+
+将 `MODEL_DIR` 指向存放 `Qwen_Qwen3-8B-IQ4_XS.gguf` 或
+`Qwen_Qwen3-8B-Q4_K_L.gguf` 的目录。在解压目录执行，无需安装 Python 或编译器。
+
+```sh
+./qwen3-8b --models "$MODEL_DIR" --quant IQ4_XS --prompt '请用中文写一句完整的话，说明为什么天空看起来是蓝色的。' --new-tokens 32 --runs 10 --compare
+```
+
+再将量化类型换成 `--quant Q4_K_L` 复测。首次请求包含预填充和建图，加载时间单列。
+每轮重新清空 KV 缓存。`--compare` 通过两个独立进程对比同一份权重在基线和
+优化模式下的所有 token ID。不同量化版本的回答可能不同。单次生成时可去掉
+`--compare` 和 `--runs 10`。使用 `--baseline` 关闭两项优化。对于 `llama-infer`
+和 `llama-infer-fast`，设置 `NVK_CUDA_GRAPH_PREPARE_ON_LAUNCH=0` 和
+`NVK_CUDA_MAPPED_UPLOADS=0` 可做相同对照。
+
+### v0.2.12 的 CUDA 启动
+
+下载完整预发布 ZIP，无需额外覆盖包或外部重试脚本。三个配置的普通
+`./llama-infer` 入口（包括 `-fa on`）和 `./qwen3-8b` 都在模型和后端初始化前完整保留从
 8 GiB 起的 64 GiB 虚拟地址窗口，不是分配 64 GiB 显存。仅该入口固定地址冲突
 可重新执行，最多两次；仍冲突则退出，不放宽保护，也不重新运行已开始的推理。
-独立显卡探测可以在推理前单独重试。推测解码以及其他架构不启用新的入口重试，
+独立显卡探测可以在推理前单独重试。推测解码保留原来的启动路径，
 发布包不含 sm_75 二进制。
 
 解压后运行 `bash tools/check-startup.sh 30`，可分别查看普通/FA 启动成功数以及
@@ -229,7 +275,7 @@ NVK 渲染库与 CUDA 后端。对 128 维注意力头和已填充对齐的 FP16
 | 显卡 | 配置 | 验证状态 |
 | --- | --- | --- |
 | RTX 3080 | `sm_86` | 已验证 GPU 算子和 Qwen3-8B 推理 |
-| RTX 4060 Ti | `sm_89` | 原生后端已构建，待真机测试 |
+| RTX 4060 Ti / 4060 Laptop | `sm_89` | 原生后端已构建，待真机测试 |
 | RTX 5060、RTX 5080 | `sm_120` | 共用原生后端已构建，待两张卡分别真机测试 |
 
 在解压后的测试包目录运行 GPU 数值检查，再用同一条命令测试 Qwen3-8B：

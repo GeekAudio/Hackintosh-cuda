@@ -27,7 +27,11 @@ ba99cd56a2e69cd242e5874bcc7bee2a3806109e6ae5008c043407287e380859  ggml/include/g
 108cb431b4e2c04e1ff1f1f21a8588a019da7d1f24ceca610d0d1ff0e24769fa  ggml/include/gguf.h
 SUMS
 )
-clang++ -O2 -std=c++17 -Wall -Wextra -Werror \
+set --
+if [ "${NVK_QWEN_INFERENCE_ENTRY:-0}" = 1 ]; then
+    set -- -DNVK_QWEN_INFERENCE_ENTRY -I"$src/../../inference" -I"$src/../../include"
+fi
+clang++ -O2 -std=c++17 -Wall -Wextra -Werror "$@" \
     -I"$sdk/include" -I"$llama/include" -I"$llama/ggml/include" "$src/qwen3_gguf.cpp" \
     -L"$runtime/bin" -L"$sdk/bin" -lllama -lggml -lggml-base -lcuda_nvk \
     -Wl,-rpath,@loader_path -o "$out"

@@ -51,14 +51,17 @@ def verify_ptx(path, entry=ENTRY, parameter_size=PARAM_SIZE, scalar_widths=()):
     print(f"PTX: {entry}, sm_86, one {parameter_size}-byte parameter")
 
 
-def verify_cubin(path, entry=ENTRY, parameter_size=PARAM_SIZE, scalar_widths=()):
+def verify_cubin(path, entry=ENTRY, parameter_size=PARAM_SIZE, scalar_widths=(), sm=86):
     data = Path(path).read_bytes()
     if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01":
         fail("not little-endian ELF64")
     if struct.unpack_from("<H", data, 18)[0] != 190:
         fail("ELF machine is not NVIDIA CUDA (190)")
-    if data[48] != 0x56:
-        fail(f"ELF does not carry EF_CUDA_SM86 (e_flags byte={data[48]:#x})")
+    if data[8] not in (7, 8):
+        fail(f"unsupported CUDA ELF ABI {data[8]}")
+    physical_sm = data[49] if data[8] == 8 else data[48]
+    if physical_sm != sm:
+        fail(f"expected sm_{sm}, found sm_{physical_sm}")
 
     section_offset = struct.unpack_from("<Q", data, 40)[0]
     section_entry_size, section_count, strings_index = struct.unpack_from("<HHH", data, 58)
@@ -133,9 +136,9 @@ def verify_cubin(path, entry=ENTRY, parameter_size=PARAM_SIZE, scalar_widths=())
     if sorted(parameters) != expected:
         fail(f"EIATTR_KPARAM_INFO is {parameters}, expected {expected}")
     if scalar_widths:
-        print(f"ELF: sm_86 cubin, .text.{entry}, scalar KPARAM_INFO={expected}")
+        print(f"ELF: sm_{sm} cubin, .text.{entry}, scalar KPARAM_INFO={expected}")
     else:
-        print(f"ELF: sm_86 cubin, .text.{entry}, KPARAM_INFO={parameters[0][2]} bytes")
+        print(f"ELF: sm_{sm} cubin, .text.{entry}, KPARAM_INFO={parameters[0][2]} bytes")
 
 
 def main():
@@ -146,6 +149,7 @@ def main():
                         help="comma-separated byte widths of individual 4- or 8-byte parameters")
     parser.add_argument("--ptx")
     parser.add_argument("--cubin")
+    parser.add_argument("--sm", type=int, choices=(75, 86, 89, 120), default=86)
     args = parser.parse_args()
     if not args.ptx and not args.cubin:
         parser.error("provide --ptx and/or --cubin")
@@ -158,7 +162,7 @@ def main():
     if args.ptx:
         verify_ptx(args.ptx, args.entry, args.parameter_size, widths)
     if args.cubin:
-        verify_cubin(args.cubin, args.entry, args.parameter_size, widths)
+        verify_cubin(args.cubin, args.entry, args.parameter_size, widths, args.sm)
 
 
 if __name__ == "__main__":

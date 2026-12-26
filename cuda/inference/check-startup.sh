@@ -23,7 +23,7 @@ for mode in normal fa; do
                 printf 'FAIL %s launch %d: missing or invalid selected profile\n%s\n' "$mode" "$i" "$log"
                 fail_other=$((fail_other + 1)); failed=1; continue
             fi
-            if [[ $actual_profile == "$entry_profile" && $log != *"CUDA entry VA: reserved before application main"* ]]; then
+            if [[ ,$entry_profile, == *",$actual_profile,"* && $log != *"CUDA entry VA: reserved before application main"* ]]; then
                 printf 'FAIL %s launch %d: expected entry marker missing\n%s\n' "$mode" "$i" "$log"
                 fail_other=$((fail_other + 1)); failed=1; continue
             fi

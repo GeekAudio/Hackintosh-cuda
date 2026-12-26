@@ -46,6 +46,10 @@ verify_files() (
     fi
     shopt -s nullglob
     binaries=(bin/llama-completion bin/*.dylib bin/*.so)
+    if grep -qxF 'qwen3_gguf=1' VERSION; then
+        [[ -x qwen3-8b && -x bin/qwen3-gguf ]] || fail 'Missing Qwen3-8B client.'
+        binaries+=(bin/qwen3-gguf)
+    fi
     if [[ -d bin/speculative ]]; then
         binaries+=(bin/speculative/llama-cli bin/speculative/*.dylib)
         [[ -x bin/speculative/llama-speculative-simple ]] &&

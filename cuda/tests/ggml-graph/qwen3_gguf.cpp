@@ -1,5 +1,8 @@
 // Qwen3 GGUF inference with explicit CUDA device selection and fresh prompt evaluation.
-// Requires matching llama.cpp b12921 headers, host libraries and the sm_86 FA plugin.
+// Requires matching llama.cpp b12921 headers, host libraries and a native FA plugin.
+#ifdef NVK_QWEN_INFERENCE_ENTRY
+#include "va-entry.h"
+#endif
 #include <llama.h>
 #include <cuda.h>
 #include <algorithm>
@@ -31,6 +34,9 @@ static void decode(llama_context *ctx, llama_batch_ext *batch, const llama_token
 }
 
 int main(int argc, char **argv) {
+#ifdef NVK_QWEN_INFERENCE_ENTRY
+    if (nvk_inference_va_entry(argv)) return 1;
+#endif
     if (argc != 7) {
         std::fprintf(stderr, "usage: qwen3-gguf CPU_PLUGIN CUDA_PLUGIN GGUF USER_PROMPT TOKEN_LIMIT REQUESTS\n");
         return 2;

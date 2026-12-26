@@ -30,6 +30,11 @@ separate CUDA backend validation. See the [compatibility details](cuda/INFERENCE
 
 ## Install and run
 
+The [v0.2.12 inference preview](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.12)
+adds first-use graph preparation, mapped weight uploads and a native Qwen3-8B
+comparison command for `sm_86`, `sm_89` and `sm_120`.
+[GGUF instructions](cuda/inference/README.md#qwen3-8b-gguf-preview)
+
 With the [NVIDIA macOS driver](https://github.com/GeekAudio/nvidia-macos-driver)
 working, download [Hackintosh-cuda v0.2.11](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.11/Hackintosh-cuda-v0.2.11.zip).
 Verify the ZIP against the SHA-256 in the [v0.2.11 release notes](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.11),
@@ -102,6 +107,10 @@ GGUF 模型推理、显卡兼容和推理性能。
 Ollama 需要单独验证 CUDA 后端。详见[兼容性说明](cuda/INFERENCE-COMPATIBILITY.md)。
 
 ### 安装与运行
+
+[v0.2.12 推理预发布](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.12)
+为 `sm_86`、`sm_89` 和 `sm_120` 提供首次图执行预录制、映射权重上传及原生
+Qwen3-8B 对照命令。[GGUF 使用说明](cuda/inference/README.md#qwen3-8b-gguf-预发布)
 
 确认已有工作的 [NVIDIA macOS 驱动](https://github.com/GeekAudio/nvidia-macos-driver)，
 并按[显卡支持表](#显卡支持)核对显卡。下载 [Hackintosh-cuda v0.2.11](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.11/Hackintosh-cuda-v0.2.11.zip)，
