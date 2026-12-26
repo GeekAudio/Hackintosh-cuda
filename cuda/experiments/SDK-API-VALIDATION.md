@@ -153,6 +153,15 @@ non-transposed B. The vector kernel uses FP32 accumulation and a 56-byte
 parameter block. Device scales, non-contiguous reductions, skipped inputs,
 wider index ranges and missing optional images retain the existing paths.
 
+The same sm_86 image provides `nvk_cublas_gemm_prefill_v1` for packed FP16
+A-transpose times B with host alpha 1 and beta 0. M and K must be multiples
+of 32, K at least 128 and N between 8 and 128. Each block computes 32 rows
+and up to 16 columns using shared tiles. It retains sequential FP32 FMA
+order across K. The 40-byte parameter block uses the narrow GEMM path's
+validated ranges. The vector test also checks 22 prefill graph replays
+against a CPU FMA reference, with changed inputs, column tails, output
+guards and shapes just outside the optimized range.
+
 [Vector checks](../tests/cublas_gemm_vector_gpu.c) compare direct results and
 48 graph replays with an independent CPU calculation, including padded rows,
 uneven tails, strided batches, changed inputs across events, host scale

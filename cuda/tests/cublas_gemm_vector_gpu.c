@@ -155,6 +155,60 @@ static void exercise(cublasHandle_t h, cudaStream_t stream, cudaDataType_t type,
     OK(cudaFreeHost(vector));
 }
 
+/* Compare the short-prompt projection and its boundary fallbacks to the
+ * increasing-K FP32 reference. Keep offset output guards across two replays. */
+static void prefill(cublasHandle_t h, cudaStream_t stream, int m, int n, int k)
+{
+    const size_t ac = (size_t)m * k, bc = (size_t)n * k, cc = (size_t)m * n;
+    _Float16 *a = malloc(ac * sizeof(*a)), *b = malloc(bc * sizeof(*b));
+    _Float16 *c = malloc((cc + 2) * sizeof(*c)), *da, *db, *dc;
+    CHECK(a && b && c);
+    OK(cudaMalloc((void **)&da, ac * sizeof(*a)));
+    OK(cudaMalloc((void **)&db, bc * sizeof(*b)));
+    OK(cudaMalloc((void **)&dc, (cc + 2) * sizeof(*c)));
+    for (size_t i = 0; i < ac; ++i)
+        a[i] = (_Float16)(((int)((i * 29 + i / 13) % 113) - 56) / 71.0f);
+    OK(cudaMemcpy(da, a, ac * sizeof(*a), cudaMemcpyHostToDevice));
+    float alpha = 1, beta = 0;
+    cudaGraph_t graph;
+    cudaGraphExec_t exec;
+    OK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
+    OK(cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, m, n, k, &alpha, da, CUDA_R_16F, k,
+                    db, CUDA_R_16F, k, &beta, dc + 1, CUDA_R_16F, m,
+                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
+    OK(cudaStreamEndCapture(stream, &graph));
+    OK(cudaGraphInstantiateWithFlags(&exec, graph, 0));
+    OK(cudaGraphUpload(exec, stream));
+    for (int pass = 0; pass < 2; ++pass) {
+        for (size_t i = 0; i < bc; ++i)
+            b[i] = (_Float16)(((int)((i * 11 + i / 17 + pass * 31) % 103) - 51) / 59.0f);
+        memset(c, 0xff, (cc + 2) * sizeof(*c));
+        c[0] = -77;
+        c[cc + 1] = 93;
+        OK(cudaMemcpy(db, b, bc * sizeof(*b), cudaMemcpyHostToDevice));
+        OK(cudaMemcpy(dc, c, (cc + 2) * sizeof(*c), cudaMemcpyHostToDevice));
+        OK(cudaGraphLaunch(exec, stream));
+        OK(cudaStreamSynchronize(stream));
+        OK(cudaMemcpy(c, dc, (cc + 2) * sizeof(*c), cudaMemcpyDeviceToHost));
+        CHECK(c[0] == -77 && c[cc + 1] == 93);
+        for (int col = 0; col < n; ++col)
+            for (int row = 0; row < m; ++row) {
+                float sum = 0;
+                for (int j = 0; j < k; ++j)
+                    sum = __builtin_fmaf((float)a[row * k + j], (float)b[col * k + j], sum);
+                CHECK(c[1 + col * m + row] == (_Float16)sum);
+            }
+    }
+    OK(cudaGraphExecDestroy(exec));
+    OK(cudaGraphDestroy(graph));
+    OK(cudaFree(dc));
+    OK(cudaFree(db));
+    OK(cudaFree(da));
+    free(c);
+    free(b);
+    free(a);
+}
+
 int main(void)
 {
     cudaStream_t stream;
@@ -173,6 +227,12 @@ int main(void)
             exercise(h, stream, types[i], row, 129, 0, 0, 1);
         }
     }
+    const int widths[] = {7, 8, 15, 16, 17, 28, 35, 128, 129};
+    for (size_t i = 0; i < sizeof(widths) / sizeof(widths[0]); ++i)
+        prefill(h, stream, 64, widths[i], widths[i] == 28 ? 1024 : 128);
+    prefill(h, stream, 63, 28, 128);
+    prefill(h, stream, 64, 28, 129);
+    puts("PASS: FP16 prompt GEMM, 22 exact graph replays, tails, guards and boundary fallbacks");
     OK(cublasDestroy(h));
     OK(cudaStreamDestroy(stream));
     puts("PASS: FP16/BF16 vector GEMM, 48 graph replays, strided batches, guards and fallbacks");

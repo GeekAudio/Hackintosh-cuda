@@ -5,6 +5,13 @@
 #include "../cublaslt/gemm_type_codes.h"
 
 #define NVK_GEMM_VECTOR_THREADS 128u
+#define NVK_GEMM_PREFILL_ROWS 32u
+#define NVK_GEMM_PREFILL_COLS 16u
+
+typedef struct {
+    uint64_t a, b, c;
+    uint32_t m, n, k, reserved;
+} nvk_cublas_gemm_prefill_params;
 
 typedef struct {
     uint64_t matrix, vector, output;
@@ -15,8 +22,10 @@ typedef struct {
 
 #if defined(__cplusplus)
 static_assert(sizeof(nvk_cublas_gemm_vector_params) == 56, "vector GEMM launch ABI");
+static_assert(sizeof(nvk_cublas_gemm_prefill_params) == 40, "prefill GEMM launch ABI");
 #else
 _Static_assert(sizeof(nvk_cublas_gemm_vector_params) == 56, "vector GEMM launch ABI");
+_Static_assert(sizeof(nvk_cublas_gemm_prefill_params) == 40, "prefill GEMM launch ABI");
 #endif
 
 #endif

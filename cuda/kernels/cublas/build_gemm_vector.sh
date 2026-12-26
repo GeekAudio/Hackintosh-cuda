@@ -6,7 +6,11 @@ REPO_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/../../.." && pwd -P)
 TOOLCHAIN_BIN=${CUDA_LLVM_TOOLCHAIN_BIN:-"${HOME}/Library/Application Support/GeekAudio/CUDA-LLVM-Toolchain/prefix/bin"}
 CLANG=${CLANG:-"$TOOLCHAIN_BIN/clang"}
 LLC=${LLC:-"$TOOLCHAIN_BIN/llc"}
-PTXJIT=${PTXJIT:-"$REPO_ROOT/cuda/build/ptxjit"}
+if [ -x "$REPO_ROOT/bin/ptxjit" ]; then
+    PTXJIT=${PTXJIT:-"$REPO_ROOT/bin/ptxjit"}
+else
+    PTXJIT=${PTXJIT:-"$REPO_ROOT/cuda/build/ptxjit"}
+fi
 NVJITLINK=${NVJITLINK:-"$REPO_ROOT/cuda/build/nvvm-probe/libnvJitLink.so.12"}
 PYTHON=${PYTHON:-python3}
 OUTPUT_DIR=${1:-"$SCRIPT_DIR"}
@@ -29,6 +33,9 @@ fi
     "$TEMP_DIR/gemm_vector.sm_86.cubin"
 "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
     --entry nvk_cublas_gemm_vector_v1 --parameter-size 56 \
+    --ptx "$TEMP_DIR/gemm_vector.ptx" --cubin "$TEMP_DIR/gemm_vector.sm_86.cubin"
+"$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
+    --entry nvk_cublas_gemm_prefill_v1 --parameter-size 40 \
     --ptx "$TEMP_DIR/gemm_vector.ptx" --cubin "$TEMP_DIR/gemm_vector.sm_86.cubin"
 mkdir -p "$OUTPUT_DIR"
 cp "$TEMP_DIR/gemm_vector.ptx" "$TEMP_DIR/gemm_vector.sm_86.cubin" "$OUTPUT_DIR/"

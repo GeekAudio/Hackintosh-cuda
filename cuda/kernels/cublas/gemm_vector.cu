@@ -43,3 +43,41 @@ nvk_cublas_gemm_vector_v1(nvk_cublas_gemm_vector_params p)
     else if (p.type == NVK_GEMM_TYPE_BF16)
         gemm_vector<NVK_GEMM_TYPE_BF16>(p);
 }
+
+// Dense FP16 A^T B for short prompts. Keep the original increasing-K FP32
+// FMA order. Each warp shares a row tile and produces four output columns.
+extern "C" __attribute__((global)) void
+nvk_cublas_gemm_prefill_v1(nvk_cublas_gemm_prefill_params p)
+{
+    __attribute__((shared)) float left[32][33];
+    __attribute__((shared)) float right[16][32];
+    const unsigned lane = threadIdx.x & 31u;
+    const unsigned warp = threadIdx.x / 32u;
+    const unsigned row = blockIdx.x * NVK_GEMM_PREFILL_ROWS;
+    const unsigned col = blockIdx.y * NVK_GEMM_PREFILL_COLS;
+    float sum[4] = {};
+    for (unsigned base = 0; base < p.k; base += 32) {
+        #pragma unroll
+        for (unsigned i = warp; i < 32; i += 4)
+            left[i][lane] = nvk_gemm_load_f16(p.a, (row + i) * p.k + base + lane);
+        #pragma unroll
+        for (unsigned i = warp; i < 16; i += 4)
+            right[i][lane] = col + i < p.n
+                ? nvk_gemm_load_f16(p.b, (col + i) * p.k + base + lane) : 0.0f;
+        __syncthreads();
+        #pragma unroll
+        for (unsigned i = 0; i < 32; ++i) {
+            const float x = left[lane][i];
+            #pragma unroll
+            for (unsigned j = 0; j < 4; ++j)
+                sum[j] = nvk_gemm_fma(x, right[warp + j * 4][i], sum[j]);
+        }
+        __syncthreads();
+    }
+    #pragma unroll
+    for (unsigned j = 0; j < 4; ++j) {
+        const unsigned c = col + warp + j * 4;
+        if (c < p.n)
+            nvk_gemm_store(p.c, c * p.m + row + lane, NVK_GEMM_TYPE_F16, sum[j]);
+    }
+}

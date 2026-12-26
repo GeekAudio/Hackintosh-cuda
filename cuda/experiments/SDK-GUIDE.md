@@ -462,6 +462,9 @@ memory type and flags, or `NVK_CUDA_DEVICE_LOCAL=0` to use the previous
 allocation policy.
 
 On sm_86, eligible FP16 and BF16 GEMM vectors use one warp per output.
+Short packed FP16 prompt projections reuse shared tiles. Set
+`NVK_CUBLAS_GEMM_PREFILL=0` to disable only the short-prompt kernel.
+The following switch disables both kernels in that image.
 Set `NVK_CUBLAS_GEMM_VECTOR=0` before creating the cuBLAS handle to compare
 against the tiled path. FP32 reduction order changes, so low bits may differ.
 In the unpacked SDK, run `bin/device_local_transfers` and

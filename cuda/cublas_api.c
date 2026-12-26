@@ -102,6 +102,7 @@ struct cublasContext {
     CUfunction gemm;
     CUmodule gemm_vector_module;
     CUfunction gemm_vector;
+    CUfunction gemm_prefill;
     CUmodule gemm_i8_module;
     CUfunction gemm_i8;
     CUmodule gemm_double_module;
@@ -1775,6 +1776,11 @@ cublasCreate_v2(cublasHandle_t *handle_out)
         if (cuModuleGetFunction(&handle->gemm_vector, handle->gemm_vector_module,
                                 "nvk_cublas_gemm_vector_v1") != CUDA_SUCCESS)
             handle->gemm_vector = NULL;
+        const char *prefill = getenv("NVK_CUBLAS_GEMM_PREFILL");
+        if ((!prefill || strcmp(prefill, "0") != 0) &&
+            cuModuleGetFunction(&handle->gemm_prefill, handle->gemm_vector_module,
+                                "nvk_cublas_gemm_prefill_v1") != CUDA_SUCCESS)
+            handle->gemm_prefill = NULL;
     }
 
     handle->magic = CUBLAS_MAGIC;
@@ -1858,6 +1864,7 @@ cublasDestroy_v2(cublasHandle_t candidate)
         }
         handle->gemm_vector_module = NULL;
         handle->gemm_vector = NULL;
+        handle->gemm_prefill = NULL;
     }
     if (handle->gemm_i8_module) {
         CUresult result = cuModuleUnload(handle->gemm_i8_module);
@@ -2319,6 +2326,22 @@ submit_gemm(const struct gemm_plan *plan,
 {
     if (plan->integer)
         return submit_gemm_i8(plan, device_a, device_b, device_c, 0);
+
+    if (plan->handle->gemm_prefill && plan->use_inputs && plan->op_a && !plan->op_b &&
+        plan->input_dtype == NVK_GEMM_TYPE_F16 && plan->output_dtype == NVK_GEMM_TYPE_F16 &&
+        plan->alpha == 1.0f && plan->beta == 0.0f && plan->lda == plan->k &&
+        plan->ldb == plan->k && plan->ldc == plan->m && plan->n >= 8 && plan->n <= 128 &&
+        plan->k >= 128 && plan->k % 32 == 0 && plan->m % NVK_GEMM_PREFILL_ROWS == 0 &&
+        plan->m / NVK_GEMM_PREFILL_ROWS <= 65535u) {
+        nvk_cublas_gemm_prefill_params params = {
+            .a = device_a, .b = device_b, .c = device_c,
+            .m = (uint32_t)plan->m, .n = (uint32_t)plan->n, .k = (uint32_t)plan->k
+        };
+        void *args[] = {&params};
+        return map_driver_error(cuLaunchKernel(plan->handle->gemm_prefill,
+            params.m / NVK_GEMM_PREFILL_ROWS, 1 + (params.n - 1) / NVK_GEMM_PREFILL_COLS,
+            1, 128, 1, 1, 0, (CUstream)plan->handle->stream, args, NULL));
+    }
 
     /* A^T x and x^T B both reduce contiguous columns. The caller has
      * checked every input/output span, including each strided batch. */
