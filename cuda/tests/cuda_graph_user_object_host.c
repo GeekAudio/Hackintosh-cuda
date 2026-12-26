@@ -939,6 +939,12 @@ uint64_t nvk_graph_symbol_id(CUdeviceptr address)
     return 0;
 }
 
+CUresult nvk_graph_recheck_kernel(const CudaGraphKernel *kernel)
+{
+    return nvk_graph_kernel_live(kernel->function, kernel->identity)
+        ? CUDA_SUCCESS : CUDA_ERROR_INVALID_HANDLE;
+}
+
 bool nvk_graph_kernel_live(CUfunction function, const void *identity)
 {
     return function == fixture_kernel_function &&

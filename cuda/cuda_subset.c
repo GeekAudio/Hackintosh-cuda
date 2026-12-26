@@ -7520,6 +7520,7 @@ void nvk_cuda_library_set_live_dynamic_shared(CUlibrary library, const char *nam
             function->module->library != library || function->max_dynamic_shared_function_override_set ||
             strcmp(function->name, name) != 0)
             continue;
+        nvk_graph_invalidate_kernel_checks();
         function->resource_values[CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES] = value;
         function->resource_status[CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES] = CUDA_SUCCESS;
     }
@@ -7663,6 +7664,7 @@ CUresult cuFuncSetAttribute(CUfunction function, CUfunction_attribute attribute,
     live_function->resource_values[attribute] = value;
     live_function->resource_status[attribute] = CUDA_SUCCESS;
     live_function->max_dynamic_shared_function_override_set = true;
+    nvk_graph_invalidate_kernel_checks();
     return CUDA_SUCCESS;
 }
 
@@ -7756,6 +7758,27 @@ uint64_t nvk_graph_symbol_id(CUdeviceptr address)
 bool nvk_graph_kernel_live(CUfunction function, const void *identity)
 {
     return nvk_graph_kernel_name(function, identity) != NULL;
+}
+
+static bool dynamic_shared_exceeded(CUfunction function, unsigned bytes)
+{
+    const int attr = CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES;
+    return bytes && function->resource_scan_status == CUDA_SUCCESS &&
+           function->resource_status[attr] == CUDA_SUCCESS &&
+           bytes > (unsigned)function->resource_values[attr];
+}
+
+/* Dimensions, parameters and resources other than the dynamic shared limit
+ * are immutable in an uploaded group. Look up the token before dereferencing
+ * anything owned by a possibly unloaded module. */
+CUresult nvk_graph_recheck_kernel(const CudaGraphKernel *kernel)
+{
+    CUfunction function = find_live_function(kernel->function);
+    if (!function || function->graph_identity != kernel->identity ||
+        !function->module || !function->module->live)
+        return CUDA_ERROR_INVALID_HANDLE;
+    return dynamic_shared_exceeded(function, kernel->shared)
+        ? CUDA_ERROR_INVALID_VALUE : CUDA_SUCCESS;
 }
 
 CUresult nvk_graph_kernel_get_identity(CUcontext context, CUfunction function,
@@ -7920,9 +7943,7 @@ static CUresult cu_launch_kernel_impl(
     result = validate_stream_for_context(stream, context);
     if (result != CUDA_SUCCESS)
         return result;
-    if (shared_memory_bytes && live_function->resource_scan_status == CUDA_SUCCESS &&
-        live_function->resource_status[CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES] == CUDA_SUCCESS &&
-        shared_memory_bytes > (unsigned int)live_function->resource_values[CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES])
+    if (dynamic_shared_exceeded(live_function, shared_memory_bytes))
         return CUDA_ERROR_INVALID_VALUE;
     if (kernel_parameters && extra)
         return CUDA_ERROR_INVALID_VALUE;
@@ -8145,6 +8166,7 @@ CUresult cuLaunchKernel(CUfunction function,
 
 static void unload_module(CUmodule module)
 {
+    nvk_graph_invalidate_kernel_checks();
     /* The caller retires a synchronized module or discards an eager module
      * before exposing it. The ICD owns storage and its VkBuffer views. */
     struct CudaAllocation **global_link = &g_allocations;

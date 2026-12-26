@@ -98,6 +98,7 @@ struct CUgraph_st {
 typedef struct {
     CudaVkPreparedKernel *command;
     size_t count;
+    uint64_t checked_generation;
 } PreparedGroup;
 
 struct CUgraphExec_st {
@@ -113,6 +114,7 @@ struct CUgraphExec_st {
     size_t *order;
     CUgraphExec *children; /* Recursive, immutable snapshots for child nodes. */
     PreparedGroup *prepared; /* Indexed by topological position, not node ID. */
+    bool has_children;
     cuuint64_t flags;
     uint64_t last_submission;
     CudaGraphUserObjectRef *user_objects;
@@ -140,6 +142,15 @@ static _Thread_local const void *capture_thread;
 static _Thread_local CudaGraphReplayPhase replay_phase;
 static _Thread_local NvkCudaGraphRuntimeFunctionToken runtime_function_token;
 static DeferredUserObjectLease *deferred_user_object_leases;
+/* Protected by the Driver state lock, just like module and graph mutation.
+ * Zero disables memoization permanently if the counter ever wraps. */
+static uint64_t kernel_generation = 1;
+
+void nvk_graph_invalidate_kernel_checks(void)
+{
+    if (kernel_generation)
+        ++kernel_generation;
+}
 
 /* Nested graph traversal is recursive. Bound it before allocating or walking
  * untrusted graph trees so a malformed host-side graph cannot exhaust stack. */
@@ -3687,6 +3698,7 @@ static CUresult build_exec_snapshot(CUgraph graph, unsigned long long flags,
             delete_exec_object(exec);
             return CUDA_ERROR_INVALID_VALUE;
         }
+        exec->has_children = true;
         result = build_exec_snapshot(exec->nodes[i]->child_graph, 0, false,
                                      false, depth + 1, &exec->children[i], bad_node);
         if (result != CUDA_SUCCESS) {
@@ -3754,6 +3766,21 @@ static void invalidate_prepared_group(CUgraphExec exec, size_t index)
     }
 }
 
+static CUresult check_prepared_group(CUgraphExec exec, size_t position)
+{
+    PreparedGroup *group = &exec->prepared[position];
+    if (kernel_generation && group->checked_generation == kernel_generation)
+        return CUDA_SUCCESS;
+    for (size_t i = 0; i < group->count; ++i) {
+        const GraphNode *node = exec->nodes[exec->order[position + i]];
+        CUresult result = nvk_graph_recheck_kernel(&node->command.kernel);
+        if (result != CUDA_SUCCESS)
+            return result;
+    }
+    group->checked_generation = kernel_generation;
+    return CUDA_SUCCESS;
+}
+
 static CUresult prepare_exec(CUgraphExec exec, CUstream stream, PendingKernel **pending)
 {
     for (size_t i = 0; i < exec->count; ++i) {
@@ -3771,17 +3798,16 @@ static CUresult prepare_exec(CUgraphExec exec, CUstream stream, PendingKernel **
             return CUDA_ERROR_INVALID_HANDLE;
         if (node->type != CU_GRAPH_NODE_TYPE_KERNEL)
             continue;
-        const CudaGraphKernel *kernel = &node->command.kernel;
-        if (!nvk_graph_kernel_live(kernel->function, kernel->identity))
-            return CUDA_ERROR_INVALID_HANDLE;
-        if (nvk_graph_trace_enabled())
+        if (nvk_graph_trace_enabled()) {
+            CUresult result = nvk_graph_recheck_kernel(&node->command.kernel);
+            if (result != CUDA_SUCCESS)
+                return result;
             continue;
+        }
         if (exec->prepared && exec->prepared[i].command) {
-            for (size_t j = 1; j < exec->prepared[i].count; ++j) {
-                kernel = &exec->nodes[exec->order[i + j]]->command.kernel;
-                if (!nvk_graph_kernel_live(kernel->function, kernel->identity))
-                    return CUDA_ERROR_INVALID_HANDLE;
-            }
+            CUresult result = check_prepared_group(exec, i);
+            if (result != CUDA_SUCCESS)
+                return result;
             i += exec->prepared[i].count - 1;
             continue;
         }
@@ -3813,6 +3839,7 @@ static CUresult prepare_exec(CUgraphExec exec, CUstream stream, PendingKernel **
         }
         if (cuda_vk_finish_prepared(entry->group.command) != 0)
             return CUDA_ERROR_UNKNOWN;
+        entry->group.checked_generation = kernel_generation;
         i += entry->group.count - 1;
     }
     return CUDA_SUCCESS;
@@ -4199,9 +4226,10 @@ static CUresult replay_exec_snapshot(CUgraphExec exec, CUstream stream)
         CUresult result;
         if (exec->children && exec->children[index])
             result = replay_exec_snapshot(exec->children[index], stream);
-        else if (replay_phase == GRAPH_REPLAY_ENQUEUE && exec->prepared &&
-                 exec->prepared[i].command && !nvk_graph_trace_enabled()) {
-            result = nvk_graph_submit_kernel(exec->prepared[i].command, stream);
+        else if (exec->prepared && exec->prepared[i].command && !nvk_graph_trace_enabled()) {
+            result = replay_phase == GRAPH_REPLAY_VALIDATE
+                ? check_prepared_group(exec, i)
+                : nvk_graph_submit_kernel(exec->prepared[i].command, stream);
             i += exec->prepared[i].count - 1;
         } else
             result = replay_node(exec->nodes[index], stream,
@@ -4244,6 +4272,8 @@ static CUresult create_user_object_launch_lease(CUgraphExec exec,
     if (!out)
         return CUDA_ERROR_INVALID_VALUE;
     *out = NULL;
+    if (!exec->user_object_count && !exec->has_children)
+        return CUDA_SUCCESS;
     DeferredUserObjectLease *lease = calloc(1, sizeof(*lease));
     if (!lease)
         return CUDA_ERROR_OUT_OF_MEMORY;

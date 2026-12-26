@@ -256,6 +256,80 @@ static void captured_chain(CUfunction fn, CUstream stream, CUstream other,
     puts("PASS captured copies and dependent kernels, changing inputs, disabled and re-enabled node");
 }
 
+/* An uploaded group's arguments are immutable, but the function's shared
+ * limit and the lifetime of its module can change between launches. */
+static void test_revalidation(const char *path, CUstream stream)
+{
+    CUlibrary library;
+    CUkernel kernel;
+    CUfunction fn;
+    DR(cuLibraryLoadFromFile(&library, path, NULL, NULL, 0, NULL, NULL, 0));
+    DR(cuLibraryGetKernel(&kernel, library, "vector_add"));
+    DR(cuKernelGetFunction(&fn, kernel));
+    const CUfunction_attribute shared = CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES;
+    DR(cuKernelSetAttribute(shared, 256, kernel, 0));
+    unsigned *host;
+    CUdeviceptr x, y;
+    DR(cuMemAllocHost((void **)&host, Bytes));
+    DR(cuMemAlloc(&x, Bytes));
+    DR(cuMemAlloc(&y, Bytes));
+    DR(cuMemsetD32(y, 3, Words));
+    DR(cuMemsetD32(x, 777, Words));
+    for (unsigned i = 0; i < Words; ++i)
+        host[i] = (i == 0 || i == Words - 1) ? 777 : 10;
+    CUdeviceptr middle = x + sizeof(unsigned);
+    unsigned n = N;
+    void *args[] = {&middle, &y, &middle, &n};
+    CUgraph graph;
+    CUgraphExec exec;
+    DR(cuStreamBeginCapture(stream, CU_STREAM_CAPTURE_MODE_GLOBAL));
+    DR(cuMemcpyHtoDAsync(x, host, Bytes, stream));
+    DR(cuLaunchKernel(fn, 5,1,1, 64,1,1, 0, stream, args, NULL));
+    DR(cuLaunchKernel(fn, 5,1,1, 64,1,1, 256, stream, args, NULL));
+    DR(cuStreamEndCapture(stream, &graph));
+    DR(cuGraphInstantiateWithFlags(&exec, graph, 0));
+    DR(cuGraphUpload(exec, stream));
+    DR(cuGraphDestroy(graph));
+    DR(cuGraphLaunch(exec, stream));
+    DR(cuStreamSynchronize(stream));
+    read_result(x, 16);
+
+    for (unsigned i = 1; i <= N; ++i)
+        host[i] = 20;
+    DR(cuKernelSetAttribute(shared, 128, kernel, 0));
+    BAD(cuGraphLaunch(exec, stream));
+    BAD(cuGraphUpload(exec, stream));
+    DR(cuStreamSynchronize(stream));
+    read_result(x, 16);
+    DR(cuKernelSetAttribute(shared, 256, kernel, 0));
+    DR(cuGraphLaunch(exec, stream));
+    DR(cuStreamSynchronize(stream));
+    read_result(x, 26);
+    for (unsigned i = 1; i <= N; ++i)
+        host[i] = 30;
+    DR(cuFuncSetAttribute(fn, shared, 64));
+    DR(cuKernelSetAttribute(shared, 512, kernel, 0));
+    BAD(cuGraphUpload(exec, stream));
+    BAD(cuGraphLaunch(exec, stream));
+    DR(cuStreamSynchronize(stream));
+    read_result(x, 26);
+    DR(cuFuncSetAttribute(fn, shared, 256));
+    DR(cuGraphUpload(exec, stream));
+    DR(cuGraphLaunch(exec, stream));
+    DR(cuStreamSynchronize(stream));
+    read_result(x, 36);
+    DR(cuLibraryUnload(library));
+    EXPECT(cuGraphLaunch(exec, stream), CUDA_ERROR_INVALID_HANDLE);
+    EXPECT(cuGraphUpload(exec, stream), CUDA_ERROR_INVALID_HANDLE);
+    DR(cuStreamSynchronize(stream));
+    read_result(x, 36);
+    DR(cuGraphExecDestroy(exec));
+    DR(cuMemFreeHost(host));
+    DR(cuMemFree(y));
+    DR(cuMemFree(x));
+    puts("PASS cached group revalidates dynamic shared limits and library lifetime before any writes");
+}
+
 static void test_kernels(const char *path, CUstream stream, CUstream other)
 {
     CUmodule module;
@@ -419,6 +493,7 @@ int main(int argc, char **argv)
     DR(cuStreamCreate(&other,CU_STREAM_NON_BLOCKING));
     test_flags(stream);
     test_allocation(stream);
+    test_revalidation(argv[1],stream);
     test_kernels(argv[1],stream,other);
     DR(cuStreamDestroy(other));
     DR(cuStreamDestroy(stream));

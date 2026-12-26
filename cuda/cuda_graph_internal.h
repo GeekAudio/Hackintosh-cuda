@@ -108,6 +108,8 @@ typedef enum {
  * stream, and event values passed here are public tokens, not object pointers. */
 void *nvk_cuda_handle_token(void);
 bool nvk_graph_kernel_live(CUfunction function, const void *identity);
+void nvk_graph_invalidate_kernel_checks(void);
+CUresult nvk_graph_recheck_kernel(const CudaGraphKernel *kernel);
 uint64_t nvk_graph_symbol_id(CUdeviceptr address);
 const char *nvk_graph_kernel_name(CUfunction function, const void *identity);
 CUresult nvk_graph_kernel_get_identity(CUcontext context, CUfunction function,
