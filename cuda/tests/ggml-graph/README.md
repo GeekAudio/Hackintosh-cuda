@@ -123,6 +123,13 @@ This path is specific to the pinned source and its host-registration ABI. Set `N
 
 The same target builds a host-only max-allocation adapter for the pinned `ggml-cuda.cu`. It checks the upstream file hash, changes the device buffer type's `get_max_size` callback, and calls the private `nvkCudaDeviceGetMaxAllocationSize` query from `libcuda_nvk`. A successful query reports the minimum of Vulkan `maxBufferSize` and `maxMemoryAllocationSize`. A transient query failure logs a warning and retains ggml's original `SIZE_MAX` behavior. The recipe requires byte-identical PTX and cubin for the selected architecture between the stock and adapted source copies. The pinned ggml allocator then groups tensors into buffers within the reported limit.
 
+With `GGML_CUDA_GRAPHS=ON`, the host adapter also provides the optional
+`NVK_QWEN_GRAPH_SLOTS=1` policy for the Qwen3-8B client. It gives 64-token
+prompt blocks and shorter prompt blocks separate graph keys. Single-token
+decoding keeps the standard key. The backend still checks node properties
+and rebuilds changed graphs. GPU kernels and model state are independent
+of this host cache.
+
 Build and run the capacity preflight after the backend target:
 
 ```sh

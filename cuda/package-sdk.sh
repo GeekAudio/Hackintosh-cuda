@@ -795,7 +795,7 @@ copy_source cuda/tests/occupancy.cpp tests/occupancy.cpp
 copy_source cuda/tests/occupancy_kernel.cu tests/occupancy_kernel.cu
 copy_source cuda/runtime_occupancy.c cuda/runtime_occupancy.c
 for component in README.md CMakeLists.txt build-backend.cmake ggml_graph_client.cpp ggml_q4k_preflight.cpp \
-    qwen3_gguf.cpp QWEN3-8B.md \
+    qwen3_gguf.cpp qwen3_greedy.h qwen3_greedy_test.cpp QWEN3-8B.md \
     source.sha256 quantize-registration-abi.txt quantize-split-glue.c.in assemble-quantize-split.py \
     prepare-cuda-max-allocation-adapter.py ggml_cuda_max_allocation_preflight.cpp trace-graph-replay.c; do
     copy_source "cuda/tests/ggml-graph/$component" "tests/ggml-graph/$component"
@@ -4359,6 +4359,7 @@ for relative_file in \
     bin/numba-cuda-python \
     bin/qwen3-infer \
     bin/qwen3-8b \
+    tests/ggml-graph/qwen3_greedy.h \
     tests/ggml-graph/qwen3_gguf.cpp \
     tests/ggml-graph/build-qwen3-gguf.sh \
     tests/ggml-graph/QWEN3-8B.md \

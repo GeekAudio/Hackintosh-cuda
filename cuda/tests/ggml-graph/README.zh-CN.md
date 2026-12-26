@@ -113,8 +113,13 @@ Softmax 按选定内核的静态共享内存核算空间，只申请实际需要
 流程将完整 PTX/cubin/fatbin、选出的 Q8 镜像、目标文件和自检报告保存在生成目录，
 所有验证通过后再原子切换 `current` 软链接。NVK 的 Q4 图测试使用 `GGML_CUDA_PDL=0`。
 
+启用 `GGML_CUDA_GRAPHS=ON` 后，主机适配器还为 Qwen3-8B 客户端提供
+`NVK_QWEN_GRAPH_SLOTS=1` 选项。64 token 提示块、较短的提示块分别使用独立的计算图键，
+单 token 解码沿用标准键。后端继续检查节点属性，属性变化时重建计算图。
+这项主机端缓存不改变 GPU 内核和模型状态。
+
 同一目标为固定版本的 `ggml-cuda.cu` 构建仅作用于主机侧的最大分配量适配。
-它检查上游源码哈希，只修改设备缓冲区类型的 `get_max_size` 回调，
+它检查上游源码哈希，修改设备缓冲区类型的 `get_max_size` 回调，
 并调用 `libcuda_nvk` 的私有 `nvkCudaDeviceGetMaxAllocationSize`。
 查询成功时取 Vulkan `maxBufferSize` 和 `maxMemoryAllocationSize` 的较小值。
 临时查询失败会记录警告，沿用 ggml 原来的 `SIZE_MAX` 行为。

@@ -3,6 +3,7 @@
 #ifdef NVK_QWEN_INFERENCE_ENTRY
 #include "va-entry.h"
 #endif
+#include "qwen3_greedy.h"
 #include <llama.h>
 #include <cuda.h>
 #include <dlfcn.h>
@@ -115,6 +116,15 @@ int main(int argc, char **argv) {
     }
     auto *greedy = llama_sampler_init_greedy();
     require(batch && greedy, "batch or sampler creation failed");
+    const int width = llama_vocab_n_tokens(vocab);
+    // This client uses a single greedy sampler and no logits processors.
+    // Keep llama's full sampling path for other profiles and the A/B baseline.
+    auto sample = [&]() -> llama_token {
+        if (!specialized) return llama_sampler_sample(greedy, ctx, -1);
+        const float *row = llama_get_logits_ith(ctx, -1);
+        require(row && width > 0, "missing dense logits");
+        return qwen3_greedy_id(row, width);
+    };
     llama_synchronize(ctx);
     double load = std::chrono::duration<double>(Clock::now() - begin).count();
     std::printf("LOAD %.6f\nPROMPT", load);
@@ -130,13 +140,13 @@ int main(int argc, char **argv) {
         llama_sampler_reset(greedy);
         for (int off = 0; off < n; off += int(cp.n_batch))
             decode(ctx, batch, ids.data() + off, std::min(int(cp.n_batch), n - off), off);
-        auto token = llama_sampler_sample(greedy, ctx, -1);
+        auto token = sample();
         double first = std::chrono::duration<double>(Clock::now() - start).count();
         for (;;) {
             output.push_back(token);
             if (int(output.size()) == limit || llama_vocab_is_eog(vocab, token)) break;
             decode(ctx, batch, &token, 1, n + int(output.size()) - 1);
-            token = llama_sampler_sample(greedy, ctx, -1);
+            token = sample();
         }
         llama_synchronize(ctx);
         double seconds = std::chrono::duration<double>(Clock::now() - start).count();

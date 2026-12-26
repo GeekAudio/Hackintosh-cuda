@@ -36,7 +36,7 @@ done
 model="$models/Qwen_Qwen3-8B-$quant.gguf"
 [[ -f $model ]] || fail "Missing GGUF: $model"
 unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES GGML_BACKEND_PATH
-unset NVK_INFERENCE_ENTRY_RETRY NVK_INFERENCE_ENTRY_READY GGML_CUDA_DISABLE_GRAPHS NVK_CUDA_Q4K_IMAGE
+unset NVK_INFERENCE_ENTRY_RETRY NVK_INFERENCE_ENTRY_READY GGML_CUDA_DISABLE_GRAPHS NVK_CUDA_Q4K_IMAGE NVK_QWEN_GRAPH_SLOTS
 export NVK_CUDA_VA_GUARD_RANGE="${NVK_CUDA_VA_GUARD_RANGE:-0x200000000:0x1000000000}"
 source "$root/select-target.sh"
 select_inference_target "$root" "${CUDA_VK_ICD_LIBRARY:-}"
@@ -52,9 +52,11 @@ run() {
     local image="$INFERENCE_PROFILE/cuda/kernels/inference/q4k_mmv.sm_86.cubin"
     if [[ $enabled == 1 && $quant == Q4_K_L && $INFERENCE_SM == sm_86 &&
           ${NVK_CUDA_REQUIRE_DEVICE_LOCAL:-0} == 1 && -f $image ]]; then
-        export NVK_CUDA_Q4K_IMAGE="$image"
+        export NVK_CUDA_Q4K_IMAGE="$image" NVK_QWEN_GRAPH_SLOTS=1
+        # Start prompt work while the CPU is still encoding later launches.
+        export NVK_CUDA_SUBMIT_BATCH="${NVK_CUDA_SUBMIT_BATCH:-16}"
     else
-        unset NVK_CUDA_Q4K_IMAGE
+        unset NVK_CUDA_Q4K_IMAGE NVK_QWEN_GRAPH_SLOTS
     fi
     echo "Qwen3-8B $quant $label" >&2
     NVK_CUDA_GRAPH_PREPARE_ON_LAUNCH=$enabled NVK_CUDA_MAPPED_UPLOADS=$enabled \

@@ -52,7 +52,7 @@ preparation. Loading is separate. Each repeated request clears the KV cache.
 `--compare` runs a baseline and the optimized mode in separate processes and
 checks all token IDs for the same weight file. Different quantizations can
 produce different answers. Remove `--compare` and `--runs 10` for a single
-request. Use `--baseline` to disable both optimizations. For `llama-infer`
+request. Use `--baseline` to disable the optimized path. For `llama-infer`
 and `llama-infer-fast`, set `NVK_CUDA_GRAPH_PREPARE_ON_LAUNCH=0` and
 `NVK_CUDA_MAPPED_UPLOADS=0` for the same control.
 
@@ -69,6 +69,16 @@ runs use the standard path.
 ```sh
 ./qwen3-8b --require-vram --models "$MODEL_DIR" --quant Q4_K_L --prompt 'Explain the phases of the Moon.' --new-tokens 192 --runs 10 --compare
 ```
+
+Build the b12921 backend with the current host adapter and
+`GGML_CUDA_GRAPHS=ON`, `GGML_CUDA_FA=ON` and `NVK_CUDA_FA_COMPAT_TILE=ON`.
+The launcher separates prefill and decode graphs and defaults to submitting
+up to 16 queued operations at a time. An explicit `NVK_CUDA_SUBMIT_BATCH`
+takes precedence. The client scans the original logits directly for greedy
+selection, preserving the first token ID on ties. Each request clears KV and
+processes the full prompt with batch size 128 and microbatch size 64.
+Report the first request separately and include the graph capture request
+when computing warm statistics.
 
 The specialized path shares activation loads between the gate and up projections.
 It reuses a Q8_1 row only when the inputs match and intervening writes cannot
@@ -280,7 +290,7 @@ Q4_K_L 的日志应显示 399 个张量放入 CUDA0、5,229.68 MiB 的 CUDA0 模
 再将量化类型换成 `--quant Q4_K_L` 复测。首次请求包含预填充和建图，加载时间单列。
 每轮重新清空 KV 缓存。`--compare` 通过两个独立进程对比同一份权重在基线和
 优化模式下的所有 token ID。不同量化版本的回答可能不同。单次生成时可去掉
-`--compare` 和 `--runs 10`。使用 `--baseline` 关闭两项优化。对于 `llama-infer`
+`--compare` 和 `--runs 10`。使用 `--baseline` 关闭优化路径。对于 `llama-infer`
 和 `llama-infer-fast`，设置 `NVK_CUDA_GRAPH_PREPARE_ON_LAUNCH=0` 和
 `NVK_CUDA_MAPPED_UPLOADS=0` 可做相同对照。
 
@@ -295,6 +305,13 @@ Q4_K_L 优化推理时选择该文件。驱动会校验文件摘要、原始 b12
 ```sh
 ./qwen3-8b --require-vram --models "$MODEL_DIR" --quant Q4_K_L --prompt '请解释月相变化的原因。' --new-tokens 192 --runs 10 --compare
 ```
+
+构建 b12921 后端时请使用新版主机适配器并开启 `GGML_CUDA_GRAPHS=ON`、
+`GGML_CUDA_FA=ON` 和 `NVK_CUDA_FA_COMPAT_TILE=ON`。启动器为预填充和解码分别
+保存计算图，默认每次最多提交 16 项排队操作。用户设置的 `NVK_CUDA_SUBMIT_BATCH`
+优先。客户端直接从原始 logits 贪心选取 token，遇到并列最大值时保留第一个 ID。
+每次请求都清空 KV 并重新处理完整提示词，批大小为 128，微批大小为 64。
+首次请求单独统计，后续热请求的统计包含录制预填充计算图的那次请求。
 
 专用内核让门控投影和升维投影共享激活值读取。仅当输入一致、期间的写入不会覆盖
 源数据和目标数据时，才复用 Q8_1 量化行。每组最多容纳 128 个逻辑节点，遇到拷贝、

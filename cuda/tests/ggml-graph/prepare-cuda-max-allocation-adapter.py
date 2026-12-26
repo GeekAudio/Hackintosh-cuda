@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply the pinned host-only get_max_size adapter to ggml-cuda.cu."""
+"""Apply the pinned host allocation and graph adapters to ggml-cuda.cu."""
 
 from __future__ import annotations
 
@@ -52,6 +52,21 @@ static size_t ggml_backend_cuda_buffer_type_get_max_size(ggml_backend_buffer_typ
 
 '''
 
+GRAPH_KEY = """static const void * ggml_cuda_graph_get_key(ggml_cgraph * cgraph) {
+"""
+QWEN_GRAPH_SLOTS = """    // Keep full prompt chunks, prompt tails and single-token decode in
+    // different slots in this backend context. The usual graph property
+    // checks still apply in each slot. No inputs or KV data are retained.
+    static const bool split = ggml_cuda_env_flag("NVK_QWEN_GRAPH_SLOTS");
+    if (split && cgraph->n_nodes > 0) {
+        const auto * first = cgraph->nodes[0];
+        if (first->op == GGML_OP_GET_ROWS && first->ne[0] == 4096 && first->ne[1] > 1) {
+            static char prefill[2];
+            return &prefill[first->ne[1] == 64];
+        }
+    }
+"""
+
 MAX_SIZE_FIELD = re.compile(
     r"(?m)^(?P<prefix>\s*/\* \.get_max_size\s*=\s*\*/ )NULL, // defaults to SIZE_MAX$"
 )
@@ -96,7 +111,9 @@ def adapt(source: str) -> str:
         source,
         count=1,
     )
-    return source
+    if source.count(GRAPH_KEY) != 1:
+        fail("pinned graph key function changed")
+    return source.replace(GRAPH_KEY, GRAPH_KEY + QWEN_GRAPH_SLOTS, 1)
 
 
 def main() -> int:
@@ -128,7 +145,7 @@ def main() -> int:
         f"Upstream SHA-256: {source_sha}\n"
         f"Adapter generator SHA-256: {generator_sha}\n"
         f"Adapter output SHA-256: {adapter_sha}\n"
-        "Changed host behavior: device buffer type get_max_size callback only\n"
+        "Changed host behavior: get_max_size callback and opt-in Qwen3 graph slots\n"
         "Capacity source: nvkCudaDeviceGetMaxAllocationSize(CUdevice)\n"
         "GPU source kernels: verified separately by byte-identical PTX and cubin builds\n"
     )
