@@ -8,6 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+_Static_assert(sizeof(CUmemcpyAttributes) == 24, "CUDA 12.9 batch attributes");
+_Static_assert(sizeof(CUmemcpy3DOperand) == 40, "CUDA 12.9 batch operand");
+_Static_assert(sizeof(CUDA_MEMCPY3D_BATCH_OP) == 112, "CUDA 12.9 batch operation");
+
 _Static_assert(sizeof(CUDA_MEMCPY3D) == 200,
                "CUDA 12.9 CUDA_MEMCPY3D ABI size");
 _Static_assert(_Alignof(CUDA_MEMCPY3D) == 8,
@@ -383,17 +387,12 @@ static void replay_host_copy(void *data)
     free(data);
 }
 
-static CUresult execute_copy3d(const CUDA_MEMCPY3D *copy,
+static CUresult submit_copy3d(const CUDA_MEMCPY3D *copy,
                                const DriverCopy3DPlan *plan,
                                CUstream stream,
                                bool asynchronous)
 {
-    CUresult result = preflight_copy3d(plan, stream, asynchronous, NULL);
-    if (result != CUDA_SUCCESS)
-        return result;
-
-    if (copy3d_overlaps(plan))
-        return CUDA_ERROR_INVALID_VALUE;
+    CUresult result;
 
     /* Reuse the synchronous Driver paths for contiguous copies. In
      * particular, legacy pageable uploads need no full-size staging buffer. */
@@ -481,6 +480,215 @@ static CUresult execute_copy3d(const CUDA_MEMCPY3D *copy,
         }
     }
     return asynchronous ? CUDA_SUCCESS : cuStreamSynchronize(stream);
+}
+
+static CUresult validate_copy3d(const DriverCopy3DPlan *plan, CUstream stream,
+                                bool asynchronous)
+{
+    CUresult result = preflight_copy3d(plan, stream, asynchronous, NULL);
+    if (result != CUDA_SUCCESS)
+        return result;
+    return copy3d_overlaps(plan) ? CUDA_ERROR_INVALID_VALUE : CUDA_SUCCESS;
+}
+
+static CUresult execute_copy3d(const CUDA_MEMCPY3D *copy, const DriverCopy3DPlan *plan,
+                               CUstream stream, bool asynchronous)
+{
+    CUresult result = validate_copy3d(plan, stream, asynchronous);
+    return result == CUDA_SUCCESS ? submit_copy3d(copy, plan, stream, asynchronous) : result;
+}
+
+typedef struct BatchCopy {
+    CUDA_MEMCPY3D volume;
+    DriverCopy3DPlan plan;
+    bool drain_source;
+} BatchCopy;
+
+/* The Runtime has ABI-equivalent descriptors with distinct C types. Always
+ * snapshot caller storage by bytes before using it as a Driver descriptor. */
+static void read_element(void *out, const void *array, size_t index, size_t width)
+{
+    memcpy(out, (const unsigned char *)array + index * width, width);
+}
+
+static CUresult prepare_batch_item(BatchCopy *item, const CUDA_MEMCPY3D_BATCH_OP *op,
+                                   CUstream stream, CudaCaptureStream *capture,
+                                   bool *wait_before)
+{
+    if (op->srcAccessOrder < CU_MEMCPY_SRC_ACCESS_ORDER_STREAM ||
+        op->srcAccessOrder > CU_MEMCPY_SRC_ACCESS_ORDER_ANY ||
+        (op->flags & ~CU_MEMCPY_FLAG_PREFER_OVERLAP_WITH_COMPUTE) ||
+        !op->extent.width || !op->extent.height || !op->extent.depth)
+        return CUDA_ERROR_INVALID_VALUE;
+    if (op->src.type == CU_MEMCPY_OPERAND_TYPE_ARRAY ||
+        op->dst.type == CU_MEMCPY_OPERAND_TYPE_ARRAY)
+        return CUDA_ERROR_NOT_SUPPORTED;
+    if (op->src.type != CU_MEMCPY_OPERAND_TYPE_POINTER ||
+        op->dst.type != CU_MEMCPY_OPERAND_TYPE_POINTER)
+        return CUDA_ERROR_INVALID_VALUE;
+
+    item->drain_source = op->srcAccessOrder == CU_MEMCPY_SRC_ACCESS_ORDER_DURING_API_CALL;
+    item->volume = (CUDA_MEMCPY3D){
+        .srcMemoryType = CU_MEMORYTYPE_UNIFIED, .srcDevice = op->src.op.ptr.ptr,
+        .dstMemoryType = CU_MEMORYTYPE_UNIFIED, .dstDevice = op->dst.op.ptr.ptr,
+        .srcPitch = op->src.op.ptr.rowLength ? op->src.op.ptr.rowLength : op->extent.width,
+        .dstPitch = op->dst.op.ptr.rowLength ? op->dst.op.ptr.rowLength : op->extent.width,
+        .srcHeight = op->src.op.ptr.layerHeight ? op->src.op.ptr.layerHeight : op->extent.height,
+        .dstHeight = op->dst.op.ptr.layerHeight ? op->dst.op.ptr.layerHeight : op->extent.height,
+        .WidthInBytes = op->extent.width, .Height = op->extent.height, .Depth = op->extent.depth
+    };
+    CUresult result = prepare_copy3d(&item->volume, &item->plan);
+    if (result != CUDA_SUCCESS)
+        return result;
+    result = validate_copy3d(&item->plan, stream, true);
+    if (result != CUDA_SUCCESS)
+        return result;
+    if (capture && item->drain_source)
+        return nvk_graph_unsupported(capture);
+
+    /* A pageable or externally registered source is read by CPU staging.
+     * Honor earlier stream work before that read. CUDA-owned pinned sources
+     * use queued transfers, and HtoH already waits in submit_copy3d. */
+    if (item->plan.kind == DRIVER_COPY3D_HOST_TO_DEVICE) {
+        unsigned int type = 0;
+        CUdeviceptr alias = 0;
+        CUpointer_attribute keys[] = {CU_POINTER_ATTRIBUTE_MEMORY_TYPE,
+                                      CU_POINTER_ATTRIBUTE_DEVICE_POINTER};
+        void *out[] = {&type, &alias};
+        result = cuPointerGetAttributes(2, keys, out, (CUdeviceptr)item->plan.source);
+        if (result != CUDA_SUCCESS)
+            return result;
+        if (op->srcAccessOrder == CU_MEMCPY_SRC_ACCESS_ORDER_STREAM && !alias)
+            *wait_before = true;
+        /* A pageable upload takes a CPU snapshot before returning. Its
+         * private staging storage can remain queued after the call. */
+        if (!type)
+            item->drain_source = false;
+    } else if (item->plan.kind == DRIVER_COPY3D_HOST_TO_HOST) {
+        item->drain_source = false;
+    }
+    return CUDA_SUCCESS;
+}
+
+static CUresult batch_copy(size_t count, const CUDA_MEMCPY3D_BATCH_OP *volumes,
+                           const CUdeviceptr *dsts, const CUdeviceptr *srcs,
+                           const size_t *sizes, const CUmemcpyAttributes *attrs,
+                           const size_t *indices, size_t num_attrs, size_t *failed,
+                           CUstream stream)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    if (failed)
+        *failed = SIZE_MAX;
+    if (!stream || stream == CU_STREAM_LEGACY || !count || count > SIZE_MAX / sizeof(BatchCopy))
+        return CUDA_ERROR_INVALID_VALUE;
+    if (!volumes) {
+        if (!dsts || !srcs || !sizes || !attrs || !indices || !num_attrs ||
+            num_attrs > count || indices[0] != 0)
+            return CUDA_ERROR_INVALID_VALUE;
+        for (size_t i = 1; i < num_attrs; ++i)
+            if (indices[i] <= indices[i - 1] || indices[i] >= count)
+                return CUDA_ERROR_INVALID_VALUE;
+    }
+    CUresult result = nvkCuMemcpy3DPreflight(stream, 0, NULL, 0, NULL, 0, 1);
+    if (result != CUDA_SUCCESS)
+        return result;
+    CUcontext context;
+    result = cuCtxGetCurrent(&context);
+    if (result != CUDA_SUCCESS)
+        return result;
+    CudaCaptureStream *capture = NULL;
+    result = nvk_graph_capture_target(context, stream, &capture);
+    if (result != CUDA_SUCCESS)
+        return result;
+
+    BatchCopy local[8];
+    BatchCopy *items = count <= 8 ? local : calloc(count, sizeof(*items));
+    if (!items)
+        return CUDA_ERROR_OUT_OF_MEMORY;
+    size_t group = 0;
+    bool wait_before = false;
+    for (size_t i = 0; i < count; ++i) {
+        CUDA_MEMCPY3D_BATCH_OP op = {0};
+        if (volumes) {
+            read_element(&op, volumes, i, sizeof(op));
+        } else {
+            if (group + 1 < num_attrs && i == indices[group + 1])
+                ++group;
+            CUmemcpyAttributes attr;
+            read_element(&attr, attrs, group, sizeof(attr));
+            op.src.type = op.dst.type = CU_MEMCPY_OPERAND_TYPE_POINTER;
+            read_element(&op.src.op.ptr.ptr, srcs, i, sizeof(CUdeviceptr));
+            read_element(&op.dst.op.ptr.ptr, dsts, i, sizeof(CUdeviceptr));
+            op.extent = (CUextent3D){sizes[i], 1, 1};
+            op.srcAccessOrder = attr.srcAccessOrder;
+            op.flags = attr.flags;
+        }
+        result = prepare_batch_item(&items[i], &op, stream, capture, &wait_before);
+        if (result != CUDA_SUCCESS) {
+            if (failed)
+                *failed = i;
+            goto done;
+        }
+    }
+
+    /* No destination is touched until the entire batch has passed validation.
+     * CUDA does not promise inter-copy ordering within a batch. */
+    if (wait_before) {
+        result = cuStreamSynchronize(stream);
+        if (result != CUDA_SUCCESS)
+            goto done;
+    }
+    bool drain = false;
+    for (size_t i = 0; i < count; ++i) {
+        drain |= items[i].drain_source;
+        result = submit_copy3d(&items[i].volume, &items[i].plan, stream, true);
+        if (result != CUDA_SUCCESS) {
+            if (failed)
+                *failed = i;
+            break;
+        }
+    }
+    if (drain) {
+        CUresult wait = cuStreamSynchronize(stream);
+        if (result == CUDA_SUCCESS)
+            result = wait;
+    }
+done:
+    if (items != local)
+        free(items);
+    return result;
+}
+
+CUresult cuMemcpyBatchAsync(CUdeviceptr *dsts, CUdeviceptr *srcs, size_t *sizes, size_t count,
+                            CUmemcpyAttributes *attrs, size_t *indices, size_t num_attrs,
+                            size_t *failed, CUstream stream)
+{
+    return batch_copy(count, NULL, dsts, srcs, sizes, attrs, indices, num_attrs, failed, stream);
+}
+
+CUresult cuMemcpyBatchAsync_ptsz(CUdeviceptr *dsts, CUdeviceptr *srcs, size_t *sizes, size_t count,
+                                 CUmemcpyAttributes *attrs, size_t *indices, size_t num_attrs,
+                                 size_t *failed, CUstream stream)
+{
+    return cuMemcpyBatchAsync(dsts, srcs, sizes, count, attrs, indices, num_attrs,
+                              failed, stream ? stream : CU_STREAM_PER_THREAD);
+}
+
+CUresult cuMemcpy3DBatchAsync(size_t count, CUDA_MEMCPY3D_BATCH_OP *ops,
+                              size_t *failed, unsigned long long flags, CUstream stream)
+{
+    if (flags || !ops) {
+        if (failed)
+            *failed = SIZE_MAX;
+        return CUDA_ERROR_INVALID_VALUE;
+    }
+    return batch_copy(count, ops, NULL, NULL, NULL, NULL, NULL, 0, failed, stream);
+}
+
+CUresult cuMemcpy3DBatchAsync_ptsz(size_t count, CUDA_MEMCPY3D_BATCH_OP *ops,
+                                   size_t *failed, unsigned long long flags, CUstream stream)
+{
+    return cuMemcpy3DBatchAsync(count, ops, failed, flags, stream ? stream : CU_STREAM_PER_THREAD);
 }
 
 static CUresult copy3d(const CUDA_MEMCPY3D *copy, CUstream stream, bool asynchronous)

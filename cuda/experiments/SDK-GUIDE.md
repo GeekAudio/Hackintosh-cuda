@@ -144,6 +144,16 @@ For a pitched transfer, set either memory type to `CU_MEMORYTYPE_UNIFIED` and pu
 
 This SDK supports copy direction inference on its own allocations. A kernel accessing pinned storage still needs the device alias from `cuMemHostGetDevicePointer`. The Driver and Runtime unified-addressing attributes report zero. Managed allocation and transparent migration are unavailable. [NVIDIA memory management](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__MEM.html)
 
+### Batched pointer copies
+
+Use `cuMemcpyBatchAsync` or `cudaMemcpyBatchAsync` for independent linear copies. A group starts at each entry of `attrsIdxs`. The first index must be zero, and subsequent indices must increase and stay below the copy count. For example, indices `{0, 4, 9}` select three groups for a batch of 13 copies. Do not put dependent copies in the same batch.
+
+`cuMemcpy3DBatchAsync` and `cudaMemcpy3DBatchAsync` accept pointer operands. Width and row length are measured in bytes. A zero row length or layer height selects the matching extent. All three dimensions must be positive. CUDA array operands are unsupported. Use a non-legacy stream. The per-thread variants map a null stream to the per-thread default.
+
+Choose stream order when a prior operation produces the source. For a short-lived source, use the during-call order to complete all reads before return. This mode may wait for the stream and cannot be captured. The any-order option permits deferred reads, so keep the source alive through completion. The overlap flag is a hint. Location hints are ignored for the supported fixed-location buffers.
+
+The SDK validates every item before submission. A per-copy error reports its zero-based index through `failIdx`. A batch-wide error reports `SIZE_MAX`. A GPU error after submission can leave earlier operations queued. [Driver API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__MEM.html) · [Runtime API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__MEMORY.html)
+
 ### CUDA Runtime launch configuration and function attributes
 
 `cudaLaunchKernelExC` launches a registered kernel through the ordinary Runtime stream path. It accepts a configuration with no attributes or `cudaLaunchAttributeIgnore`. Known CUDA launch attributes outside that no-op value return `cudaErrorNotSupported`; unknown IDs and malformed configurations return errors. Cluster launches, programmatic dependent launch, and CUDA Graph launches are not implemented.

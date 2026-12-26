@@ -1089,6 +1089,64 @@ cudaError_t CUDARTAPI cudaMemcpyFromSymbolAsync(void *destination,
                                         kind, stream, false, true, false);
 }
 
+/* Batch descriptors cross the dylib boundary by representation. The Driver
+ * reads byte snapshots, never type-punned Runtime pointers. */
+_Static_assert(sizeof(void *) == sizeof(CUdeviceptr) &&
+               _Alignof(void *) == _Alignof(CUdeviceptr), "batch address ABI");
+_Static_assert(sizeof(struct cudaMemcpyAttributes) == sizeof(CUmemcpyAttributes) &&
+               offsetof(struct cudaMemcpyAttributes, flags) == offsetof(CUmemcpyAttributes, flags),
+               "batch attribute ABI");
+_Static_assert(sizeof(struct cudaMemcpy3DOperand) == sizeof(CUmemcpy3DOperand) &&
+               offsetof(struct cudaMemcpy3DOperand, op.ptr.ptr) == offsetof(CUmemcpy3DOperand, op.ptr.ptr) &&
+               offsetof(struct cudaMemcpy3DOperand, op.ptr.rowLength) == offsetof(CUmemcpy3DOperand, op.ptr.rowLength) &&
+               offsetof(struct cudaMemcpy3DOperand, op.ptr.layerHeight) == offsetof(CUmemcpy3DOperand, op.ptr.layerHeight),
+               "batch operand ABI");
+_Static_assert(sizeof(struct cudaMemcpy3DBatchOp) == sizeof(CUDA_MEMCPY3D_BATCH_OP) &&
+               offsetof(struct cudaMemcpy3DBatchOp, extent) == offsetof(CUDA_MEMCPY3D_BATCH_OP, extent) &&
+               offsetof(struct cudaMemcpy3DBatchOp, srcAccessOrder) == offsetof(CUDA_MEMCPY3D_BATCH_OP, srcAccessOrder) &&
+               offsetof(struct cudaMemcpy3DBatchOp, flags) == offsetof(CUDA_MEMCPY3D_BATCH_OP, flags),
+               "batch 3D operation ABI");
+
+cudaError_t CUDARTAPI cudaMemcpyBatchAsync(void **dsts, void **srcs, size_t *sizes, size_t count,
+    struct cudaMemcpyAttributes *attrs, size_t *indices, size_t num_attrs,
+    size_t *failed, cudaStream_t stream)
+{
+    if (failed)
+        *failed = SIZE_MAX;
+    cudaError_t error = cuda_runtime_ensure_context();
+    if (error != cudaSuccess)
+        return error;
+    return remember_error(from_driver(cuMemcpyBatchAsync(
+        (CUdeviceptr *)dsts, (CUdeviceptr *)srcs, sizes, count,
+        (CUmemcpyAttributes *)attrs, indices, num_attrs, failed, stream)));
+}
+
+cudaError_t CUDARTAPI cudaMemcpyBatchAsync_ptsz(void **dsts, void **srcs, size_t *sizes, size_t count,
+    struct cudaMemcpyAttributes *attrs, size_t *indices, size_t num_attrs,
+    size_t *failed, cudaStream_t stream)
+{
+    return cudaMemcpyBatchAsync(dsts, srcs, sizes, count, attrs, indices, num_attrs,
+                                failed, stream ? stream : cudaStreamPerThread);
+}
+
+cudaError_t CUDARTAPI cudaMemcpy3DBatchAsync(size_t count, struct cudaMemcpy3DBatchOp *ops,
+    size_t *failed, unsigned long long flags, cudaStream_t stream)
+{
+    if (failed)
+        *failed = SIZE_MAX;
+    cudaError_t error = cuda_runtime_ensure_context();
+    if (error != cudaSuccess)
+        return error;
+    return remember_error(from_driver(cuMemcpy3DBatchAsync(
+        count, (CUDA_MEMCPY3D_BATCH_OP *)ops, failed, flags, stream)));
+}
+
+cudaError_t CUDARTAPI cudaMemcpy3DBatchAsync_ptsz(size_t count, struct cudaMemcpy3DBatchOp *ops,
+    size_t *failed, unsigned long long flags, cudaStream_t stream)
+{
+    return cudaMemcpy3DBatchAsync(count, ops, failed, flags, stream ? stream : cudaStreamPerThread);
+}
+
 cudaError_t CUDARTAPI cudaMemcpyAsync(void *destination,
                                       const void *source,
                                       size_t bytes,

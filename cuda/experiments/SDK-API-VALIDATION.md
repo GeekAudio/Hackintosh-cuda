@@ -2233,6 +2233,12 @@ On the RTX 3080, [driver_unified_copy.c](../tests/driver_unified_copy.c) ran wit
 
 A five-node graph copied two inputs, added 257 pairs on the GPU and copied the results through a second device buffer. Three replays with different inputs matched all 771 sums and both guard words. A separate graph ordered a pinned host copy before upload and download. Executable updates preserved the original copy direction. The [VMM regression](../tests/driver_vmm.c) checked cross-page transfers and revoked access. These operations use address classification. Both unified-addressing capability queries return zero because the GPU still needs explicit aliases for host buffers.
 
+### Driver and Runtime batch copies
+
+The [batch client](../tests/batch_copy.c) ran on an RTX 3080 with the SDK headers and NVIDIA CUDA 12.9 headers, each in legacy and per-thread default-stream mode. It verifies the 24-byte attributes, 40-byte operands, 112-byte 3D operations and the CUDA 12.8 entry-point lookup boundary. Both the Driver and Runtime paths accept pointer operands. The array operand path returns an unsupported status.
+
+The client submits 13 independent copies across three attribute groups. It verifies ordering after a host callback, event dependencies, immediate reuse of short-lived source buffers, and an invalid final item that leaves every destination unchanged. Two pitched 3D volumes round-trip with row and slice guards. A four-node graph captures a two-item Runtime upload, a vector kernel and a Driver 3D readback. Three replays after descriptor storage is cleared produce 771 correct sums with both guards intact. During-call source reads invalidate capture because deferred replay cannot satisfy the source lifetime.
+
 ### CUDA Driver 2D memory
 
 `cuMemcpy2D_v2`, `cuMemcpy2DAsync_v2` and `cuMemcpy2DUnaligned_v2` share the

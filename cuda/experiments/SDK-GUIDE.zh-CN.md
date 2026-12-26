@@ -130,6 +130,17 @@ python3 tests/verify_jit_lto_sample.py /path/to/jitLto.cpp
 
 本 SDK 能识别自身分配的内存并判断复制方向。GPU 内核访问锁页内存仍需使用 `cuMemHostGetDevicePointer` 返回的设备别名。Driver 和 Runtime 的统一寻址能力属性均返回零。暂不支持托管内存分配和透明迁移。[NVIDIA 内存管理文档](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__MEM.html)
 
+<a id="batched-pointer-copies"></a>
+### 批量指针复制
+
+使用 `cuMemcpyBatchAsync` 或 `cudaMemcpyBatchAsync` 提交相互独立的线性复制。`attrsIdxs` 的每个元素指定一组属性的起始位置。首项必须为零，后续索引须严格递增且小于复制总数。例如，13 项复制可通过 `{0, 4, 9}` 分成三组。具有先后依赖的复制须分批提交。
+
+`cuMemcpy3DBatchAsync` 和 `cudaMemcpy3DBatchAsync` 支持指针操作数。宽度和行长以字节为单位。行长或层高为零时，分别使用复制宽度或高度。三个维度均须为正。暂不支持 CUDA 数组。请使用非传统默认流。每线程版本会把空流参数映射到当前线程的默认流。
+
+如果源数据由流内先前的操作生成，选择按流顺序读取。源数据的生命周期仅到调用结束时，选择调用期间读取。此模式可能等待流完成，不能用于图捕获。任意顺序模式允许延迟读取，须保留源数据直到操作完成。计算重叠标志仅为提示，当前支持的固定位置缓冲区会忽略位置提示。
+
+SDK 在提交前校验整批请求。单项错误通过 `failIdx` 返回从零开始的索引，整批参数错误返回 `SIZE_MAX`。若提交后发生 GPU 执行错误，之前的操作可能已经入队。[Driver 接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__MEM.html) · [Runtime 接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__MEMORY.html)
+
 <a id="cuda-runtime-launch-configuration-and-function-attributes"></a>
 ### CUDA Runtime 启动配置和功能属性
 
