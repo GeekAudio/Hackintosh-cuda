@@ -192,6 +192,14 @@ struct CudaVkFenceRef {
     unsigned int references;
 };
 
+/* The executable and every pending submission each own a reference. NVK
+ * encodes the launch parameters into command-buffer-owned upload memory. */
+struct CudaVkPreparedKernel {
+    CudaVkFunction *function;
+    VkCommandBuffer command;
+    size_t references;
+};
+
 struct CudaVkSubmission {
     struct CudaVkSubmission *next;
     CudaVkFunction *function;
@@ -206,6 +214,7 @@ struct CudaVkSubmission {
     CudaVkTimestamp *retained_timestamp;
     struct CudaVkKernelTrace *kernel_trace;
     struct CudaVkHostTask *host_task;
+    CudaVkPreparedKernel *prepared;
 };
 
 struct CudaVkKernelTrace {
@@ -956,8 +965,8 @@ prepare_submission_slot(CudaVkContext *context,
 }
 
 static int
-begin_command_buffer(CudaVkContext *context, VkCommandBuffer *command_buffer,
-                     char *error, size_t error_capacity)
+begin_command_buffer_flags(CudaVkContext *context, VkCommandBuffer *command_buffer,
+                           VkCommandBufferUsageFlags flags, char *error, size_t error_capacity)
 {
     *command_buffer = VK_NULL_HANDLE;
     VkCommandBufferAllocateInfo allocate_info = {
@@ -974,7 +983,7 @@ begin_command_buffer(CudaVkContext *context, VkCommandBuffer *command_buffer,
 
     VkCommandBufferBeginInfo begin_info = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        .flags = flags,
     };
     result = context->vk.BeginCommandBuffer(*command_buffer, &begin_info);
     if (result != VK_SUCCESS) {
@@ -984,6 +993,15 @@ begin_command_buffer(CudaVkContext *context, VkCommandBuffer *command_buffer,
         return vk_error(error, error_capacity, "vkBeginCommandBuffer", result);
     }
     return 0;
+}
+
+static int
+begin_command_buffer(CudaVkContext *context, VkCommandBuffer *command_buffer,
+                     char *error, size_t error_capacity)
+{
+    return begin_command_buffer_flags(context, command_buffer,
+                                      VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+                                      error, error_capacity);
 }
 
 static void
@@ -1444,6 +1462,7 @@ kernel_trace_complete(CudaVkContext *context,
 static int
 submit_recorded_command(CudaVkContext *context,
                         VkCommandBuffer command_buffer,
+                        CudaVkPreparedKernel *prepared,
                         CudaVkFunction *function,
                         CudaVkBuffer *retained_buffer,
                         CudaVkTimestamp *retained_timestamp,
@@ -1456,8 +1475,9 @@ submit_recorded_command(CudaVkContext *context,
         *submission_serial = 0;
     struct CudaVkSubmission *submission = calloc(1, sizeof(*submission));
     if (!submission) {
-        context->vk.FreeCommandBuffers(context->device, context->command_pool,
-                                       1, &command_buffer);
+        if (!prepared && command_buffer)
+            context->vk.FreeCommandBuffers(context->device, context->command_pool,
+                                           1, &command_buffer);
         buffer_finalize(retained_buffer);
         cuda_vk_timestamp_release(retained_timestamp);
         kernel_trace_discard(context, kernel_trace);
@@ -1467,8 +1487,9 @@ submit_recorded_command(CudaVkContext *context,
 
     if (context->pending_count == submit_batch_limit() &&
         flush_pending_submissions(context, error, error_capacity) != 0) {
-        context->vk.FreeCommandBuffers(context->device, context->command_pool,
-                                       1, &command_buffer);
+        if (!prepared && command_buffer)
+            context->vk.FreeCommandBuffers(context->device, context->command_pool,
+                                           1, &command_buffer);
         free(submission);
         buffer_finalize(retained_buffer);
         cuda_vk_timestamp_release(retained_timestamp);
@@ -1477,8 +1498,9 @@ submit_recorded_command(CudaVkContext *context,
     }
     if (command_buffer != VK_NULL_HANDLE &&
         close_open_command_buffer(context, error, error_capacity) != 0) {
-        context->vk.FreeCommandBuffers(context->device, context->command_pool,
-                                       1, &command_buffer);
+        if (!prepared)
+            context->vk.FreeCommandBuffers(context->device, context->command_pool,
+                                           1, &command_buffer);
         free(submission);
         buffer_finalize(retained_buffer);
         cuda_vk_timestamp_release(retained_timestamp);
@@ -1486,7 +1508,11 @@ submit_recorded_command(CudaVkContext *context,
         return -1;
     }
     submission->function = function;
-    submission->command_buffer = command_buffer;   /* NULL: recorded into the open buffer */
+    submission->prepared = prepared;
+    if (prepared)
+        ++prepared->references;
+    else
+        submission->command_buffer = command_buffer;
     submission->fence = VK_NULL_HANDLE;   /* set by flush_pending_submissions */
     submission->retained_buffer = retained_buffer;
     submission->retained_timestamp = retained_timestamp;
@@ -1656,7 +1682,7 @@ cuda_vk_record_timestamp(CudaVkContext *context, CudaVkTimestamp **slot,
         goto failed;
     }
     timestamp->references++;
-    if (submit_recorded_command(context, command, NULL, NULL, timestamp, NULL,
+    if (submit_recorded_command(context, command, NULL, NULL, NULL, timestamp, NULL,
                                 serial, error, error_capacity) != 0)
         goto failed;
     timestamp->serial = *serial;
@@ -1828,6 +1854,8 @@ retire_submission(CudaVkContext *context)
     submission->retained_buffer = NULL;
     submission->retained_timestamp = NULL;
     submission->function = NULL;
+    cuda_vk_release_prepared(submission->prepared);
+    submission->prepared = NULL;
     buffer_finalize(retained_buffer);
     cuda_vk_timestamp_release(retained_timestamp);
     if (function && function->live_submissions > 0)
@@ -3164,7 +3192,7 @@ submit_copy_command(CudaVkContext *context,
         return vk_error(error, error_capacity,
                         "vkEndCommandBuffer", result);
     }
-    return submit_recorded_command(context, command_buffer, NULL,
+    return submit_recorded_command(context, command_buffer, NULL, NULL,
                                    retained_buffer, NULL,
                                    NULL,
                                    submission_serial, error, error_capacity);
@@ -3515,7 +3543,7 @@ cuda_vk_buffer_fill_pitched_pattern_async(
         return vk_error(error, error_capacity,
                         "vkEndCommandBuffer", result);
     }
-    return submit_recorded_command(context, command_buffer, NULL,
+    return submit_recorded_command(context, command_buffer, NULL, NULL,
                                    staging, NULL,
                                    NULL,
                                    submission_serial, error, error_capacity);
@@ -4020,6 +4048,66 @@ cuda_vk_function_destroy(CudaVkFunction *function)
         function_finalize(function);
 }
 
+void
+cuda_vk_release_prepared(CudaVkPreparedKernel *prepared)
+{
+    if (!prepared || --prepared->references)
+        return;
+    CudaVkFunction *function = prepared->function;
+    CudaVkContext *context = function->module->context;
+    if (!context->poisoned)
+        context->vk.FreeCommandBuffers(context->device, context->command_pool,
+                                       1, &prepared->command);
+    free(prepared);
+    if (--function->live_submissions == 0 && function->destroy_requested)
+        function_finalize(function);
+}
+
+int
+cuda_vk_submit_prepared(CudaVkPreparedKernel *prepared, uint64_t *serial,
+                        char *error, size_t error_capacity)
+{
+    CudaVkFunction *function = prepared->function;
+    CudaVkContext *context = function->module->context;
+    if (function->destroy_requested || function->module->destroy_requested)
+        return set_error(error, error_capacity, "graph kernel module is closing");
+    if (prepare_submission_slot(context, error, error_capacity) != 0)
+        return -1;
+    if (getenv("NVK_CUDA_TRACE_GRAPH_UPLOAD"))
+        fprintf(stderr, "nvk-cuda graph submit: %s\n", function->name);
+    return submit_recorded_command(context, prepared->command, prepared,
+                                   NULL, NULL, NULL, NULL, serial, error, error_capacity);
+}
+
+int
+cuda_vk_graph_upload_barrier(CudaVkContext *context, uint64_t *serial,
+                             char *error, size_t error_capacity)
+{
+    if (prepare_submission_slot(context, error, error_capacity) != 0)
+        return -1;
+    VkCommandBuffer command;
+    if (begin_command_buffer(context, &command, error, error_capacity) != 0)
+        return -1;
+    VkMemoryBarrier visible = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+    };
+    context->vk.CmdPipelineBarrier(command, VK_PIPELINE_STAGE_HOST_BIT |
+                                   VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                   VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
+                                   1, &visible, 0, NULL, 0, NULL);
+    VkResult result = context->vk.EndCommandBuffer(command);
+    if (result != VK_SUCCESS) {
+        context->vk.FreeCommandBuffers(context->device, context->command_pool, 1, &command);
+        return vk_error(error, error_capacity, "end graph upload barrier", result);
+    }
+    if (submit_recorded_command(context, command, NULL, NULL, NULL, NULL, NULL,
+                                serial, error, error_capacity) != 0)
+        return -1;
+    return flush_pending_submissions(context, error, error_capacity);
+}
+
 int
 cuda_vk_launch_async(CudaVkFunction *function,
                      uint32_t grid_x,
@@ -4032,6 +4120,7 @@ cuda_vk_launch_async(CudaVkFunction *function,
                      size_t parameter_count,
                      const void *const *params,
                      const struct CudaVkKernelTraceInfo *trace_info,
+                     CudaVkPreparedKernel **prepare,
                      uint64_t *submission_serial,
                      char *error,
                      size_t error_capacity)
@@ -4064,10 +4153,10 @@ cuda_vk_launch_async(CudaVkFunction *function,
                                error, error_capacity) != 0)
         return -1;
 
-    if (prepare_submission_slot(context, error, error_capacity) != 0)
+    if (!prepare && prepare_submission_slot(context, error, error_capacity) != 0)
         return -1;
     struct CudaVkKernelTrace *kernel_trace = NULL;
-    if (context->kernel_trace_enabled) {
+    if (!prepare && context->kernel_trace_enabled) {
         if (trace_info) {
             (void)kernel_trace_create(context, function, trace_info,
                                 grid_x, grid_y, grid_z,
@@ -4077,7 +4166,7 @@ cuda_vk_launch_async(CudaVkFunction *function,
             nvk_kernel_trace_queue_note_drop();
         }
     }
-    if (context->open_command_buffer == VK_NULL_HANDLE &&
+    if (!prepare && context->open_command_buffer == VK_NULL_HANDLE &&
         begin_command_buffer(context, &context->open_command_buffer,
                              error, error_capacity) != 0) {
         context->open_command_buffer = VK_NULL_HANDLE;
@@ -4085,6 +4174,9 @@ cuda_vk_launch_async(CudaVkFunction *function,
         return -1;
     }
     VkCommandBuffer command_buffer = context->open_command_buffer;
+    if (prepare && begin_command_buffer_flags(context, &command_buffer,
+            VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT, error, error_capacity) != 0)
+        return -1;
 
     const int host_barriers = kernel_host_barriers();
     VkMemoryBarrier host_to_device = {
@@ -4169,7 +4261,24 @@ cuda_vk_launch_async(CudaVkFunction *function,
                 &context->calibrated_clock, context->device,
                 &kernel_trace->before_submit) == NVK_CALIBRATED_CLOCK_READY;
     }
-    return submit_recorded_command(context, VK_NULL_HANDLE, function,
+    if (prepare) {
+        VkResult result = context->vk.EndCommandBuffer(command_buffer);
+        CudaVkPreparedKernel *record = result == VK_SUCCESS ? malloc(sizeof(*record)) : NULL;
+        if (!record) {
+            context->vk.FreeCommandBuffers(context->device, context->command_pool,
+                                           1, &command_buffer);
+            return result != VK_SUCCESS
+                ? vk_error(error, error_capacity, "end prepared graph kernel", result)
+                : set_error(error, error_capacity, "out of memory preparing graph kernel");
+        }
+        *record = (CudaVkPreparedKernel){function, command_buffer, 1};
+        ++function->live_submissions;
+        *prepare = record;
+        if (getenv("NVK_CUDA_TRACE_GRAPH_UPLOAD"))
+            fprintf(stderr, "nvk-cuda graph prepare: %s\n", function->name);
+        return 0;
+    }
+    return submit_recorded_command(context, VK_NULL_HANDLE, NULL, function,
                                    NULL, NULL,
                                    kernel_trace,
                                    submission_serial, error, error_capacity);
@@ -4195,7 +4304,7 @@ cuda_vk_launch(CudaVkFunction *function,
     if (cuda_vk_launch_async(function, grid_x, grid_y, grid_z,
                              block_x, block_y, block_z,
                              shared_memory_bytes, parameter_count, params,
-                             NULL,
+                             NULL, NULL,
                              &submission_serial, error, error_capacity) != 0)
         return -1;
     return cuda_vk_wait_serial(function->module->context, submission_serial,

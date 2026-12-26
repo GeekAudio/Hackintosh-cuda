@@ -7877,7 +7877,7 @@ static CUresult cu_launch_kernel_impl(
     unsigned int grid_x, unsigned int grid_y, unsigned int grid_z,
     unsigned int block_x, unsigned int block_y, unsigned int block_z,
     unsigned int shared_memory_bytes, CUstream stream,
-    void **kernel_parameters, void **extra)
+    void **kernel_parameters, void **extra, CudaVkPreparedKernel **prepare)
 {
     NVK_CUDA_DRIVER_GUARD();
     CUcontext context;
@@ -7961,12 +7961,9 @@ static CUresult cu_launch_kernel_impl(
         return nvk_graph_capture_kernel(capture, &kernel, sizes,
                                         kernel_parameters, extra != NULL);
     }
-    if (phase == GRAPH_REPLAY_VALIDATE)
-        return CUDA_SUCCESS;
-
     struct CudaVkKernelTraceInfo trace_info = {0};
     const struct CudaVkKernelTraceInfo *trace_info_pointer = NULL;
-    if (cuda_vk_kernel_trace_enabled(context->vk)) {
+    if (!prepare && phase != GRAPH_REPLAY_VALIDATE && cuda_vk_kernel_trace_enabled(context->vk)) {
         unsigned long long stream_id = 0;
         if (!stream || stream == CU_STREAM_LEGACY ||
             stream == CU_STREAM_PER_THREAD) {
@@ -8022,7 +8019,7 @@ static CUresult cu_launch_kernel_impl(
             return CUDA_ERROR_INVALID_VALUE;
         }
     }
-    if (getenv("NVK_CUDA_TRACE_LAUNCH"))
+    if (!prepare && phase != GRAPH_REPLAY_VALIDATE && getenv("NVK_CUDA_TRACE_LAUNCH"))
         fprintf(stderr, "nvk-cuda launch: %.90s grid %ux%ux%u block %ux%ux%u static %d dynamic %u\n",
                 live_function->name, grid_x, grid_y, grid_z, block_x, block_y, block_z,
                 live_function->resource_status[CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES] == CUDA_SUCCESS
@@ -8043,24 +8040,77 @@ static CUresult cu_launch_kernel_impl(
                     live_function->resource_values[CU_FUNC_ATTRIBUTE_NUM_REGS]);
         return CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES;
     }
+    if (phase == GRAPH_REPLAY_VALIDATE)
+        return CUDA_SUCCESS;
     if (cuda_vk_launch_async(live_function->vk,
                              grid_x, grid_y, grid_z,
                              block_x, block_y, block_z,
                              shared_memory_bytes,
                              live_function->parameter_count,
                              (const void *const *)kernel_parameters,
-                             trace_info_pointer,
+                             trace_info_pointer, prepare,
                              &serial, error, sizeof(error)) != 0) {
         fprintf(stderr, "cuda_subset: kernel launch failed: %s\n",
                 error[0] ? error : "unknown NVK backend error");
         return CUDA_ERROR_UNKNOWN;
     }
+    if (prepare)
+        return CUDA_SUCCESS;
     if (trace_info_pointer &&
         cuda_vk_kernel_trace_set_api_end(
             context->vk, serial, cuda_vk_monotonic_time_ns()) != 0) {
         fprintf(stderr, "cuda_subset: failed to close traced kernel API interval\n");
     }
     record_stream_operation(context, stream, serial);
+    return CUDA_SUCCESS;
+}
+
+CUresult nvk_graph_prepare_kernel(const CudaGraphKernel *k, void **arguments,
+                                  CUstream stream, CudaVkPreparedKernel **prepared)
+{
+    if (!nvk_graph_kernel_live(k->function, k->identity))
+        return CUDA_ERROR_INVALID_HANDLE;
+    /* Traced launches need fresh queries and correlation IDs per replay. */
+    if (cuda_vk_kernel_trace_enabled(g_vk_context))
+        return CUDA_SUCCESS;
+    return cu_launch_kernel_impl(k->function, k->grid[0], k->grid[1], k->grid[2],
+                                 k->block[0], k->block[1], k->block[2], k->shared,
+                                 stream, arguments, NULL, prepared);
+}
+
+bool nvk_graph_trace_enabled(void)
+{
+    return cuda_vk_kernel_trace_enabled(g_vk_context);
+}
+
+CUresult nvk_graph_submit_kernel(CudaVkPreparedKernel *prepared, CUstream stream)
+{
+    CUcontext context;
+    CUresult result = current_context(&context);
+    if (result != CUDA_SUCCESS)
+        return result;
+    uint64_t serial = 0;
+    char error[256] = {0};
+    if (cuda_vk_submit_prepared(prepared, &serial, error, sizeof(error)) != 0) {
+        fprintf(stderr, "cuda_subset: prepared kernel submit failed: %s\n", error);
+        return CUDA_ERROR_UNKNOWN;
+    }
+    record_stream_operation(context, stream, serial);
+    return CUDA_SUCCESS;
+}
+
+CUresult nvk_graph_upload_barrier(CUstream stream, uint64_t *serial)
+{
+    CUcontext context;
+    CUresult result = current_context(&context);
+    if (result != CUDA_SUCCESS)
+        return result;
+    char error[256] = {0};
+    if (cuda_vk_graph_upload_barrier(context->vk, serial, error, sizeof(error)) != 0) {
+        fprintf(stderr, "cuda_subset: graph upload failed: %s\n", error);
+        return CUDA_ERROR_UNKNOWN;
+    }
+    record_stream_operation(context, stream, *serial);
     return CUDA_SUCCESS;
 }
 
@@ -8075,7 +8125,7 @@ CUresult nvk_cuda_launch_kernel_with_cbid(
     nvkCudaActivityScopeBegin(&scope, NVK_CUPTI_ACTIVITY_KIND_DRIVER, cbid);
     CUresult result = cu_launch_kernel_impl(
         function, grid_x, grid_y, grid_z, block_x, block_y, block_z,
-        shared_memory_bytes, stream, kernel_parameters, extra);
+        shared_memory_bytes, stream, kernel_parameters, extra, NULL);
     /* The implementation's Driver guard is cleaned up before this point. */
     nvkCudaActivityScopeEnd(&scope, (uint32_t)result);
     return result;

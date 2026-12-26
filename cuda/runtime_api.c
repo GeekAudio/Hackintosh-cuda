@@ -2259,6 +2259,57 @@ cudaError_t CUDARTAPI cudaGraphInstantiate(cudaGraphExec_t *exec, cudaGraph_t gr
     return cudaGraphInstantiateWithFlags(exec, graph, flags);
 }
 
+static cudaError_t instantiate_with_params(cudaGraphExec_t *exec, cudaGraph_t graph,
+                                           cudaGraphInstantiateParams *params, bool per_thread)
+{
+    if (exec)
+        *exec = NULL;
+    if (!params)
+        return remember_error(cudaErrorInvalidValue);
+    params->result_out = cudaGraphInstantiateError;
+    params->errNode_out = NULL;
+    if (!exec)
+        return remember_error(cudaErrorInvalidValue);
+    cudaError_t status = cuda_runtime_ensure_context();
+    if (status != cudaSuccess)
+        return status;
+    CUDA_GRAPH_INSTANTIATE_PARAMS driver = {.flags = params->flags};
+    if (params->flags & cudaGraphInstantiateFlagUpload)
+        driver.hUploadStream = params->uploadStream;
+    CUresult result = per_thread ? cuGraphInstantiateWithParams_ptsz(exec, graph, &driver)
+                                 : cuGraphInstantiateWithParams(exec, graph, &driver);
+    params->result_out = (cudaGraphInstantiateResult)driver.result_out;
+    params->errNode_out = driver.hErrNode_out;
+    return remember_error(from_driver(result));
+}
+
+cudaError_t CUDARTAPI cudaGraphInstantiateWithParams(
+    cudaGraphExec_t *exec, cudaGraph_t graph, cudaGraphInstantiateParams *params)
+{
+    return instantiate_with_params(exec, graph, params, false);
+}
+
+cudaError_t CUDARTAPI cudaGraphInstantiateWithParams_ptsz(
+    cudaGraphExec_t *exec, cudaGraph_t graph, cudaGraphInstantiateParams *params)
+{
+    return instantiate_with_params(exec, graph, params, true);
+}
+
+cudaError_t CUDARTAPI cudaGraphExecGetFlags(cudaGraphExec_t exec, unsigned long long *flags)
+{
+    DRIVER_GRAPH_CALL(cuGraphExecGetFlags(exec, flags));
+}
+
+cudaError_t CUDARTAPI cudaGraphUpload(cudaGraphExec_t exec, cudaStream_t stream)
+{
+    DRIVER_GRAPH_CALL(cuGraphUpload(exec, stream));
+}
+
+cudaError_t CUDARTAPI cudaGraphUpload_ptsz(cudaGraphExec_t exec, cudaStream_t stream)
+{
+    return cudaGraphUpload(exec, stream ? stream : cudaStreamPerThread);
+}
+
 cudaError_t CUDARTAPI cudaGraphLaunch(cudaGraphExec_t exec, cudaStream_t stream)
 {
     DRIVER_GRAPH_CALL(cuGraphLaunch(exec, stream));

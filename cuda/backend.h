@@ -13,6 +13,7 @@
 
 /* Status-returning operations return zero on success and -1 on error. */
 typedef struct CudaVkContext CudaVkContext;
+typedef struct CudaVkPreparedKernel CudaVkPreparedKernel;
 typedef struct CudaVkBuffer CudaVkBuffer;
 
 /* Vulkan reports NVK's graphics shared-memory limit (48 KiB); NVK's compute
@@ -134,6 +135,7 @@ int cuda_vk_launch_async(CudaVkFunction *function,
                          size_t parameter_count,
                          const void *const *params,
                          const struct CudaVkKernelTraceInfo *trace_info,
+                         CudaVkPreparedKernel **prepare,
                          uint64_t *submission_serial,
                          char *error,
                          size_t error_capacity);
@@ -181,6 +183,11 @@ int cuda_vk_wait_ticket_finish(CudaVkWaitTicket **ticket,
                                 char *error,
                                 size_t error_capacity);
 
+void cuda_vk_release_prepared(CudaVkPreparedKernel *prepared);
+int cuda_vk_submit_prepared(CudaVkPreparedKernel *prepared, uint64_t *serial,
+                            char *error, size_t error_capacity);
+int cuda_vk_graph_upload_barrier(CudaVkContext *context, uint64_t *serial,
+                                 char *error, size_t error_capacity);
 int cuda_vk_supports_host_functions(const CudaVkContext *context);
 int cuda_vk_launch_host(CudaVkContext *context, void (*function)(void *),
                         void (*callback)(void *, VkResult), void *data,

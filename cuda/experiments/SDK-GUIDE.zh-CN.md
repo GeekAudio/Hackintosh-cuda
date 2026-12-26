@@ -133,6 +133,29 @@ python3 tests/verify_jit_lto_sample.py /path/to/jitLto.cpp
 
 [示例及回归测试](../tests/context_events.c) · [NVIDIA 上下文接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__CTX.html) · [NVIDIA 流接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__STREAM.html)
 
+<a id="prepare-a-cuda-graph-for-replay"></a>
+### 为 CUDA 图重放预先准备命令
+
+将参数结构清零后传给 `cudaGraphInstantiateWithParams` 或 `cuGraphInstantiateWithParams`。如需在实例化时预录命令，请设置上传标志并指定上传流。已有可执行图可以调用 `cudaGraphUpload` 或 `cuGraphUpload`。上传按指定流的顺序进行，可以通过事件或流同步确认完成。上传期间不会执行图中的内核、主机回调、内存分配或释放节点。
+
+```c
+cudaGraphInstantiateParams p = {0};
+p.flags = cudaGraphInstantiateFlagUpload;
+p.uploadStream = stream;
+cudaGraphExec_t exec = NULL;
+cudaError_t status = cudaGraphInstantiateWithParams(&exec, graph, &p);
+if (status == cudaSuccess) {
+    status = cudaGraphLaunch(exec, stream);
+    cudaGraphExecDestroy(exec);
+}
+```
+
+失败时检查 `result_out` 和 `errNode_out`（Driver 中为 `hErrNode_out`）。上传只执行一次，`cudaGraphExecGetFlags` 与 `cuGraphExecGetFlags` 不会返回该标志。自动释放和节点优先级标志会保留。当前队列只有优先级零，暂不支持从设备端启动图。
+
+对于主机启动的图，NVK 会预录可复用的内核命令，包括子图中的内核。主机节点和复制操作在重放时调度。修改某个内核后，对应的预录命令会失效。更新整张图后，旧的预录命令全部失效。两种更新后都可直接重放，也可以再次上传以预录新命令。开启内核跟踪时，每次启动都会重新录制命令，以便分别记录时间戳。
+
+[Driver 图接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__GRAPH.html) · [Runtime 图接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__GRAPH.html) · [GPU 测试](../tests/graph_upload.c)
+
 <a id="pointer-queries-and-synchronous-copies"></a>
 ### 指针查询与同步复制
 

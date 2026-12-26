@@ -403,6 +403,14 @@ kernels through NVIDIA libNVVM. The original cuDNN 9.28.1 ELF passed its
 LRN descriptor lifecycle on the CPU. Original CUDA Runtime device enumeration
 and original cuDNN GPU execution have no passing result.
 
+### Graph instantiation and upload
+
+The [graph upload test](../tests/graph_upload.c) passed on Intel macOS and an RTX 3080 with SDK and NVIDIA CUDA 12.9 headers in both default-stream modes. It checks both 32-byte records, versioned Driver lookup, persistent flags, a rejected device-launch node, invalid-stream rollback and capture invalidation.
+
+With an earlier host callback held, upload returned while the stream event remained pending. Upload on another stream was also ordered behind the first upload. Host callback counts, allocation usage and guarded GPU data stayed unchanged until launch. Sixteen queued launches accumulated exact results over 257 elements. Further checks cover changed device contents, parameter replacement, whole-graph update, nested replay, in-flight destruction and rejection after module unload.
+
+Run `bin/graph_upload cuda/kernels/vector_add.sm_86.cubin` and repeat with `bin/graph_upload_ptds`. Set `NVK_CUDA_TRACE_GRAPH_UPLOAD=1` to log kernel preparation and submission separately.
+
 ### Context events and stream callbacks
 
 On Intel macOS 26.7.6 and RTX 3080, [context_events.c](../tests/context_events.c) passed with the SDK and NVIDIA CUDA 12.9 headers under both default-stream modes. A Driver callback checked 257 exact GPU sums in pinned memory. A Runtime callback held later work while an earlier snapshot completed. The client checked timed and untimed events, a destroyed stream, an exited host thread, and callback status and count.

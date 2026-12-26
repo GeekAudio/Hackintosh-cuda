@@ -147,6 +147,28 @@ For a host notification with a completion status, call `cuStreamAddCallback` or 
 
 [Example and regression](../tests/context_events.c) · [NVIDIA context API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__CTX.html) · [NVIDIA stream API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__STREAM.html)
 
+### Prepare a CUDA graph for replay
+
+Use `cudaGraphInstantiateWithParams` or `cuGraphInstantiateWithParams` with a zero-initialized parameter record. To prepare commands during instantiation, set the upload flag and the upload stream. To prepare an existing executable later, call `cudaGraphUpload` or `cuGraphUpload`. Upload is ordered on the selected stream. Use an event or synchronize that stream to observe completion. No graph kernel, host callback, allocation or free node executes during upload.
+
+```c
+cudaGraphInstantiateParams p = {0};
+p.flags = cudaGraphInstantiateFlagUpload;
+p.uploadStream = stream;
+cudaGraphExec_t exec = NULL;
+cudaError_t status = cudaGraphInstantiateWithParams(&exec, graph, &p);
+if (status == cudaSuccess) {
+    status = cudaGraphLaunch(exec, stream);
+    cudaGraphExecDestroy(exec);
+}
+```
+
+Check `result_out` and `errNode_out` (Driver `hErrNode_out`) on failure. The upload flag is a one-time action and is omitted by `cudaGraphExecGetFlags` and `cuGraphExecGetFlags`. Auto-free and node-priority flags persist. The current queue has only priority zero. Device-side graph launch is unsupported.
+
+For host launches, NVK pre-records reusable kernel commands, including kernels in child graphs. Host nodes and copies are still dispatched during replay. Updating a kernel invalidates its prepared command. A whole-graph update discards the previous preparation. Replay still works after either update, and another upload prepares the changed commands. Kernel tracing uses fresh commands for per-launch timestamps.
+
+[Driver graph API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__GRAPH.html) · [Runtime graph API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__GRAPH.html) · [GPU test](../tests/graph_upload.c)
+
 ### Pointer queries and synchronous copies
 
 Use `cuCtxGetApiVersion` to query a live context or pass NULL for the current context. The context ABI is 3020 for the supported wide-pointer contexts. The separate driver version query reports the interface level.

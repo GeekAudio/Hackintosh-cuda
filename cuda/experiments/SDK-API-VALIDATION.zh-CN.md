@@ -311,6 +311,15 @@ NVIDIA 释放一些带有弱 ELF 绑定功能的即时内核条目。在连接�
 
 与世隔绝 NVIDIA NVRTC , nvJitLink 和 libNVVM 工人通过编译、链接和 GPU 执行检查 RTX 3080. 未修改 Numba 0.59.1 也通过 CUDA C++ 编译通过 NVRTC 以及混合型和异构内核 NVIDIA libNVVM 。 cuDNN 9.28.1 ELF 通过了 LRN 说明性生命周期 CPU 原页 CUDA Runtime 设备查点和原始 cuDNN GPU 执行无结果。
 
+<a id="graph-instantiation-and-upload"></a>
+### 图实例化与上传
+
+在 Intel macOS 和 RTX 3080 上，[图上传测试](../tests/graph_upload.c) 使用 SDK 和 NVIDIA CUDA 12.9 头文件，两种默认流模式均通过。测试检查两个 32 字节参数结构、Driver 按版本查询入口、持久标志、设备启动不支持的节点、无效流导致的回滚，以及捕获失效。
+
+前序主机回调暂停时，上传调用已返回，同一流的事件仍未完成。另一条流上的上传也排在第一次上传之后。正式启动前，图内主机回调次数、分配用量和带边界保护的 GPU 数据均保持不变。连续提交 16 次启动，257 个元素的累加结果全部精确一致。另行验证了设备数据变化、参数替换、整图更新、子图重放、执行期间销毁实例及模块卸载后拒绝重放。
+
+运行 `bin/graph_upload cuda/kernels/vector_add.sm_86.cubin`，再使用 `bin/graph_upload_ptds` 复测。设置 `NVK_CUDA_TRACE_GRAPH_UPLOAD=1` 可以分别记录内核预录和提交。
+
 <a id="context-events-and-stream-callbacks"></a>
 ### 上下文事件与流回调
 

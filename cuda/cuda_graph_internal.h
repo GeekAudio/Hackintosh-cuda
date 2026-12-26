@@ -89,6 +89,14 @@ typedef struct {
     size_t parameter_count;
 } CudaGraphKernel;
 
+typedef struct CudaVkPreparedKernel CudaVkPreparedKernel;
+CUresult nvk_graph_prepare_kernel(const CudaGraphKernel *kernel, void **arguments,
+                                  CUstream stream, CudaVkPreparedKernel **prepared);
+CUresult nvk_graph_submit_kernel(CudaVkPreparedKernel *prepared, CUstream stream);
+bool nvk_graph_trace_enabled(void);
+void cuda_vk_release_prepared(CudaVkPreparedKernel *prepared);
+CUresult nvk_graph_upload_barrier(CUstream stream, uint64_t *serial);
+
 typedef enum {
     GRAPH_REPLAY_NONE,
     GRAPH_REPLAY_VALIDATE,

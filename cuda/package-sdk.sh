@@ -408,6 +408,8 @@ required_build_files=(
     batch_copy_ptds
     cuda_arrays
     cuda_arrays_ptds
+    graph_upload
+    graph_upload_ptds
     context_events
     context_events_ptds
     graph_symbols
@@ -1022,6 +1024,7 @@ copy_source cuda/tests/pointer_attributes.c tests/pointer_attributes.c
 copy_source cuda/tests/driver_unified_copy.c tests/driver_unified_copy.c
 copy_source cuda/tests/batch_copy.c tests/batch_copy.c
 copy_source cuda/tests/cuda_arrays.c tests/cuda_arrays.c
+copy_source cuda/tests/graph_upload.c tests/graph_upload.c
 copy_source cuda/tests/context_events.c tests/context_events.c
 copy_source cuda/tests/sparse_arrays.c tests/sparse_arrays.c
 copy_source cuda/tests/mipmapped_arrays.c tests/mipmapped_arrays.c
@@ -3701,6 +3704,8 @@ for relative_file in \
     bin/batch_copy_ptds \
     bin/cuda_arrays \
     bin/cuda_arrays_ptds \
+    bin/graph_upload \
+    bin/graph_upload_ptds \
     bin/context_events \
     bin/context_events_ptds \
     bin/graph_symbols \
@@ -4305,6 +4310,7 @@ for relative_file in \
     tests/driver_unified_copy.c \
     tests/batch_copy.c \
     tests/cuda_arrays.c \
+    tests/graph_upload.c \
     tests/context_events.c \
     tests/sparse_arrays.c \
     tests/mipmapped_arrays.c \

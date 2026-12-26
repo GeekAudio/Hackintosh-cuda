@@ -898,6 +898,35 @@ CUresult nvk_graph_validate_event(CUevent event, bool wait)
     return CUDA_SUCCESS;
 }
 
+bool nvk_graph_trace_enabled(void)
+{
+    return false;
+}
+
+void cuda_vk_release_prepared(CudaVkPreparedKernel *prepared)
+{
+    (void)prepared;
+}
+
+CUresult nvk_graph_prepare_kernel(const CudaGraphKernel *kernel, void **arguments,
+                                  CUstream stream, CudaVkPreparedKernel **prepared)
+{
+    (void)kernel; (void)arguments; (void)stream; (void)prepared;
+    return CUDA_ERROR_NOT_SUPPORTED;
+}
+
+CUresult nvk_graph_submit_kernel(CudaVkPreparedKernel *prepared, CUstream stream)
+{
+    (void)prepared; (void)stream;
+    return CUDA_ERROR_NOT_SUPPORTED;
+}
+
+CUresult nvk_graph_upload_barrier(CUstream stream, uint64_t *serial)
+{
+    (void)stream; (void)serial;
+    return CUDA_ERROR_NOT_SUPPORTED;
+}
+
 uint64_t nvk_graph_symbol_id(CUdeviceptr address)
 {
     (void)address;

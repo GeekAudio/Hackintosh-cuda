@@ -93,6 +93,8 @@ From this extracted directory, run:
   ./bin/batch_copy_ptds ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/cuda_arrays ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/cuda_arrays_ptds ./cuda/kernels/vector_add.sm_86.cubin
+  ./bin/graph_upload ./cuda/kernels/vector_add.sm_86.cubin
+  ./bin/graph_upload_ptds ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/context_events ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/context_events_ptds ./cuda/kernels/vector_add.sm_86.cubin
   # Requires the NVK module-global bridge, included in the large-cubin SDK.

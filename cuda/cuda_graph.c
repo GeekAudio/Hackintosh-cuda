@@ -107,12 +107,13 @@ struct CUgraphExec_st {
     size_t edge_count;
     size_t *order;
     CUgraphExec *children; /* Recursive, immutable snapshots for child nodes. */
+    CudaVkPreparedKernel **prepared;
+    cuuint64_t flags;
     uint64_t last_submission;
     CudaGraphUserObjectRef *user_objects;
     size_t user_object_count, user_object_capacity;
     CUgraph source_graph;
     bool memory_nodes;
-    bool auto_free;
     bool registered;
     CUgraphExec next;
 };
@@ -191,7 +192,7 @@ static void *grow_array(void *current, size_t *capacity, size_t length, size_t w
 }
 
 static CUresult graph_topological_order(size_t node_count, const GraphEdge *edges,
-                                        size_t edge_count, size_t **out_order)
+                                        size_t edge_count, size_t **out_order, size_t *bad_node)
 {
     if (!out_order || (edge_count && !edges))
         return CUDA_ERROR_INVALID_VALUE;
@@ -218,6 +219,8 @@ static CUresult graph_topological_order(size_t node_count, const GraphEdge *edge
     for (size_t i = 0; i < edge_count; ++i) {
         if (edges[i].from >= node_count || edges[i].to >= node_count ||
             indegree[edges[i].to] == SIZE_MAX) {
+            if (bad_node)
+                *bad_node = edges[i].to < node_count ? edges[i].to : edges[i].from;
             free(indegree);
             free(first);
             free(next);
@@ -239,6 +242,14 @@ static CUresult graph_topological_order(size_t node_count, const GraphEdge *edge
             const size_t dependent = edges[edge].to;
             if (--indegree[dependent] == 0)
                 order[tail++] = dependent;
+        }
+    }
+    if (bad_node && tail != node_count) {
+        for (size_t i = 0; i < node_count; ++i) {
+            if (indegree[i]) {
+                *bad_node = i;
+                break;
+            }
         }
     }
     free(indegree);
@@ -506,6 +517,11 @@ static void delete_exec_object(CUgraphExec exec)
     if (exec->children)
         for (size_t i = 0; i < exec->count; ++i)
             delete_exec_object(exec->children[i]);
+    if (exec->prepared) {
+        for (size_t i = 0; i < exec->count; ++i)
+            cuda_vk_release_prepared(exec->prepared[i]);
+        free(exec->prepared);
+    }
     for (size_t i = 0; i < exec->count; ++i)
         free_node(exec->nodes[i]);
     nvk_user_object_set_destroy(exec->user_objects, exec->user_object_count);
@@ -1290,7 +1306,7 @@ static CUresult check_joined(CudaCaptureStream *origin)
         return CUDA_ERROR_OUT_OF_MEMORY;
     size_t *order = NULL;
     CUresult result = graph_topological_order(graph->count, graph->edges,
-                                              graph->edge_count, &order);
+                                              graph->edge_count, &order, NULL);
     if (result != CUDA_SUCCESS) {
         free(reached);
         return result;
@@ -2912,7 +2928,7 @@ static CUresult graph_add_dependencies(CUgraph handle, const CUgraphNode *from,
         };
     }
     size_t *order = NULL;
-    result = graph_topological_order(graph->count, candidate, total, &order);
+    result = graph_topological_order(graph->count, candidate, total, &order, NULL);
     free(order);
     if (result != CUDA_SUCCESS) {
         free(candidate);
@@ -3574,12 +3590,13 @@ CUresult cuGraphKernelNodeGetAttribute(CUgraphNode node, CUkernelNodeAttrID attr
 
 static CUresult build_exec_snapshot(CUgraph graph, unsigned long long flags,
                                     bool register_exec, bool top_level,
-                                    unsigned depth, CUgraphExec *out)
+                                    unsigned depth, CUgraphExec *out, CUgraphNode *bad_node)
 {
     if (!out || !graph || depth > CUDA_GRAPH_MAX_NESTING)
         return CUDA_ERROR_INVALID_VALUE;
     *out = NULL;
-    if (flags & ~CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH)
+    if (flags & ~(cuuint64_t)(CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH |
+                              CUDA_GRAPH_INSTANTIATE_FLAG_USE_NODE_PRIORITY))
         return CUDA_ERROR_NOT_SUPPORTED;
     if (graph->invalidated)
         return CUDA_ERROR_INVALID_VALUE;
@@ -3594,10 +3611,14 @@ static CUresult build_exec_snapshot(CUgraph graph, unsigned long long flags,
     if (has_annotated_edges(graph->edges, graph->edge_count))
         return CUDA_ERROR_NOT_SUPPORTED;
     size_t *order = NULL;
+    size_t invalid = SIZE_MAX;
     CUresult result = graph_topological_order(graph->count, graph->edges,
-                                             graph->edge_count, &order);
-    if (result != CUDA_SUCCESS)
+                                             graph->edge_count, &order, &invalid);
+    if (result != CUDA_SUCCESS) {
+        if (bad_node && invalid < graph->count)
+            *bad_node = graph->nodes[invalid]->handle;
         return result;
+    }
     CUgraphExec exec = calloc(1, sizeof(*exec));
     if (!exec) {
         free(order);
@@ -3651,16 +3672,18 @@ static CUresult build_exec_snapshot(CUgraph graph, unsigned long long flags,
     exec->context = graph->context;
     exec->source_graph = graph->handle;
     exec->memory_nodes = graph->memory_nodes;
-    exec->auto_free = (flags & CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH) != 0;
+    exec->flags = flags;
     for (size_t i = 0; i < graph->count; ++i) {
         if (exec->nodes[i]->type != CU_GRAPH_NODE_TYPE_GRAPH)
             continue;
         if (!exec->nodes[i]->child_graph) {
+            if (bad_node)
+                *bad_node = graph->nodes[i]->handle;
             delete_exec_object(exec);
             return CUDA_ERROR_INVALID_VALUE;
         }
         result = build_exec_snapshot(exec->nodes[i]->child_graph, 0, false,
-                                     false, depth + 1, &exec->children[i]);
+                                     false, depth + 1, &exec->children[i], bad_node);
         if (result != CUDA_SUCCESS) {
             delete_exec_object(exec);
             return result;
@@ -3681,6 +3704,10 @@ CUresult cuGraphInstantiateWithFlags(CUgraphExec *out, CUgraph handle, unsigned 
     if (!out)
         return CUDA_ERROR_INVALID_VALUE;
     *out = NULL;
+    if (flags & CUDA_GRAPH_INSTANTIATE_FLAG_UPLOAD ||
+        (flags & CUDA_GRAPH_INSTANTIATE_FLAG_DEVICE_LAUNCH &&
+         flags & CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH))
+        return CUDA_ERROR_INVALID_VALUE;
     CUcontext context;
     CUresult result = graph_context(&context);
     if (result != CUDA_SUCCESS)
@@ -3689,11 +3716,206 @@ CUresult cuGraphInstantiateWithFlags(CUgraphExec *out, CUgraph handle, unsigned 
     if (!graph)
         return CUDA_ERROR_INVALID_VALUE;
     CUgraphExec exec = NULL;
-    result = build_exec_snapshot(graph, flags, true, true, 0, &exec);
+    result = build_exec_snapshot(graph, flags, true, true, 0, &exec, NULL);
     if (result != CUDA_SUCCESS)
         return result;
     *out = exec->handle;
     return CUDA_SUCCESS;
+}
+
+/* Backing memory for allocation nodes is reserved at node creation. Upload
+ * records reusable NVK kernel commands without executing any graph node.
+ * Keep staged commands private until every child and the stream barrier
+ * succeed. A failed refresh leaves all previously uploaded commands intact. */
+typedef struct PendingKernel {
+    CudaVkPreparedKernel **slot;
+    CudaVkPreparedKernel *command;
+    struct PendingKernel *next;
+} PendingKernel;
+
+static CUresult prepare_exec(CUgraphExec exec, CUstream stream, PendingKernel **pending)
+{
+    for (size_t i = 0; i < exec->count; ++i) {
+        const GraphNode *node = exec->nodes[i];
+        if (exec->children[i]) {
+            CUresult result = prepare_exec(exec->children[i], stream, pending);
+            if (result != CUDA_SUCCESS)
+                return result;
+            continue;
+        }
+        if (node->type == CU_GRAPH_NODE_TYPE_MEMCPY && !copy_symbols_live(node))
+            return CUDA_ERROR_INVALID_HANDLE;
+        if (node->type != CU_GRAPH_NODE_TYPE_KERNEL)
+            continue;
+        const CudaGraphKernel *kernel = &node->command.kernel;
+        if (!nvk_graph_kernel_live(kernel->function, kernel->identity))
+            return CUDA_ERROR_INVALID_HANDLE;
+        if (nvk_graph_trace_enabled() || (exec->prepared && exec->prepared[i]))
+            continue;
+        if (!exec->prepared) {
+            exec->prepared = calloc(exec->count, sizeof(*exec->prepared));
+            if (!exec->prepared)
+                return CUDA_ERROR_OUT_OF_MEMORY;
+        }
+        PendingKernel *entry = calloc(1, sizeof(*entry));
+        if (!entry)
+            return CUDA_ERROR_OUT_OF_MEMORY;
+        entry->slot = &exec->prepared[i];
+        entry->next = *pending;
+        *pending = entry;
+        CUresult result = nvk_graph_prepare_kernel(kernel, node->arguments, stream,
+                                                    &entry->command);
+        if (result != CUDA_SUCCESS)
+            return result;
+    }
+    return CUDA_SUCCESS;
+}
+
+CUresult cuGraphUpload(CUgraphExec handle, CUstream stream)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    CUcontext context = NULL;
+    unsigned int flags;
+    CUresult result = stream_context(stream, &context, &flags);
+    if (result != CUDA_SUCCESS)
+        return result;
+    CUgraphExec exec = find_exec(context, handle);
+    if (!exec)
+        return CUDA_ERROR_INVALID_VALUE;
+    result = nvk_graph_check_stream(context, stream);
+    if (result != CUDA_SUCCESS)
+        return result;
+    PendingKernel *pending = NULL;
+    result = prepare_exec(exec, stream, &pending);
+    uint64_t serial = 0;
+    if (result == CUDA_SUCCESS)
+        result = nvk_graph_upload_barrier(stream, &serial);
+    while (pending) {
+        PendingKernel *entry = pending;
+        pending = entry->next;
+        if (result == CUDA_SUCCESS)
+            *entry->slot = entry->command;
+        else
+            cuda_vk_release_prepared(entry->command);
+        free(entry);
+    }
+    if (result == CUDA_SUCCESS && exec->last_submission < serial)
+        exec->last_submission = serial;
+    return result;
+}
+
+CUresult cuGraphExecGetFlags(CUgraphExec handle, cuuint64_t *flags)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    if (!flags)
+        return CUDA_ERROR_INVALID_VALUE;
+    CUcontext context;
+    CUresult result = graph_context(&context);
+    if (result != CUDA_SUCCESS)
+        return result;
+    CUgraphExec exec = find_exec(context, handle);
+    if (!exec)
+        return CUDA_ERROR_INVALID_VALUE;
+    *flags = exec->flags;
+    return CUDA_SUCCESS;
+}
+
+static CUgraphNode device_launch_conflict(CUgraph graph)
+{
+    for (size_t i = 0; i < graph->count; ++i) {
+        const GraphNode *node = graph->nodes[i];
+        switch (node->type) {
+        case CU_GRAPH_NODE_TYPE_GRAPH: {
+            CUgraphNode child = node->child_graph ? device_launch_conflict(node->child_graph)
+                                                  : node->handle;
+            if (child)
+                return child;
+            break;
+        }
+        case CU_GRAPH_NODE_TYPE_MEMCPY:
+            if (node->command.copy.srcMemoryType == CU_MEMORYTYPE_ARRAY ||
+                node->command.copy.dstMemoryType == CU_MEMORYTYPE_ARRAY)
+                return node->handle;
+            break;
+        case CU_GRAPH_NODE_TYPE_KERNEL:
+        case CU_GRAPH_NODE_TYPE_MEMSET:
+            break;
+        default:
+            return node->handle;
+        }
+    }
+    return NULL;
+}
+
+static CUresult instantiate_params(CUgraphExec *out, CUgraph handle,
+                                   CUDA_GRAPH_INSTANTIATE_PARAMS *params, bool per_thread)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    if (out)
+        *out = NULL;
+    if (!params)
+        return CUDA_ERROR_INVALID_VALUE;
+    params->result_out = CUDA_GRAPH_INSTANTIATE_ERROR;
+    params->hErrNode_out = NULL;
+    const cuuint64_t flags = params->flags;
+    const cuuint64_t known = CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH |
+                             CUDA_GRAPH_INSTANTIATE_FLAG_UPLOAD |
+                             CUDA_GRAPH_INSTANTIATE_FLAG_DEVICE_LAUNCH |
+                             CUDA_GRAPH_INSTANTIATE_FLAG_USE_NODE_PRIORITY;
+    if (!out || (flags & ~known) ||
+        ((flags & CUDA_GRAPH_INSTANTIATE_FLAG_DEVICE_LAUNCH) &&
+         (flags & CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH)))
+        return CUDA_ERROR_INVALID_VALUE;
+    CUcontext context;
+    CUresult result = graph_context(&context);
+    if (result != CUDA_SUCCESS)
+        return result;
+    CUgraph graph = find_graph(context, handle);
+    if (!graph)
+        return CUDA_ERROR_INVALID_VALUE;
+    if (flags & CUDA_GRAPH_INSTANTIATE_FLAG_DEVICE_LAUNCH) {
+        /* The renderer has no device-side graph dispatcher. Still identify
+         * structurally incompatible nodes for callers requesting diagnostics. */
+        params->hErrNode_out = device_launch_conflict(graph);
+        if (params->hErrNode_out)
+            params->result_out = CUDA_GRAPH_INSTANTIATE_NODE_OPERATION_NOT_SUPPORTED;
+        else if (!graph->count)
+            params->result_out = CUDA_GRAPH_INSTANTIATE_INVALID_STRUCTURE;
+        return CUDA_ERROR_NOT_SUPPORTED;
+    }
+    CUgraphExec exec = NULL;
+    result = build_exec_snapshot(graph, flags & ~(cuuint64_t)CUDA_GRAPH_INSTANTIATE_FLAG_UPLOAD,
+                                 true, true, 0, &exec, &params->hErrNode_out);
+    if (result != CUDA_SUCCESS) {
+        if (params->hErrNode_out)
+            params->result_out = CUDA_GRAPH_INSTANTIATE_INVALID_STRUCTURE;
+        return result;
+    }
+    if (flags & CUDA_GRAPH_INSTANTIATE_FLAG_UPLOAD) {
+        CUstream stream = params->hUploadStream;
+        if (per_thread && !stream)
+            stream = CU_STREAM_PER_THREAD;
+        result = cuGraphUpload(exec->handle, stream);
+        if (result != CUDA_SUCCESS) {
+            delete_exec(exec);
+            return result;
+        }
+    }
+    params->result_out = CUDA_GRAPH_INSTANTIATE_SUCCESS;
+    *out = exec->handle;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuGraphInstantiateWithParams(CUgraphExec *exec, CUgraph graph,
+                                      CUDA_GRAPH_INSTANTIATE_PARAMS *params)
+{
+    return instantiate_params(exec, graph, params, false);
+}
+
+CUresult cuGraphInstantiateWithParams_ptsz(CUgraphExec *exec, CUgraph graph,
+                                           CUDA_GRAPH_INSTANTIATE_PARAMS *params)
+{
+    return instantiate_params(exec, graph, params, true);
 }
 
 static size_t exec_source_node_index(CUgraphExec exec, CUgraphNode handle)
@@ -3928,8 +4150,12 @@ static CUresult replay_exec_snapshot(CUgraphExec exec, CUstream stream)
         CUresult result;
         if (exec->children && exec->children[index])
             result = replay_exec_snapshot(exec->children[index], stream);
+        else if (replay_phase == GRAPH_REPLAY_ENQUEUE && exec->prepared &&
+                 exec->prepared[index] && !nvk_graph_trace_enabled())
+            result = nvk_graph_submit_kernel(exec->prepared[index], stream);
         else
-            result = replay_node(exec->nodes[index], stream, exec->auto_free);
+            result = replay_node(exec->nodes[index], stream,
+                                 (exec->flags & CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH) != 0);
         if (result != CUDA_SUCCESS)
             return result;
     }
@@ -4478,6 +4704,10 @@ static CUresult graph_exec_kernel_node_set_params(
      * it copies each value into command-buffer-owned upload memory before the
      * launch call returns. Graph replays therefore do not retain this host
      * parameter arena after cuGraphLaunch has recorded/submitted the nodes. */
+    if (exec->prepared) {
+        cuda_vk_release_prepared(exec->prepared[exec_index]);
+        exec->prepared[exec_index] = NULL;
+    }
     exec->nodes[exec_index] = replacement;
     free_node(old);
     return CUDA_SUCCESS;
@@ -4764,7 +4994,7 @@ CUresult cuGraphExecChildGraphNodeSetParams(CUgraphExec exec_handle,
 
     CUgraphExec replacement = NULL;
     result = build_exec_snapshot(candidate, 0, false, false,
-                                 source->depth + 1, &replacement);
+                                 source->depth + 1, &replacement, NULL);
     if (result != CUDA_SUCCESS)
         return result;
 
@@ -4999,7 +5229,7 @@ CUresult cuGraphExecUpdate_v2(CUgraphExec exec_handle, CUgraph graph_handle,
         return result;
 
     CUgraphExec replacement = NULL;
-    result = build_exec_snapshot(graph, 0, false, true, 0, &replacement);
+    result = build_exec_snapshot(graph, exec->flags, false, true, 0, &replacement, NULL);
     if (result != CUDA_SUCCESS)
         return result;
 
@@ -5007,6 +5237,7 @@ CUresult cuGraphExecUpdate_v2(CUgraphExec exec_handle, CUgraph graph_handle,
      * source node handles and enabled bits belong to the original exec. */
     struct CUgraphExec_st previous = *exec;
     exec->nodes = replacement->nodes;
+    exec->prepared = NULL;
     exec->edges = replacement->edges;
     exec->edge_count = replacement->edge_count;
     exec->order = replacement->order;
@@ -5017,6 +5248,7 @@ CUresult cuGraphExecUpdate_v2(CUgraphExec exec_handle, CUgraph graph_handle,
     exec->last_submission = 0;
 
     replacement->nodes = previous.nodes;
+    replacement->prepared = previous.prepared;
     replacement->edges = previous.edges;
     replacement->edge_count = previous.edge_count;
     replacement->order = previous.order;

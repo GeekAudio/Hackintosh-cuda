@@ -292,6 +292,7 @@ all: $(OUT)/pointer_attributes
 all: $(OUT)/driver_unified_copy $(OUT)/driver_unified_copy_ptds
 all: $(OUT)/batch_copy $(OUT)/batch_copy_ptds
 all: $(OUT)/cuda_arrays $(OUT)/cuda_arrays_ptds
+all: $(OUT)/graph_upload $(OUT)/graph_upload_ptds
 all: $(OUT)/context_events $(OUT)/context_events_ptds
 all: $(OUT)/graph_symbols $(OUT)/graph_symbols_ptds $(OUT)/graph_symbol_lifetime
 all: $(OUT)/sparse_arrays $(OUT)/sparse_arrays_ptds
@@ -890,6 +891,11 @@ test-graph-symbols: $(OUT)/graph_symbols $(OUT)/graph_symbols_ptds $(OUT)/graph_
 	"$(OUT)/graph_symbols"
 	"$(OUT)/graph_symbols_ptds"
 	"$(OUT)/graph_symbol_lifetime" "$(SYMBOL_FATBIN)"
+
+$(OUT)/graph_upload_ptds: PTDS_FLAGS = -DCUDA_API_PER_THREAD_DEFAULT_STREAM
+$(OUT)/graph_upload $(OUT)/graph_upload_ptds: tests/graph_upload.c cuda_subset.h include/cuda.h include/cuda_runtime_api.h $(OUT)/libcuda.dylib $(OUT)/libcudart.dylib
+	$(CC) $(CPPFLAGS) $(PTDS_FLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -pthread -Iinclude "$<" \
+	    $(LOCAL_LINK) -lcuda -lcudart $(LDFLAGS) -o "$@"
 
 $(OUT)/context_events_ptds: PTDS_FLAGS = -DCUDA_API_PER_THREAD_DEFAULT_STREAM
 $(OUT)/context_events $(OUT)/context_events_ptds: tests/context_events.c cuda_subset.h include/cuda.h include/cuda_runtime_api.h $(OUT)/libcuda.dylib $(OUT)/libcudart.dylib
@@ -1786,6 +1792,8 @@ endif
 	"$(OUT)/batch_copy_ptds" "$(KERNEL)"
 	"$(OUT)/cuda_arrays" "$(KERNEL)"
 	"$(OUT)/cuda_arrays_ptds" "$(KERNEL)"
+	"$(OUT)/graph_upload" "$(KERNEL)"
+	"$(OUT)/graph_upload_ptds" "$(KERNEL)"
 	"$(OUT)/context_events" "$(KERNEL)"
 	"$(OUT)/context_events_ptds" "$(KERNEL)"
 	"$(OUT)/sparse_arrays" "$(KERNEL)"

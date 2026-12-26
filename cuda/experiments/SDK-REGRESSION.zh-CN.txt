@@ -89,6 +89,8 @@ nvJitLink 同样从经过核验的用户缓存使用匹配的外部 NVIDIA 12.9.
   ./bin/batch_copy_ptds ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/cuda_arrays ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/cuda_arrays_ptds ./cuda/kernels/vector_add.sm_86.cubin
+  ./bin/graph_upload ./cuda/kernels/vector_add.sm_86.cubin
+  ./bin/graph_upload_ptds ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/context_events ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/context_events_ptds ./cuda/kernels/vector_add.sm_86.cubin
   # 需要 NVK 的模块全局变量接口，内置大模块支持的 SDK 已提供该接口。

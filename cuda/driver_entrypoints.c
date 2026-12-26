@@ -241,6 +241,10 @@ CUresult cuGraphLaunch_ptsz(CUgraphExec exec, CUstream stream)
 {
     return cuGraphLaunch(exec, per_thread(stream));
 }
+CUresult cuGraphUpload_ptsz(CUgraphExec exec, CUstream stream)
+{
+    return cuGraphUpload(exec, per_thread(stream));
+}
 CUresult cuGraphInstantiate_v2(CUgraphExec *exec, CUgraph graph, CUgraphNode *error_node,
                                char *log, size_t bytes)
 {
@@ -248,7 +252,11 @@ CUresult cuGraphInstantiate_v2(CUgraphExec *exec, CUgraph graph, CUgraphNode *er
         *error_node = NULL;
     if (log && bytes)
         log[0] = 0;
-    return cuGraphInstantiateWithFlags(exec, graph, 0);
+    CUDA_GRAPH_INSTANTIATE_PARAMS params = {0};
+    CUresult result = cuGraphInstantiateWithParams(exec, graph, &params);
+    if (error_node)
+        *error_node = params.hErrNode_out;
+    return result;
 }
 CUresult cuGraphInstantiate(CUgraphExec *exec, CUgraph graph, CUgraphNode *error_node,
                             char *log, size_t bytes)
@@ -433,6 +441,10 @@ static const Entry entries[] = {
     API(cuGraphInstantiate, 10000),
     VERSIONED(cuGraphInstantiate, cuGraphInstantiate_v2, 11000),
     VERSIONED(cuGraphInstantiate, cuGraphInstantiateWithFlags, 11040),
+    API(cuGraphExecGetFlags, 12000),
+    STREAM(cuGraphInstantiateWithParams, cuGraphInstantiateWithParams, 12000,
+           cuGraphInstantiateWithParams_ptsz),
+    STREAM(cuGraphUpload, cuGraphUpload, 11010, cuGraphUpload_ptsz),
     STREAM(cuGraphLaunch, cuGraphLaunch, 10000, cuGraphLaunch_ptsz),
     API(cuGraphNodeGetType, 10000),
     API(cuGraphNodeSetEnabled, 11060),
