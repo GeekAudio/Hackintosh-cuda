@@ -248,44 +248,54 @@ instance in inference mode are required. The adapter restores the instance
 on exit. Do not share it with another inference session while active.
 Use `--no-fusion` for the original cuDNN GQA path. The benchmark warms each
 path once, alternates their order, synchronizes the GPU around each generation
-and checks every token ID. Timings include prefill and decoding, excluding
+and checks every token ID. Warm timings include prefill and decoding, excluding
 model loading, adapter setup and text decoding. Differences in FP32 reduction
 order can change low bits or a close token decision.
 
-The default client processes the full prompt on every request. It uploads a
-CUDA graph for the subsequent one-token steps, including the KV writes and
-cuDNN attention. A device mask excludes unused cache positions. This path
-accepts one unpadded prompt and up to 4,096 KV positions (prompt length plus
+The default client processes the full prompt on every request. It records
+and uploads the CUDA graph only when the first decode step is needed. The
+real prefill initializes the model. The graph gathers one embedding, writes
+the active KV slot and runs cuDNN attention. A reusable device mask excludes
+unused positions. The batch-one loop takes the first maximum of FP32 logits
+and stops on any configured EOS ID or the requested limit. A request that
+ends at prefill skips graph capture. Custom generation settings that could
+modify the scores or stopping criteria use Transformers eager generation.
+The graph accepts one unpadded prompt and up to 4,096 KV positions (prompt length plus
 the generation limit minus one). Larger requests and one-token limits keep
 the fused eager path. Use `--no-graph` to select it explicitly.
 
-`--compare-graph` compares that previous fused path against graph replay.
-It reports graph preparation separately, then includes prompt processing,
-cache initialization, decoding and final synchronization in the generation
-times. It exits on the first token mismatch. Use the minimum across runs to
-check a sustained throughput target. `--compare` retains its original
-comparison of the two eager modes. Fresh processes also pay model loading
-and graph preparation costs.
+`--compare-graph` runs the graph path first, before any eager warmup. The
+`FIRST graph` rate includes adapter and cache setup, prefill, graph capture
+and upload, all decode steps and GPU synchronization. `capture_seconds` is
+part of this total. Model loading, prompt tokenization and text conversion
+are excluded. Start a new process for each first-request sample. The command
+then warms up the eager reference and alternates the two paths for `--runs`
+timed pairs. It exits on the first token mismatch. `--compare` retains its
+original comparison of the two eager modes.
 
 启动器默认用 sm_86 CUDA Driver 内核执行 RMSNorm，并将查询和键的归一化
 与旋转位置编码（RoPE）合并。这是模型专用内核，未实现通用 cuDNN Backend
 RoPE 描述符。要求全注意力、头宽 128、连续 FP16 输入和推理模式下的独立模型实例。
 退出时会还原该实例，运行期间请勿与其他推理会话共享。使用 `--no-fusion`
 可切回原有 cuDNN GQA 路径。对照模式为每条路径各预热一次，再交替调整
-运行顺序。每次生成前后同步 GPU，并逐个检查输出 token ID。计时包含预填充
+运行顺序。每次生成前后同步 GPU，并逐个检查输出 token ID。预热后的计时包含预填充
 和解码，不含模型加载、适配器初始化及文本转换。FP32 归约顺序变化可能影响
 结果低位，在候选分数接近时也可能改变选词。
 
-默认客户端每次请求都完整处理提示词，后续逐 token 解码通过已上传的 CUDA 图
-执行，包括写入 KV 缓存和调用 cuDNN 注意力。GPU 上的掩码排除尚未写入的缓存
-位置。该路径接受单条无填充提示词，最多使用 4,096 个 KV 位置（输入长度加生成
+默认客户端每次请求都完整处理提示词。真实预填充完成模型初始化，只有需要
+继续解码时才捕获并上传 CUDA 图。图内读取单个词向量、写入当前 KV 位置并调用
+cuDNN 注意力，复用 GPU 掩码排除未写入位置。单条贪心解码按 FP32 分数选择
+第一个最大值，遇到任一配置的 EOS 或达到上限即结束。若预填充已产生结束符，
+则跳过建图。可能改变分数或停止条件的自定义配置沿用 Transformers 直接执行路径。
+图路径接受单条无填充提示词，最多使用 4,096 个 KV 位置（输入长度加生成
 上限再减一）。超出容量或只要求生成一个 token 时沿用融合内核直接执行路径，
 也可用 `--no-graph` 手动选择该路径。
 
-`--compare-graph` 对比上一版的融合路径与图重放。建图耗时单列，生成计时包含
-提示词处理、缓存初始化、解码和最终同步。遇到首个 token 差异即报错退出。
-判断持续速度是否达标时，请查看各轮最低值。`--compare` 仍对比原有的两种直接
-执行模式。新进程另有模型加载和建图耗时。
+`--compare-graph` 先执行图路径，此前不做预热。`FIRST graph` 速度包含适配器和
+缓存初始化、预填充、建图、上传、全部解码及 GPU 同步。`capture_seconds` 已计入
+总耗时。计时不含模型加载、提示词分词及输出文本转换。每次测首请求都需新开
+进程。随后预热直接执行路径，按 `--runs` 指定的轮数交替计时。遇到首个 token
+差异即报错退出。`--compare` 仍对比原有的两种直接执行模式。
 
 For numerical validation, run the component and CPU comparison tests below.
 The original acceptance client keeps its existing behavior unless

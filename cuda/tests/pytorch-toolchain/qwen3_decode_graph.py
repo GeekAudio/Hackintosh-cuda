@@ -1,18 +1,27 @@
 """Reusable single-token CUDA graph for the SDK's FP16 Qwen3 GQA path."""
 import ctypes as ct
 import os
+import time
 from contextlib import contextmanager
-from functools import wraps
 from pathlib import Path
 
 import torch
 from transformers.cache_utils import DynamicCache
-from transformers.modeling_outputs import CausalLMOutputWithPast
+from transformers.generation.utils import GenerateDecoderOnlyOutput
 
 from pytorch_graph_upload import UploadedGraph, check
 
 
 MAX_KEYS = 4096  # NVK_CUDNN_SDPA_COMPOSITE_MAX_KEYS
+
+
+def plain_greedy(config):
+    """Reject settings that would change token selection or stopping."""
+    # The client explicitly requests do_sample=False, use_cache=True and
+    # max_new_tokens. Temperature, top-k and top-p only affect sampling.
+    allowed = {"bos_token_id", "eos_token_id", "pad_token_id", "transformers_version",
+               "do_sample", "temperature", "top_k", "top_p", "max_new_tokens", "use_cache"}
+    return not (config.to_diff_dict().keys() - allowed)
 
 
 class _Slots(DynamicCache):
@@ -29,8 +38,10 @@ class _Slots(DynamicCache):
     def update(self, key_states, value_states, layer_idx, cache_kwargs):
         position = cache_kwargs["cache_position"]
         k, v = self[layer_idx]
-        k.index_copy_(2, position, key_states)
-        v.index_copy_(2, position, value_states)
+        # The one-token scatter writes a distinct cell for each head and
+        # feature. It shares the gather/scatter image used for embedding.
+        k.scatter_(2, position.expand_as(key_states), key_states)
+        v.scatter_(2, position.expand_as(value_states), value_states)
         return k, v
 
     def seed(self, past, length):
@@ -51,32 +62,41 @@ class _Decode:
         self.cache = _Slots(model.config, capacity)
         self.token = torch.zeros((1, 1), dtype=torch.long, device="cuda:0")
         self.slot = torch.zeros(1, dtype=torch.long, device="cuda:0")
-        self.keys = torch.arange(capacity, device="cuda:0")
+        self.positions = torch.arange(capacity, device="cuda:0")
+        self.mask = torch.empty((1, 1, 1, capacity), dtype=torch.float16, device="cuda:0")
         self.graph = torch.cuda.CUDAGraph(keep_graph=True)
         self.executable = None
         self.replays = 0
+        self.capture_seconds = 0.0
+        self.closed = False
 
     def _forward(self):
-        # Recompute the additive mask on device from the current slot. A
-        # padded column must never change the active softmax denominator.
-        mask = torch.zeros((1, 1, 1, self.capacity), dtype=torch.float16, device="cuda:0")
-        mask.masked_fill_(self.keys > self.slot, float("-inf"))
-        return self.model(input_ids=self.token, position_ids=self.slot.view(1, 1),
-                          past_key_values=self.cache, attention_mask={"full_attention": mask},
+        # Gather the embedding directly from the GPU with the same FP16 bits.
+        # Only a scalar is read back for the EOS check, never the whole row.
+        table = self.model.get_input_embeddings().weight
+        embedded = table.gather(0, self.token.expand(1, table.shape[1])).unsqueeze(0)
+        return self.model(inputs_embeds=embedded, position_ids=self.slot.view(1, 1),
+                          past_key_values=self.cache, attention_mask={"full_attention": self.mask},
                           cache_position=self.slot, use_cache=True, logits_to_keep=1,
                           return_dict=True).logits
 
     def prepare(self):
-        # Resolve modules and allocate cuDNN workspaces outside capture.
-        self._forward()
-        self.stream.synchronize()
-        with torch.cuda.graph(self.graph, stream=self.stream):
+        # The real prompt has initialized the model. Capture on our existing
+        # stream without a dummy forward, process-wide GC or allocator purge.
+        start = time.perf_counter()
+        torch.cuda.synchronize(0)
+        self.graph.capture_begin()
+        try:
             self.logits = self._forward()
+        finally:
+            self.graph.capture_end()
         runtime = ct.CDLL(str(Path(os.environ["NVK_CUDA_SDK"]) / "bin/libcudart_nvk.dylib"))
         self.executable = UploadedGraph(runtime, self.graph, self.stream)
         self.stream.synchronize()
+        self.capture_seconds = time.perf_counter() - start
 
     def close(self):
+        self.closed = True
         self.stream.synchronize()
         try:
             if self.executable:
@@ -86,69 +106,74 @@ class _Decode:
             self.graph.reset()
 
     def generate(self, inputs, limit, pad, *, details=False):
-        """Greedy batch-one generation. Leave EOS, logits processors and sampling to Transformers."""
+        """Batch-one greedy search with no score transforms or padding after EOS."""
         ids = inputs["input_ids"]
         if (ids.ndim != 2 or ids.shape[0] != 1 or ids.shape[1] < 1 or ids.dtype != torch.long
                 or ids.device != self.token.device or limit < 1
                 or ids.shape[1] + limit - 1 > self.capacity):
             raise ValueError("expected a single CUDA prompt and a positive limit within graph capacity")
-        mask = inputs.get("attention_mask")
-        if (set(inputs) - {"input_ids", "attention_mask"} or
-                (mask is not None and (mask.device != ids.device or mask.shape != ids.shape
-                                       or not torch.all(mask == 1).item()))):
-            raise ValueError("decode graph requires an unpadded prompt")
-        if (not self.executable or torch.cuda.current_stream() != self.stream or
+        if (self.closed or torch.cuda.current_stream() != self.stream or
                 not torch.is_inference_mode_enabled() or self.model.training or
                 "forward" in self.model.__dict__):
             raise RuntimeError("invalid decode graph lifetime, stream or model state")
-        original = self.model.forward
+        mask = inputs.get("attention_mask")
+        if (set(inputs) - {"input_ids", "attention_mask"} or
+                (mask is not None and (mask.device != ids.device or mask.shape != ids.shape
+                                       or not torch.all(mask.cpu() == 1).item()))):
+            raise ValueError("decode graph requires an unpadded prompt")
+        config = self.model.generation_config
+        if not plain_greedy(config):
+            raise ValueError("custom generation settings require the Transformers eager path")
+        eos = config.eos_token_id
+        stop = set(eos if isinstance(eos, (list, tuple)) else [eos])
         length = ids.shape[1]
-        active = 0
         self.replays = 0
 
-        @wraps(original)
-        def dispatch(*args, **kwargs):
-            nonlocal active
-            if not active:
-                result = original(*args, **kwargs)
-                active = length
-                self.cache.seed(result.past_key_values, length)
-                return result
-            token = kwargs["input_ids"]
-            past = kwargs["past_key_values"]
-            if (token.shape != self.token.shape or active >= self.capacity or
-                    not isinstance(past, DynamicCache) or kwargs["cache_position"].numel() != 1):
-                raise RuntimeError("unexpected decode step")
-            self.token.copy_(token)
-            # A fresh, unpadded greedy generation advances exactly one slot.
+        # With no padding the native GQA adapter constructs the same causal
+        # prefill from consecutive positions. The first token needs no graph.
+        positions = self.positions[:length]
+        prefill = self.model(input_ids=ids, position_ids=positions.unsqueeze(0),
+                             attention_mask={"full_attention": None}, cache_position=positions,
+                             use_cache=True, logits_to_keep=1, return_dict=True)
+        logits = prefill.logits
+        generated, history = [], []
+        for step in range(limit):
+            # Match Transformers 4.53.3's FP32 last-token scores and first
+            # maximum tie break. Do not read past EOS or retain graph aliases.
+            scores = logits[:, -1, :].to(dtype=torch.float32, copy=True)
+            if details:
+                history.append(scores)
+            prediction = scores.argmax(dim=-1, keepdim=True)
+            generated.append(prediction)
+            if step + 1 == limit or prediction.item() in stop:
+                break
+            if step == 0:
+                self.cache.seed(prefill.past_key_values, length)
+                self.mask.fill_(float("-inf"))
+                self.mask[..., :length].zero_()
+                if self.executable is None:
+                    self.prepare()
+            active = length + step
+            self.token.copy_(prediction)
+            self.mask[..., active:active + 1].zero_()
             self.slot.fill_(active)
             check(self.executable.launch(self.executable.handle, self.stream.cuda_stream),
                   "Qwen3 decode replay")
-            active += 1
             self.replays += 1
-            # Transformers sees only the live prefix, not the padded storage.
-            past.key_cache = [x[:, :, :active] for x in self.cache.key_cache]
-            past.value_cache = [x[:, :, :active] for x in self.cache.value_cache]
-            past._seen_tokens = active
-            return CausalLMOutputWithPast(logits=self.logits.clone(), past_key_values=past)
+            logits = self.logits
 
-        self.model.forward = dispatch
-        try:
-            result = self.model.generate(**inputs, do_sample=False, use_cache=True,
-                                         max_new_tokens=limit, pad_token_id=pad,
-                                         return_dict_in_generate=details, output_logits=details,
-                                         output_scores=details)
-        finally:
-            del self.model.forward
-        sequences = result.sequences if details else result
-        if self.replays != sequences.shape[1] - length - 1:
-            raise RuntimeError("unexpected number of graph replays")
-        if details and self.replays:
-            # A later request may overwrite the same graph buffers.
-            past = result.past_key_values
-            past.key_cache = [x.clone() for x in past.key_cache]
-            past.value_cache = [x.clone() for x in past.value_cache]
-        return result
+        sequences = torch.cat([ids, *generated], dim=1)
+        if not details:
+            return sequences
+        # Keep all requested results independent of the next generation.
+        past = prefill.past_key_values
+        if self.replays:
+            active = length + self.replays
+            past.key_cache = [x[:, :, :active].clone() for x in self.cache.key_cache]
+            past.value_cache = [x[:, :, :active].clone() for x in self.cache.value_cache]
+            past._seen_tokens = active
+        return GenerateDecoderOnlyOutput(sequences=sequences, logits=tuple(history),
+                                         scores=tuple(history), past_key_values=past)
 
 
 @contextmanager
@@ -165,7 +190,6 @@ def decode_graph(model, capacity):
     with torch.cuda.stream(stream):
         decoder = _Decode(model, (capacity + 7) // 8 * 8, stream)
         try:
-            decoder.prepare()
             yield decoder
         finally:
             decoder.close()

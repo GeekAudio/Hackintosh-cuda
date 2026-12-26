@@ -57,16 +57,36 @@ def main():
     with torch.inference_mode(), sdpa_kernel([SDPBackend.CUDNN_ATTENTION]), \
             fused_qwen3(model, native_gqa_attention):
         with decode_graph(model, capacity) as decoder:
+            require(decoder.executable is None, "unnecessary initial capture")
+            single, _, _ = cases[3]
+            first_token = decoder.generate(single, 1, pad)
+            require(decoder.executable is None and decoder.replays == 0,
+                    "a one-token request should not prepare a graph")
+            config = model.generation_config
+            original_eos = config.eos_token_id
+            try:
+                config.eos_token_id = [pad, first_token[0, -1].item()]
+                stopped = decoder.generate(single, 3, pad)
+                require(torch.equal(stopped.cpu(), first_token.cpu()) and decoder.executable is None,
+                        "first-step EOS must not prepare a graph")
+            finally:
+                config.eos_token_id = original_eos
             first = None
+            executable = None
             for index in (0, 1, 2, 3, 0):
                 inputs, limit, expected = cases[index]
-                eager = model.generate(**inputs, do_sample=False, use_cache=True, max_new_tokens=limit,
-                                       pad_token_id=pad, return_dict_in_generate=True,
-                                       output_scores=True, output_logits=True)
                 with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as prof:
                     replay = decoder.generate(inputs, limit, pad, details=True)
                 names = [event.key for event in prof.events() if event.key in SDPA_BACKEND_OPERATORS]
-                require(names == [CUDNN_SDPA_OPERATOR] * 28, "expected only prefill attention in eager mode")
+                calls = 56 if executable is None else 28
+                require(names == [CUDNN_SDPA_OPERATOR] * calls, "unexpected prefill/capture attention")
+                if executable is None:
+                    executable = decoder.executable
+                require(executable is not None and executable is decoder.executable,
+                        "expected one executable across prompt changes")
+                eager = model.generate(**inputs, do_sample=False, use_cache=True, max_new_tokens=limit,
+                                       pad_token_id=pad, return_dict_in_generate=True,
+                                       output_scores=True, output_logits=True)
                 equal(eager, replay)
                 if index == 0:
                     if first is not None:
@@ -78,6 +98,17 @@ def main():
                 print(f"PASS prompt={inputs['input_ids'].shape[1]} tokens={expected} "
                       f"replays={decoder.replays} exact IDs, logits, scores and 56 KV tensors")
             inputs = cases[0][0]
+            penalty = config.repetition_penalty
+            try:
+                config.repetition_penalty = 1.1
+                try:
+                    decoder.generate(inputs, 3, pad)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("score processor was ignored")
+            finally:
+                config.repetition_penalty = penalty
             padded = dict(inputs, attention_mask=torch.zeros_like(inputs["input_ids"]))
             for x, limit in ((inputs, decoder.capacity), (padded, 3)):
                 try:

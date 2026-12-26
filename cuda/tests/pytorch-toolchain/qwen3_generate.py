@@ -17,7 +17,7 @@ from pytorch_qwen3_pretrained import (
     native_gqa_attention, require,
 )
 from qwen3_fused import fused_qwen3
-from qwen3_decode_graph import MAX_KEYS, decode_graph
+from qwen3_decode_graph import MAX_KEYS, decode_graph, plain_greedy
 
 
 def main():
@@ -61,6 +61,11 @@ def main():
     model = AutoModelForCausalLM.from_pretrained(
         args.model, torch_dtype=torch.float16, attn_implementation="nvk_qwen3_gqa", **local
     ).to(device).eval()
+    if use_graph and not plain_greedy(model.generation_config):
+        if args.compare_graph:
+            parser.error("the checkpoint has custom generation settings, use --no-graph")
+        print("Using Transformers eager generation for custom generation settings", file=sys.stderr)
+        use_graph = False
     check_model_state_device(model, device, torch.float16)
     inputs = {k: v.to(device) for k, v in tokens.items()}
     pad = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
@@ -68,6 +73,7 @@ def main():
           file=sys.stderr)
     rates = {}
     expected = None
+    first_start = None
 
     def generate(mode, measure, kernels=None, graph=None):
         nonlocal expected
@@ -84,16 +90,26 @@ def main():
                 result = model.generate(**inputs, use_cache=True, do_sample=False,
                                         max_new_tokens=args.new_tokens, pad_token_id=pad)
             torch.cuda.synchronize(device)
-            elapsed = time.perf_counter() - start
+            end = time.perf_counter()
+            elapsed = end - start
             ids = result[0, length:].cpu().tolist()
             if ops:
-                # Only prefill calls Python when decoding through the graph.
-                steps = 1 if mode == "graph" else len(ids)
+                # The first graph request records a single extra forward
+                # after real prefill, without executing a synthetic step.
+                steps = len(ids)
+                if mode == "graph":
+                    steps = 1 + int(expected is None and graph.replays > 0)
+                    require(graph.replays == len(ids) - 1, "incorrect graph replay count")
                 require(ops.norm_count - before[0] == steps * (2 * config.num_hidden_layers + 1)
                         and ops.rotary_count - before[1] == steps * config.num_hidden_layers,
                         "some layers bypassed fused inference")
             if expected is None:
                 expected = ids
+                if mode == "graph":
+                    total = end - first_start
+                    print(f"FIRST graph tokens={len(ids)} capacity={graph.capacity} "
+                          f"capture_seconds={graph.capture_seconds:.6f} "
+                          f"seconds={total:.6f} token/s={len(ids)/total:.3f}", file=sys.stderr)
             elif ids != expected:
                 first = next((i for i, (x, y) in enumerate(zip(ids, expected)) if x != y),
                              min(len(ids), len(expected)))
@@ -105,7 +121,7 @@ def main():
                       file=sys.stderr)
 
     def compare(pair, kernels=None, graph=None):
-        for mode in pair:
+        for mode in reversed(pair) if graph is not None else pair:
             generate(mode, False, kernels, graph)
         for index in range(args.runs):
             for mode in (pair if index % 2 == 0 else pair[::-1]):
@@ -118,14 +134,12 @@ def main():
     with torch.inference_mode(), sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
         if use_graph:
             torch.cuda.synchronize(device)
-            start = time.perf_counter()
+            first_start = time.perf_counter()
             with fused_qwen3(model, native_gqa_attention) as kernels, decode_graph(model, capacity) as graph:
-                print(f"GRAPH capacity={graph.capacity} setup_seconds={time.perf_counter()-start:.6f}",
-                      file=sys.stderr)
                 if args.compare_graph:
                     compare(("fused", "graph"), kernels, graph)
                 else:
-                    generate("graph", True, kernels, graph)
+                    generate("graph", False, kernels, graph)
         elif args.compare:
             compare(("original", "fused"))
         else:

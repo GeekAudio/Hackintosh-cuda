@@ -3499,7 +3499,8 @@ experiments/QWEN3-HF-PRETRAINED-ACCEPTANCE.md.
 After configuring the CUDA PyTorch environment described there, run
 bin/qwen3-infer --model "$MODEL_DIR" --prompt "What is a GPU?"
 The sm_86 FP16 client expects local Qwen3-0.6B weights and Transformers 4.53.3.
-Use --compare-graph to compare fused eager generation with CUDA graph replay.
+Use --compare-graph for a first request including capture and upload, followed
+by paired graph and eager timings with exact token checks.
 Use --no-graph for the previous fused path, or --compare to compare eager fusion modes.
 The experiment index is at:
 https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/experiments/README.md
@@ -3520,7 +3521,8 @@ Hugging Face Qwen3 权重的验证步骤见 experiments/QWEN3-HF-PRETRAINED-ACCE
 按该指南准备好 CUDA 版 PyTorch 环境后，运行
 bin/qwen3-infer --model "$MODEL_DIR" --prompt "什么是显卡？"
 此 sm_86 FP16 客户端需要本地 Qwen3-0.6B 权重和 Transformers 4.53.3。
-使用 --compare-graph 对比融合内核直接执行和 CUDA 图重放的 token ID 与速度。
+使用 --compare-graph 可测量含建图和上传的首请求速度，随后交替对比图重放与
+直接执行的速度，并逐个核对 token ID。
 使用 --no-graph 可恢复上一版融合路径，--compare 可对比直接执行时融合前后的表现。
 完整实验目录：
 https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/experiments/README.md#简体中文
