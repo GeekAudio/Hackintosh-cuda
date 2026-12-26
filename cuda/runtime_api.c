@@ -2379,6 +2379,42 @@ cudaError_t CUDARTAPI cudaStreamSynchronize_ptsz(cudaStream_t stream)
     return cudaStreamSynchronize(stream ? stream : cudaStreamPerThread);
 }
 
+struct RuntimeCallback {
+    cudaStreamCallback_t function;
+    void *data;
+};
+
+static void CUDA_CB runtime_callback(CUstream stream, CUresult status, void *opaque)
+{
+    struct RuntimeCallback task = *(struct RuntimeCallback *)opaque;
+    free(opaque);
+    task.function(stream, from_driver(status), task.data);
+}
+
+cudaError_t CUDARTAPI cudaStreamAddCallback(cudaStream_t stream, cudaStreamCallback_t callback,
+                                           void *data, unsigned int flags)
+{
+    if (!callback || flags)
+        return remember_error(cudaErrorInvalidValue);
+    cudaError_t error = cuda_runtime_ensure_context();
+    if (error != cudaSuccess)
+        return error;
+    struct RuntimeCallback *task = malloc(sizeof(*task));
+    if (!task)
+        return remember_error(cudaErrorMemoryAllocation);
+    *task = (struct RuntimeCallback){callback, data};
+    CUresult result = cuStreamAddCallback(stream, runtime_callback, task, flags);
+    if (result != CUDA_SUCCESS)
+        free(task);
+    return remember_error(from_driver(result));
+}
+
+cudaError_t CUDARTAPI cudaStreamAddCallback_ptsz(cudaStream_t stream, cudaStreamCallback_t callback,
+                                                void *data, unsigned int flags)
+{
+    return cudaStreamAddCallback(stream ? stream : cudaStreamPerThread, callback, data, flags);
+}
+
 cudaError_t CUDARTAPI cudaLaunchHostFunc(cudaStream_t stream, cudaHostFn_t function,
                                         void *data)
 {

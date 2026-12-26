@@ -108,6 +108,17 @@ python3 tests/verify_jit_lto_sample.py /path/to/jitLto.cpp
 
 应用程序可以通过 `cuGetProcAddress`、 `cuGetProcAddress_v2` 或 `cudaGetDriverEntryPointByVersion` 的基名、 API 版本和默认流标请求 Driver 函数。 Driver ABI 的四条参数从 CUDA 11.3. 开始。 五个参数表格在初始化前添加了 CUDA 12.0. 查找工程中的查询状态。 普通环境创建根据请求版本选择 3-, 5- 或 4-argument 函数。SM 的亲和和图形共享环境是没有支持的。 单线流标记会选择匹配的启动、 传输和事件入口。 GPU 工作仍然使用一个命令的计算队列。 从 SDK 运行 `bin/driver_proc_address cuda/kernels/vector_add.sm_86.cubin` 来进行查看和加固内核启动。
 
+<a id="context-events-and-stream-callbacks"></a>
+### 上下文事件与流回调
+
+`cuCtxRecordEvent(ctx, event)` 记录该上下文此前提交的工作，包括非阻塞流和每线程默认流。事件须在同一上下文中创建。`cuCtxWaitEvent(target, event)` 让目标上下文此后提交的工作等待这次记录，调用它的 CPU 线程无需等待。主上下文与一个显式上下文可以在同一设备上相互等待。两个接口都不会切换当前上下文。重新记录事件不会改变已经建立的等待关系。
+
+只需控制顺序时，使用 `CU_EVENT_DISABLE_TIMING`。计时事件会在共享的 NVK 队列上提交时间戳。当前只有一条队列，不支持跨队列并行执行或绿色上下文。请先结束图捕获，再记录或等待上下文事件。冲突会使相关捕获失效。
+
+需要收到完成状态时，调用 `cuStreamAddCallback` 或 `cudaStreamAddCallback`，标志位填零。请让用户数据在回调结束前保持有效。工作线程可能串行执行不同流的回调。回调中不要调用 CUDA 接口或等待后续 GPU 工作。图捕获期间可以使用不带状态参数的 `cuLaunchHostFunc` 或 `cudaLaunchHostFunc`。
+
+[示例及回归测试](../tests/context_events.c) · [NVIDIA 上下文接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__CTX.html) · [NVIDIA 流接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__STREAM.html)
+
 <a id="pointer-queries-and-synchronous-copies"></a>
 ### 指针查询与同步复制
 

@@ -124,6 +124,16 @@ python3 tests/verify_jit_lto_sample.py /path/to/jitLto.cpp
 
 Applications can request a Driver function by its base name, API version and default-stream flags through `cuGetProcAddress`, `cuGetProcAddress_v2` or `cudaGetDriverEntryPointByVersion`. The four-argument Driver ABI starts at CUDA 11.3. The five-argument form adds a query status in CUDA 12.0. Lookup works before initialization. Ordinary context creation selects the 3-, 5- or 4-argument function according to the requested version. SM affinity and graphics-shared contexts are unsupported. The per-thread stream flag selects matching launch, transfer and event entry points where available. GPU work still uses one ordered compute queue. Run `bin/driver_proc_address cuda/kernels/vector_add.sm_86.cubin` from the SDK to exercise lookup and a guarded kernel launch.
 
+### Context events and stream callbacks
+
+Use `cuCtxRecordEvent(ctx, event)` to snapshot prior work in a context, including nonblocking streams and per-thread defaults. Create the event in that context. `cuCtxWaitEvent(target, event)` orders future submissions in the target context after that snapshot without waiting on the calling CPU thread. The primary context and one explicit context can exchange these dependencies on the same device. Neither call changes the current context. Subsequent recordings leave existing waits intact.
+
+Use `CU_EVENT_DISABLE_TIMING` when only ordering matters. Timed events enqueue a timestamp on the single shared NVK queue. Independent GPU execution across queues and green contexts are unavailable. Finish capture before recording or waiting on a context event. A conflict invalidates the affected captures.
+
+For a host notification with a completion status, call `cuStreamAddCallback` or `cudaStreamAddCallback` with zero flags. Keep the user data alive through callback completion. The worker can serialize callbacks from different streams. Do not call CUDA or wait on later GPU work from the callback. During graph capture, use `cuLaunchHostFunc` or `cudaLaunchHostFunc` for a host function without a status argument.
+
+[Example and regression](../tests/context_events.c) · [NVIDIA context API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__CTX.html) · [NVIDIA stream API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__STREAM.html)
+
 ### Pointer queries and synchronous copies
 
 Use `cuCtxGetApiVersion` to query a live context or pass NULL for the current context. The context ABI is 3020 for the supported wide-pointer contexts. The separate driver version query reports the interface level.

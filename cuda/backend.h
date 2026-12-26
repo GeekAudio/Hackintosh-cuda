@@ -182,7 +182,8 @@ int cuda_vk_wait_ticket_finish(CudaVkWaitTicket **ticket,
                                 size_t error_capacity);
 
 int cuda_vk_supports_host_functions(const CudaVkContext *context);
-int cuda_vk_launch_host(CudaVkContext *context, void (*function)(void *), void *data,
+int cuda_vk_launch_host(CudaVkContext *context, void (*function)(void *),
+                        void (*callback)(void *, VkResult), void *data,
                         uint64_t *serial, char *error, size_t error_capacity);
 
 /* Timed events use timestamp queries on the same queue as CUDA work. The

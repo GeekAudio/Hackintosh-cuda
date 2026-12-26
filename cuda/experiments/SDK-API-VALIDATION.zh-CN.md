@@ -311,6 +311,15 @@ NVIDIA 释放一些带有弱 ELF 绑定功能的即时内核条目。在连接�
 
 与世隔绝 NVIDIA NVRTC , nvJitLink 和 libNVVM 工人通过编译、链接和 GPU 执行检查 RTX 3080. 未修改 Numba 0.59.1 也通过 CUDA C++ 编译通过 NVRTC 以及混合型和异构内核 NVIDIA libNVVM 。 cuDNN 9.28.1 ELF 通过了 LRN 说明性生命周期 CPU 原页 CUDA Runtime 设备查点和原始 cuDNN GPU 执行无结果。
 
+<a id="context-events-and-stream-callbacks"></a>
+### 上下文事件与流回调
+
+在 Intel macOS 26.7.6 和 RTX 3080 上，[context_events.c](../tests/context_events.c) 使用 SDK 与 NVIDIA CUDA 12.9 头文件，在两种默认流模式下均通过。Driver 回调检查了页锁定内存中 257 个 GPU 加法结果，全部精确一致。Runtime 回调阻止后续工作继续时，较早的事件记录仍能完成。测试还覆盖计时和非计时事件、流已销毁、提交线程已退出，以及回调状态和调用次数。
+
+主上下文的回调暂停时，空闲的显式上下文可以完成 `cuCtxSynchronize`。调用 `cuCtxWaitEvent` 后，已有流和新建流中的事件都要等到回调返回才能完成。重新记录并销毁源事件不影响原有等待关系。测试还验证了多个冲突的捕获同时失效，以及捕获期间拒绝注册回调。
+
+运行 `bin/context_events cuda/kernels/vector_add.sm_86.cubin`，再使用 `bin/context_events_ptds` 复测。在源码仓库中运行 `sh cuda/tests/run_backend_fence_wait_host.sh`，可模拟一次超时和随后的设备丢失，验证两个带状态的回调都能收到错误，普通主机函数会被跳过。设备丢失用例仅在主机上模拟。
+
 <a id="stream-host-functions"></a>
 ### 流式主机函数
 

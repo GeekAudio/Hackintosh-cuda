@@ -6,6 +6,7 @@
 
 static pthread_mutex_t driver_state_mutex = PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local unsigned int lock_depth;
+_Thread_local bool nvk_cuda_in_stream_callback;
 
 bool nvk_cuda_driver_state_lock(void)
 {

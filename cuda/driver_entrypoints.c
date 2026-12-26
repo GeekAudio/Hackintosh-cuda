@@ -43,6 +43,12 @@ CUresult cuLaunchHostFunc_ptsz(CUstream stream, CUhostFn function, void *data)
     return cuLaunchHostFunc(per_thread(stream), function, data);
 }
 
+CUresult cuStreamAddCallback_ptsz(CUstream stream, CUstreamCallback callback, void *data,
+                                  unsigned int flags)
+{
+    return cuStreamAddCallback(per_thread(stream), callback, data, flags);
+}
+
 CUresult cuLaunchKernel_ptsz(CUfunction function, unsigned gx, unsigned gy, unsigned gz,
                             unsigned bx, unsigned by, unsigned bz, unsigned shared,
                             CUstream stream, void **parameters, void **extra)
@@ -317,6 +323,8 @@ static const Entry entries[] = {
     API(cuCtxSetCurrent, 4000),
     API(cuCtxSetFlags, 12010),
     API(cuCtxSynchronize, 2000),
+    API(cuCtxRecordEvent, 12050),
+    API(cuCtxWaitEvent, 12050),
     API(cuDeviceComputeCapability, 2000),
     API(cuDeviceGet, 2000),
     API(cuDeviceGetAttribute, 2000),
@@ -444,6 +452,7 @@ static const Entry entries[] = {
     API(cuKernelGetName, 12030),
     API(cuKernelGetParamInfo, 12040),
     STREAM(cuLaunchHostFunc, cuLaunchHostFunc, 10000, cuLaunchHostFunc_ptsz),
+    STREAM(cuStreamAddCallback, cuStreamAddCallback, 5000, cuStreamAddCallback_ptsz),
     STREAM(cuLaunchKernel, cuLaunchKernel, 4000, cuLaunchKernel_ptsz),
     VERSIONED(cuLinkAddData, cuLinkAddData_v2, 6050),
     VERSIONED(cuLinkAddFile, cuLinkAddFile_v2, 6050),

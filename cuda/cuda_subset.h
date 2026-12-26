@@ -110,7 +110,11 @@ void nvkCudaGraphRuntimeFunctionScopeLeave(
     const NvkCudaGraphRuntimeFunctionToken *previous);
 CUresult nvkCudaGraphRuntimeNodeGetFunctionToken(
     CUgraphNode node, NvkCudaGraphRuntimeFunctionToken *token);
-typedef void (*CUhostFn)(void *userData);
+#ifndef CUDA_CB
+#define CUDA_CB
+#endif
+typedef void (CUDA_CB *CUhostFn)(void *userData);
+typedef void (CUDA_CB *CUstreamCallback)(CUstream stream, CUresult status, void *userData);
 
 typedef struct CUDA_HOST_NODE_PARAMS_st {
     CUhostFn fn;
@@ -934,6 +938,8 @@ CUresult cuCtxPushCurrent_v2(CUcontext context);
 CUresult cuCtxPopCurrent_v2(CUcontext *context);
 CUresult cuCtxSetCurrent(CUcontext context);
 CUresult cuCtxSynchronize(void);
+CUresult cuCtxRecordEvent(CUcontext context, CUevent event);
+CUresult cuCtxWaitEvent(CUcontext context, CUevent event);
 CUresult cuCtxGetStreamPriorityRange(int *least_priority, int *greatest_priority);
 
 CUresult cuStreamCreate(CUstream *stream, unsigned int flags);
@@ -944,6 +950,10 @@ CUresult cuStreamSynchronize(CUstream stream);
 CUresult cuStreamGetFlags(CUstream stream, unsigned int *flags);
 CUresult cuLaunchHostFunc(CUstream stream, CUhostFn fn, void *userData);
 CUresult cuLaunchHostFunc_ptsz(CUstream stream, CUhostFn fn, void *userData);
+CUresult cuStreamAddCallback(CUstream stream, CUstreamCallback callback, void *data,
+                             unsigned int flags);
+CUresult cuStreamAddCallback_ptsz(CUstream stream, CUstreamCallback callback, void *data,
+                                  unsigned int flags);
 CUresult cuIpcGetEventHandle(CUipcEventHandle *handle, CUevent event);
 CUresult cuIpcOpenEventHandle(CUevent *event, CUipcEventHandle handle);
 CUresult cuStreamGetPriority(CUstream stream, int *priority);
@@ -1508,6 +1518,7 @@ static inline CUresult cuGetProcAddress_v2_ptsz(const char *symbol, void **funct
 #define cuMemsetD2D32 cuMemsetD2D32_v2_ptds
 #define cuLaunchKernel cuLaunchKernel_ptsz
 #define cuLaunchHostFunc cuLaunchHostFunc_ptsz
+#define cuStreamAddCallback cuStreamAddCallback_ptsz
 #define cuMemcpyHtoDAsync cuMemcpyHtoDAsync_v2_ptsz
 #define cuMemcpyDtoHAsync cuMemcpyDtoHAsync_v2_ptsz
 #define cuMemcpyDtoDAsync cuMemcpyDtoDAsync_v2_ptsz

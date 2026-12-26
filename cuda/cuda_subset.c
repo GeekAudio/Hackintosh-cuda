@@ -67,6 +67,10 @@ struct CUctx_st {
     unsigned int flags;
     uint64_t default_submission;
     uint64_t legacy_barrier;
+    /* Shared queue serials, scoped to this CUDA context. A snapshot must
+     * survive stream destruction and the exit of a submitting thread. */
+    uint64_t latest_submission;
+    uint64_t wait_barrier;
     struct CudaVmmPhysical *vmm_physical;
 };
 
@@ -2178,6 +2182,8 @@ static CUresult wait_for_device(void)
 
 CUresult cuInit(unsigned int flags)
 {
+    if (nvk_cuda_in_stream_callback)
+        return CUDA_ERROR_NOT_PERMITTED;
     if (flags != 0)
         return CUDA_ERROR_INVALID_VALUE;
     if (atomic_load_explicit(&g_initialized, memory_order_acquire))
@@ -3002,8 +3008,8 @@ CUresult cuCtxSynchronize(void)
     CUresult result = nvk_graph_check_context(context->handle, true);
     if (result != CUDA_SUCCESS)
         return result;
-    uint64_t serial = cuda_vk_submitted_serial(context->vk);
-    result = wait_for_gpu(context, serial, context_wait_mode(context));
+    /* A later submission in another context is not part of this wait. */
+    result = wait_for_gpu(context, context->latest_submission, context_wait_mode(context));
     return result == CUDA_SUCCESS
         ? reap_memory_pools(NULL, 0, true, NULL) : result;
 }
@@ -3314,9 +3320,60 @@ CUresult cuLaunchHostFunc(CUstream stream, CUhostFn function, void *data)
 
     uint64_t serial = 0;
     char error[256] = {0};
-    if (cuda_vk_launch_host(context->vk, function, data, &serial,
+    if (cuda_vk_launch_host(context->vk, function, NULL, data, &serial,
                             error, sizeof(error)) != 0) {
         fprintf(stderr, "cuda_subset: host function enqueue failed: %s\n", error);
+        return CUDA_ERROR_UNKNOWN;
+    }
+    record_stream_operation(context, stream, serial);
+    return CUDA_SUCCESS;
+}
+
+struct StreamCallback {
+    CUstream stream;
+    CUstreamCallback callback;
+    void *data;
+};
+
+static void invoke_stream_callback(void *opaque, VkResult status)
+{
+    struct StreamCallback callback = *(struct StreamCallback *)opaque;
+    free(opaque);
+    nvk_cuda_in_stream_callback = true;
+    callback.callback(callback.stream, status == VK_SUCCESS ? CUDA_SUCCESS : CUDA_ERROR_UNKNOWN,
+                      callback.data);
+    nvk_cuda_in_stream_callback = false;
+}
+
+CUresult cuStreamAddCallback(CUstream stream, CUstreamCallback callback, void *data,
+                             unsigned int flags)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    if (!callback || flags)
+        return CUDA_ERROR_INVALID_VALUE;
+    CUcontext context;
+    CUresult result = require_initialized();
+    if (result == CUDA_SUCCESS)
+        result = current_context(&context);
+    if (result == CUDA_SUCCESS)
+        result = validate_stream_for_context(stream, context);
+    if (result == CUDA_SUCCESS)
+        result = nvk_graph_check_stream(context->handle, stream);
+    if (result != CUDA_SUCCESS)
+        return result;
+    if (!cuda_vk_supports_host_functions(context->vk))
+        return CUDA_ERROR_NOT_SUPPORTED;
+
+    struct StreamCallback *task = malloc(sizeof(*task));
+    if (!task)
+        return CUDA_ERROR_OUT_OF_MEMORY;
+    *task = (struct StreamCallback){stream, callback, data};
+    uint64_t serial;
+    char error[256] = {0};
+    if (cuda_vk_launch_host(context->vk, NULL, invoke_stream_callback, task, &serial,
+                            error, sizeof(error)) != 0) {
+        free(task);
+        fprintf(stderr, "cuda_subset: stream callback enqueue failed: %s\n", error);
         return CUDA_ERROR_UNKNOWN;
     }
     record_stream_operation(context, stream, serial);
@@ -3430,6 +3487,73 @@ CUresult cuEventDestroy_v2(CUevent candidate)
     return CUDA_SUCCESS;
 }
 
+static CUresult record_event_stamp(CUcontext context, CUevent event, uint64_t *serial)
+{
+    *serial = 0;
+    if ((event->flags & CU_EVENT_DISABLE_TIMING) ||
+        !cuda_vk_supports_timestamps(context->vk))
+        return CUDA_SUCCESS;
+    char error[512] = {0};
+    if (cuda_vk_record_timestamp(context->vk, &event->timestamp, serial,
+                                 error, sizeof(error)) != 0) {
+        fprintf(stderr, "cuda_subset: event timestamp record failed: %s\n", error);
+        return CUDA_ERROR_UNKNOWN;
+    }
+    return CUDA_SUCCESS;
+}
+
+static CUresult context_event(CUcontext handle, CUevent candidate, bool wait)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    CUresult result = require_initialized();
+    if (result != CUDA_SUCCESS)
+        return result;
+    CUcontext context = find_context_by_handle(handle);
+    if (!context)
+        return CUDA_ERROR_INVALID_CONTEXT;
+    CUevent event = find_live_event(candidate);
+    if (!event || (!wait && event->context != context))
+        return CUDA_ERROR_INVALID_HANDLE;
+    if (event->context->vk != context->vk)
+        return CUDA_ERROR_NOT_SUPPORTED;
+
+    /* Invalidate every conflicting capture, even when both endpoints have
+     * active captures and the event belongs to a different context. */
+    result = nvk_graph_check_context(handle, true);
+    if (wait && nvk_graph_check_event(event->context->handle, candidate) != CUDA_SUCCESS)
+        return CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED;
+    if (result != CUDA_SUCCESS)
+        return result;
+    if (wait) {
+        /* Both contexts submit to one ordered NVK queue. No host wait or
+         * mutable event reference is needed to order subsequent commands. */
+        if (event->recorded && event->submission > context->wait_barrier)
+            context->wait_barrier = event->submission;
+        if (context->latest_submission < context->wait_barrier)
+            context->latest_submission = context->wait_barrier;
+        return CUDA_SUCCESS;
+    }
+    uint64_t serial;
+    result = record_event_stamp(context, event, &serial);
+    if (result != CUDA_SUCCESS)
+        return result;
+    if (serial > context->latest_submission)
+        context->latest_submission = serial;
+    event->submission = context->latest_submission;
+    event->recorded = true;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxRecordEvent(CUcontext context, CUevent event)
+{
+    return context_event(context, event, false);
+}
+
+CUresult cuCtxWaitEvent(CUcontext context, CUevent event)
+{
+    return context_event(context, event, true);
+}
+
 CUresult cuEventRecord(CUevent candidate, CUstream stream_candidate)
 {
     return cuEventRecordWithFlags(candidate, stream_candidate, CU_EVENT_RECORD_DEFAULT);
@@ -3460,16 +3584,10 @@ CUresult cuEventRecordWithFlags(CUevent candidate, CUstream stream_candidate,
                                     flags == CU_EVENT_RECORD_EXTERNAL, &captured);
     if (result != CUDA_SUCCESS || captured)
         return result;
-    uint64_t serial = 0;
-    if ((event->flags & CU_EVENT_DISABLE_TIMING) == 0 &&
-        cuda_vk_supports_timestamps(context->vk)) {
-        char error[512] = {0};
-        if (cuda_vk_record_timestamp(context->vk, &event->timestamp, &serial,
-                                    error, sizeof(error)) != 0) {
-            fprintf(stderr, "cuda_subset: event timestamp record failed: %s\n", error);
-            return CUDA_ERROR_UNKNOWN;
-        }
-    }
+    uint64_t serial;
+    result = record_event_stamp(context, event, &serial);
+    if (result != CUDA_SUCCESS)
+        return result;
     event->submission = record_stream_operation(context, stream_candidate, serial);
     event->recorded = true;
     return CUDA_SUCCESS;
@@ -3627,6 +3745,10 @@ static uint64_t record_stream_operation(CUcontext context,
                                        CUstream handle,
                                        uint64_t dependency)
 {
+    if (dependency < context->wait_barrier)
+        dependency = context->wait_barrier;
+    if (context->latest_submission < dependency)
+        context->latest_submission = dependency;
     if (!handle || handle == CU_STREAM_LEGACY) {
         if (dependency > context->default_submission)
             context->default_submission = dependency;

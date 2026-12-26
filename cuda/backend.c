@@ -235,6 +235,7 @@ struct CudaVkHostTask {
     struct CudaVkHostTask *next;
     VkSemaphore timeline;
     void (*function)(void *);
+    void (*callback)(void *, VkResult);
     void *data;
 };
 
@@ -1005,8 +1006,9 @@ static void *
 run_host_functions(void *data)
 {
     struct CudaVkHostQueue *queue = data;
+    VkResult failure = VK_SUCCESS;
     pthread_mutex_lock(&queue->lock);
-    while (!queue->closing) {
+    while (!queue->closing || queue->head) {
         if (!queue->head) {
             pthread_cond_wait(&queue->ready, &queue->lock);
             continue;
@@ -1015,6 +1017,8 @@ run_host_functions(void *data)
         queue->head = task->next;
         if (!queue->head)
             queue->tail = NULL;
+        if (queue->closing)
+            failure = VK_ERROR_DEVICE_LOST;
         pthread_mutex_unlock(&queue->lock);
 
         const uint64_t ready_value = 1;
@@ -1024,18 +1028,20 @@ run_host_functions(void *data)
             .pSemaphores = &task->timeline,
             .pValues = &ready_value,
         };
-        VkResult result;
-        do {
+        VkResult result = failure;
+        while (result == VK_SUCCESS) {
             result = queue->wait(queue->device, &wait, 100000000);
-            if (result == VK_TIMEOUT) {
-                pthread_mutex_lock(&queue->lock);
-                bool closing = queue->closing;
-                pthread_mutex_unlock(&queue->lock);
-                if (closing)
-                    break;
-            }
-        } while (result == VK_TIMEOUT);
-        if (result == VK_SUCCESS)
+            if (result != VK_TIMEOUT)
+                break;
+            pthread_mutex_lock(&queue->lock);
+            result = queue->closing ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+            pthread_mutex_unlock(&queue->lock);
+        }
+        /* Unlike a host function, a stream callback must run once even
+         * when the device can no longer signal its ready semaphore. */
+        if (task->callback)
+            task->callback(task->data, result);
+        else if (result == VK_SUCCESS)
             task->function(task->data);
 
         pthread_mutex_lock(&queue->lock);
@@ -1047,9 +1053,10 @@ run_host_functions(void *data)
             };
             result = queue->signal(queue->device, &signal);
         }
-        if (result != VK_SUCCESS && !queue->closing)
+        if (result != VK_SUCCESS && !queue->closing && failure == VK_SUCCESS)
             fprintf(stderr, "cuda_backend: host function semaphore failed (%d)\n",
                     (int)result);
+        failure = result;
         /* A completed fence allows the owner to retire this task. It takes
          * the same lock before destroying the semaphore to finish host use. */
     }
@@ -1109,10 +1116,12 @@ cuda_vk_supports_host_functions(const CudaVkContext *context)
 }
 
 int
-cuda_vk_launch_host(CudaVkContext *context, void (*function)(void *), void *data,
+cuda_vk_launch_host(CudaVkContext *context, void (*function)(void *),
+                    void (*callback)(void *, VkResult), void *data,
                     uint64_t *serial, char *error, size_t error_capacity)
 {
-    if (!function || !serial || !cuda_vk_supports_host_functions(context))
+    if ((function == NULL) == (callback == NULL) || !serial ||
+        !cuda_vk_supports_host_functions(context))
         return set_error(error, error_capacity, "host functions require a timeline semaphore");
     if (prepare_submission_slot(context, error, error_capacity) != 0)
         return -1;
@@ -1129,6 +1138,7 @@ cuda_vk_launch_host(CudaVkContext *context, void (*function)(void *), void *data
         return set_error(error, error_capacity, "out of memory tracking host function");
     }
     task->function = function;
+    task->callback = callback;
     task->data = data;
     VkSemaphoreTypeCreateInfo type_info = {
         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,

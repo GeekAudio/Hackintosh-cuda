@@ -322,9 +322,71 @@ test_wait_mode_snapshot_and_completed_fast_path(void)
     return 1;
 }
 
+struct CallbackFailure {
+    struct CudaVkHostQueue *queue;
+    int waits, callbacks, skipped_host_calls, bad_status;
+};
+
+static VkResult VKAPI_CALL
+fail_callback_wait(VkDevice device, const VkSemaphoreWaitInfo *info, uint64_t timeout)
+{
+    (void)info;
+    (void)timeout;
+    struct CallbackFailure *state = (void *)device;
+    return ++state->waits == 1 ? VK_TIMEOUT : VK_ERROR_DEVICE_LOST;
+}
+
+static void
+failed_callback(void *data, VkResult result)
+{
+    struct CallbackFailure *state = data;
+    if (result != VK_ERROR_DEVICE_LOST)
+        ++state->bad_status;
+    if (++state->callbacks == 2)
+        state->queue->closing = true;
+}
+
+static void
+skipped_host(void *data)
+{
+    ++((struct CallbackFailure *)data)->skipped_host_calls;
+}
+
+/* Drive the production worker directly. A timeout is transient. A device
+ * failure skips ordinary host functions but must reach every callback. */
+static int
+test_callback_failure(void)
+{
+    struct CudaVkHostQueue queue = {
+        .lock = PTHREAD_MUTEX_INITIALIZER, .ready = PTHREAD_COND_INITIALIZER,
+        .wait = fail_callback_wait
+    };
+    struct CallbackFailure state = {.queue = &queue};
+    struct CudaVkHostTask tasks[] = {
+        {.callback = failed_callback, .data = &state},
+        {.function = skipped_host, .data = &state},
+        {.callback = failed_callback, .data = &state}
+    };
+    tasks[0].next = &tasks[1];
+    tasks[1].next = &tasks[2];
+    queue.head = &tasks[0];
+    queue.tail = &tasks[2];
+    queue.device = (VkDevice)&state;
+    run_host_functions(&queue);
+    pthread_cond_destroy(&queue.ready);
+    pthread_mutex_destroy(&queue.lock);
+    return !queue.head && !queue.tail && state.waits == 2 && state.callbacks == 2 &&
+           !state.bad_status && !state.skipped_host_calls;
+}
+
 int
 main(void)
 {
+    if (!test_callback_failure()) {
+        fputs("backend host worker failure handling failed\n", stderr);
+        return 1;
+    }
+    puts("PASS simulated device loss, two error callbacks and skipped host function");
     if (!test_query_retires_pinned_fence_during_wait()) {
         fputs("backend fence wait host test: query retirement/pin failed\n", stderr);
         return 1;

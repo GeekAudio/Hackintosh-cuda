@@ -403,6 +403,14 @@ kernels through NVIDIA libNVVM. The original cuDNN 9.28.1 ELF passed its
 LRN descriptor lifecycle on the CPU. Original CUDA Runtime device enumeration
 and original cuDNN GPU execution have no passing result.
 
+### Context events and stream callbacks
+
+On Intel macOS 26.7.6 and RTX 3080, [context_events.c](../tests/context_events.c) passed with the SDK and NVIDIA CUDA 12.9 headers under both default-stream modes. A Driver callback checked 257 exact GPU sums in pinned memory. A Runtime callback held later work while an earlier snapshot completed. The client checked timed and untimed events, a destroyed stream, an exited host thread, and callback status and count.
+
+An idle explicit context completed `cuCtxSynchronize` while a primary-context callback was held. After `cuCtxWaitEvent`, markers in existing and newly created streams stayed pending until that callback returned. Re-recording and destroying the source event left the original dependency intact. The test also checks invalidation of simultaneous captures and rejection of callbacks during capture.
+
+Run `bin/context_events cuda/kernels/vector_add.sm_86.cubin` and repeat with `bin/context_events_ptds`. In a source checkout, `sh cuda/tests/run_backend_fence_wait_host.sh` injects a timeout followed by simulated device loss. It checks delivery to two status callbacks and suppression of an ordinary host function. The device-loss case is a host simulation.
+
 ### Stream host functions
 
 Driver and Runtime host functions wait for prior GPU work and run on a host
