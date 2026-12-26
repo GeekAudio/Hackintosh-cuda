@@ -13,6 +13,7 @@
 
 /* Status-returning operations return zero on success and -1 on error. */
 typedef struct CudaVkContext CudaVkContext;
+#define CUDA_VK_PREPARED_CAPACITY 128u
 typedef struct CudaVkPreparedKernel CudaVkPreparedKernel;
 typedef struct CudaVkBuffer CudaVkBuffer;
 

@@ -56,6 +56,33 @@ request. Use `--baseline` to disable both optimizations. For `llama-infer`
 and `llama-infer-fast`, set `NVK_CUDA_GRAPH_PREPARE_ON_LAUNCH=0` and
 `NVK_CUDA_MAPPED_UPLOADS=0` for the same control.
 
+### Q4_K_L decode on sm_86
+
+For a development build, pair the updated driver, GGUF client and launcher with
+`cuda/kernels/inference/q4k_mmv.sm_86.cubin`. Copy the image into
+`targets/sm_86/cuda/kernels/inference/` under the package root. The launcher
+selects it for optimized Q4_K_L runs in strict VRAM mode. The driver checks
+the image digest, original b12921 module identities and launch layouts.
+Unmatched matrix shapes use the original kernel. Other profiles and baseline
+runs use the standard path.
+
+```sh
+./qwen3-8b --require-vram --models "$MODEL_DIR" --quant Q4_K_L --prompt 'Explain the phases of the Moon.' --new-tokens 192 --runs 10 --compare
+```
+
+The specialized path shares activation loads between the gate and up projections.
+It reuses a Q8_1 row only when the inputs match and intervening writes cannot
+overlap its source or destination. Command groups can hold 128 logical nodes.
+Copies, disabled nodes and child graphs still end a group. Each executed
+kernel retains its synchronization barrier. The reported rate includes
+prefill. Measure decode alone as `(generated tokens - 1) / (duration - TTFT)`.
+
+For a differential test, set `CUDA_VK_ICD_LIBRARY` to the profile renderer
+and run `cuda/tests/ggml-graph/test-q4k-mmv.sh "$CUDA_LIBRARY_DIR" "$FA_PLUGIN"`
+from the repository root. Supply the new driver library directory and the
+matching sm_86 `libggml-cuda-fa.so`. The test checks FP32 bits and dispatch
+counts across five supported shapes and one fallback shape.
+
 ## CUDA startup in v0.2.12
 
 Use the full release ZIP; no overlay or external retry wrapper is needed.
@@ -256,6 +283,28 @@ Q4_K_L 的日志应显示 399 个张量放入 CUDA0、5,229.68 MiB 的 CUDA0 模
 `--compare` 和 `--runs 10`。使用 `--baseline` 关闭两项优化。对于 `llama-infer`
 和 `llama-infer-fast`，设置 `NVK_CUDA_GRAPH_PREPARE_ON_LAUNCH=0` 和
 `NVK_CUDA_MAPPED_UPLOADS=0` 可做相同对照。
+
+#### sm_86 上的 Q4_K_L 解码
+
+开发版需要配套的新驱动、GGUF 客户端和启动器。把仓库中的
+`cuda/kernels/inference/q4k_mmv.sm_86.cubin` 复制到软件包根目录下的
+`targets/sm_86/cuda/kernels/inference/`。严格显存模式下，启动器会在
+Q4_K_L 优化推理时选择该文件。驱动会校验文件摘要、原始 b12921 模块和启动参数布局。
+不匹配的矩阵形状沿用原内核。其他显卡配置和基线测试沿用标准路径。
+
+```sh
+./qwen3-8b --require-vram --models "$MODEL_DIR" --quant Q4_K_L --prompt '请解释月相变化的原因。' --new-tokens 192 --runs 10 --compare
+```
+
+专用内核让门控投影和升维投影共享激活值读取。仅当输入一致、期间的写入不会覆盖
+源数据和目标数据时，才复用 Q8_1 量化行。每组最多容纳 128 个逻辑节点，遇到拷贝、
+禁用节点或子图仍会分组。每个实际执行的内核保留同步屏障。启动器显示的速度包含
+预填充。纯解码速度按 `（生成 token 数 − 1）/（总秒数 − 首 token 秒数）` 计算。
+
+做差分测试时，将 `CUDA_VK_ICD_LIBRARY` 指向该配置的渲染库，在仓库根目录运行
+`cuda/tests/ggml-graph/test-q4k-mmv.sh "$CUDA_LIBRARY_DIR" "$FA_PLUGIN"`。
+两个参数分别是新驱动库目录和匹配的 sm_86 `libggml-cuda-fa.so` 文件。
+测试会逐位比对 FP32 结果并检查内核调用次数，覆盖五种支持的形状和一种回退形状。
 
 ### v0.2.12 的 CUDA 启动
 

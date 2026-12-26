@@ -3781,6 +3781,38 @@ static CUresult check_prepared_group(CUgraphExec exec, size_t position)
     return CUDA_SUCCESS;
 }
 
+/* Only match within one contiguous enabled kernel group. Keep the logical
+ * count so updates, node disabling and module unload still invalidate it. */
+static bool repeated_q8_input(CUgraphExec exec, size_t start, size_t position)
+{
+    const GraphNode *last = exec->nodes[exec->order[position]];
+    const CudaGraphKernel *k = &last->command.kernel;
+    if (k->parameter_count != 9 || position < start + 2)
+        return false;
+    size_t prev = position - 2;
+    const GraphNode *rope = NULL;
+    if (exec->nodes[exec->order[prev]]->command.kernel.parameter_count == 19) {
+        if (prev == start)
+            return false;
+        rope = exec->nodes[exec->order[position - 1]];
+        --prev;
+    }
+    const GraphNode *first = exec->nodes[exec->order[prev]];
+    const GraphNode *mmv = exec->nodes[exec->order[prev + 1]];
+    const CudaGraphKernel *orig = &first->command.kernel;
+    if (k->function != orig->function || k->identity != orig->identity ||
+        k->parameter_count != orig->parameter_count || k->shared != orig->shared ||
+        memcmp(k->grid, orig->grid, sizeof(k->grid)) ||
+        memcmp(k->block, orig->block, sizeof(k->block)))
+        return false;
+    for (size_t i = 0; i < k->parameter_count; ++i)
+        if (last->argument_sizes[i] != first->argument_sizes[i] ||
+            memcmp(last->arguments[i], first->arguments[i], last->argument_sizes[i]))
+            return false;
+    return nvk_graph_reuses_q8(k, last->arguments, &mmv->command.kernel, mmv->arguments,
+                               rope ? &rope->command.kernel : NULL, rope ? rope->arguments : NULL);
+}
+
 static CUresult prepare_exec(CUgraphExec exec, CUstream stream, PendingKernel **pending)
 {
     for (size_t i = 0; i < exec->count; ++i) {
@@ -3824,13 +3856,20 @@ static CUresult prepare_exec(CUgraphExec exec, CUstream stream, PendingKernel **
         *pending = entry;
         /* Preserve every kernel barrier. Do not cross copies, callbacks,
          * disabled nodes, child graphs or already prepared commands. */
-        while (entry->group.count < 64 && i + entry->group.count < exec->count) {
+        const size_t cap = nvk_graph_group_limit();
+        while (entry->group.count < cap && i + entry->group.count < exec->count) {
             size_t position = i + entry->group.count;
             size_t next = exec->order[position];
             node = exec->nodes[next];
             if (exec->prepared[position].command || !exec->node_enabled[next] ||
                 node->type != CU_GRAPH_NODE_TYPE_KERNEL)
                 break;
+            if (cap > 64 && repeated_q8_input(exec, i, position)) {
+                if (getenv("NVK_CUDA_TRACE_GRAPH_UPLOAD"))
+                    fprintf(stderr, "nvk-cuda graph reuse: q8_1 input\n");
+                ++entry->group.count;
+                continue;
+            }
             CUresult result = nvk_graph_prepare_kernel(&node->command.kernel, node->arguments,
                                                         stream, &entry->group.command);
             if (result != CUDA_SUCCESS)
@@ -4461,7 +4500,9 @@ static CUresult validate_graph_update(CUgraphExec exec, CUgraph graph,
     }
     for (size_t i = 0; i < graph->edge_count; ++i) {
         const GraphEdge *edge = &graph->edges[i];
-        if (find_edge(exec->edges, exec->edge_count, edge->from, edge->to, NULL) == SIZE_MAX) {
+        const GraphEdge *prior = &exec->edges[i];
+        if ((prior->from != edge->from || prior->to != edge->to) &&
+            find_edge(exec->edges, exec->edge_count, edge->from, edge->to, NULL) == SIZE_MAX) {
             info->result = CU_GRAPH_EXEC_UPDATE_ERROR_TOPOLOGY_CHANGED;
             info->errorNode = graph->nodes[edge->to]->handle;
             info->errorFromNode = graph->nodes[edge->from]->handle;

@@ -106,6 +106,13 @@ int main(int argc, char **argv) {
     int n = llama_tokenize(vocab, chat.data(), int(chat.size()), ids.data(), int(ids.size()), false, true);
     require(n > 0 && n + limit <= int(cp.n_ctx), "invalid token count");
     auto *batch = llama_batch_ext_init(ctx);
+    using Bind = CUresult (*)(CUmodule);
+    CUmodule specialized = nullptr;
+    auto bind = reinterpret_cast<Bind>(dlsym(RTLD_DEFAULT, "nvkCudaInferenceQ4K"));
+    if (const char *path = std::getenv("NVK_CUDA_Q4K_IMAGE")) {
+        require(bind && cuModuleLoad(&specialized, path) == CUDA_SUCCESS &&
+                bind(specialized) == CUDA_SUCCESS, "cannot bind the Q4_K kernels");
+    }
     auto *greedy = llama_sampler_init_greedy();
     require(batch && greedy, "batch or sampler creation failed");
     llama_synchronize(ctx);
@@ -152,6 +159,9 @@ int main(int argc, char **argv) {
     llama_sampler_free(greedy);
     llama_batch_ext_free(batch);
     llama_free(ctx);
+    if (specialized)
+        require(bind(nullptr) == CUDA_SUCCESS && cuModuleUnload(specialized) == CUDA_SUCCESS,
+                "cannot unload the Q4_K kernels");
     llama_model_free(model);
     llama_backend_free();
     if (kv) {

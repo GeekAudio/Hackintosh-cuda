@@ -195,7 +195,7 @@ struct CudaVkFenceRef {
 /* The executable and every pending submission each own a reference. NVK
  * encodes the launch parameters into command-buffer-owned upload memory. */
 struct CudaVkPreparedKernel {
-    CudaVkFunction *functions[64];
+    CudaVkFunction *functions[CUDA_VK_PREPARED_CAPACITY];
     unsigned count;
     VkCommandBuffer command;
     size_t references;
