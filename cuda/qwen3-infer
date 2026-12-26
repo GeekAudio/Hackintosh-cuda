@@ -1,0 +1,15 @@
+#!/bin/sh
+# Offline inference with the CUDA-enabled PyTorch and tokenizer installed by the user.
+set -eu
+bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+sdk=$(CDPATH='' cd -- "$bin/.." && pwd -P)
+client="$sdk/tests/pytorch-toolchain/qwen3_generate.py"
+if [ ! -f "$client" ] || [ ! -f "$bin/libcuda_nvk.dylib" ]; then
+    echo "Run bin/qwen3-infer from an unpacked CUDA SDK." >&2
+    exit 2
+fi
+export NVK_CUDA_SDK="$sdk"
+export NVK_CUDA_VA_GUARD_RANGE=${NVK_CUDA_VA_GUARD_RANGE-0x200000000:0x1000000000}
+export DYLD_LIBRARY_PATH="$bin${TORCH_RUNTIME_LIBS:+:$TORCH_RUNTIME_LIBS}${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false PYTHONDONTWRITEBYTECODE=1
+exec "${NVK_CUDA_PYTHON:-python3.12}" "$client" "$@"

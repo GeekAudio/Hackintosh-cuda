@@ -216,6 +216,64 @@ env NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
   python3.12 "$CLIENTS/pytorch_graph_upload.py" --sdk "$SDK_ROOT"
 ~~~
 
+### Fused FP16 inference / FP16 融合推理
+
+The SDK launcher runs the local Qwen3-0.6B checkpoint with greedy generation,
+KV caching, thinking disabled and grouped attention forced through cuDNN.
+It requires the CUDA-enabled PyTorch build and Transformers 4.53.3 from section 1.
+Export `TORCH_RUNTIME_LIBS` for a staged PyTorch build. Set `NVK_CUDA_PYTHON`
+to the Python interpreter if it is outside PATH. Model files and Python dependencies
+are separate from the SDK. The launcher never downloads them.
+
+SDK 启动器使用本地 Qwen3-0.6B 权重，采用贪心解码和 KV 缓存，关闭思考模式，
+强制使用 cuDNN 分组查询注意力。需按第 1 节准备 CUDA 版 PyTorch 和
+Transformers 4.53.3。使用分阶段构建的 PyTorch 时须导出 `TORCH_RUNTIME_LIBS`。
+若解释器不在 PATH 中，请通过 `NVK_CUDA_PYTHON` 指定。模型文件和 Python
+依赖需单独准备，启动器仅在本地运行。
+
+~~~sh
+export TORCH_RUNTIME_LIBS
+"$SDK_ROOT/bin/qwen3-infer" --model "$MODEL_DIR" --prompt '什么是显卡？'
+"$SDK_ROOT/bin/qwen3-infer" --model "$MODEL_DIR" --compare --runs 3 --new-tokens 32 \
+  --prompt '请用中文写一句完整的话，说明为什么天空看起来是蓝色的。'
+~~~
+
+The default launcher uses an sm_86 CUDA Driver kernel for RMSNorm and a
+combined query/key normalization and rotary position embedding (RoPE) step.
+This is a model-specific kernel. The cuDNN Backend RoPE descriptor is separate.
+Full attention, head width 128, contiguous FP16 inputs and a single model
+instance in inference mode are required. The adapter restores the instance
+on exit. Do not share it with another inference session while active.
+Use `--no-fusion` for the original cuDNN GQA path. The benchmark warms each
+path once, alternates their order, synchronizes the GPU around each generation
+and checks every token ID. Timings include prefill and decoding, excluding
+model loading, adapter setup and text decoding. Differences in FP32 reduction
+order can change low bits or a close token decision.
+
+启动器默认用 sm_86 CUDA Driver 内核执行 RMSNorm，并将查询和键的归一化
+与旋转位置编码（RoPE）合并。这是模型专用内核，未实现通用 cuDNN Backend
+RoPE 描述符。要求全注意力、头宽 128、连续 FP16 输入和推理模式下的独立模型实例。
+退出时会还原该实例，运行期间请勿与其他推理会话共享。使用 `--no-fusion`
+可切回原有 cuDNN GQA 路径。对照模式为每条路径各预热一次，再交替调整
+运行顺序。每次生成前后同步 GPU，并逐个检查输出 token ID。计时包含预填充
+和解码，不含模型加载、适配器初始化及文本转换。FP32 归约顺序变化可能影响
+结果低位，在候选分数接近时也可能改变选词。
+
+For numerical validation, run the component and CPU comparison tests below.
+The original acceptance client keeps its existing behavior unless
+`--fused-inference` is explicitly selected with `--attention-backend cudnn-gqa`.
+
+以下命令分别检查算子数值和 CPU 对照结果。原有验收客户端仅在同时指定
+`--fused-inference` 和 `--attention-backend cudnn-gqa` 时使用融合内核。
+
+~~~sh
+export NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000
+python3.12 "$CLIENTS/test_qwen3_fused.py"
+python3.12 "$CLIENTS/pytorch_qwen3_pretrained.py" --model "$MODEL_DIR" \
+  --attention-backend cudnn-gqa --fused-inference --new-tokens 32 --require-new-tokens 12 \
+  --prompt '请用中文写一句完整的话，说明为什么天空看起来是蓝色的。'
+~~~
+
 ### Attention masks and sequence lengths / 注意力掩码与序列长度
 
 With the same environment, run this check without loading model weights. Choose a new CSV filename for each run.

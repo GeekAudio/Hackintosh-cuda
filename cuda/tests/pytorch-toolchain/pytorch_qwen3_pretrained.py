@@ -240,7 +240,7 @@ def native_gqa_attention(module, query, key, value, attention_mask, dropout=0.0,
 
 
 def run_device(tokenizer, model_path, config, encoded_prompt, device, dtype, token_limit,
-               attention_backend="auto"):
+               attention_backend="auto", fused=False):
     native_gqa = device.type == "cuda" and attention_backend == "cudnn-gqa"
     attention = "sdpa"
     if native_gqa:
@@ -285,6 +285,9 @@ def run_device(tokenizer, model_path, config, encoded_prompt, device, dtype, tok
     }
     attention_profiler = None
     with torch.inference_mode(), ExitStack() as contexts:
+        if fused:
+            from qwen3_fused import fused_qwen3
+            kernels = contexts.enter_context(fused_qwen3(model, native_gqa_attention))
         if device.type == "cuda" and attention_backend in ("cudnn", "cudnn-gqa"):
             try:
                 from torch.nn.attention import SDPBackend, sdpa_kernel
@@ -317,6 +320,13 @@ def run_device(tokenizer, model_path, config, encoded_prompt, device, dtype, tok
     prompt_length = model_inputs["input_ids"].shape[1]
     generated_ids = result.sequences[:, prompt_length:].detach().to("cpu").clone()
     require(generated_ids.shape[1] >= 1, "generation returned no new tokens")
+    if fused:
+        steps = int(generated_ids.shape[1])
+        layers = config.num_hidden_layers
+        require(kernels.norm_count == (2 * layers + 1) * steps and
+                kernels.rotary_count == layers * steps, "incomplete fused inference coverage")
+        print(f"PASS fused Qwen3 RMSNorm calls={kernels.norm_count}, "
+              f"Q/K normalization and RoPE calls={kernels.rotary_count}")
     attention_summary = None
     if attention_profiler is not None:
         attention_summary = verify_cudnn_attention_dispatch(
@@ -448,9 +458,13 @@ def main():
                         help="CUDA device for FP16 inference, such as cuda:0")
     parser.add_argument("--attention-backend", choices=("auto", "cudnn", "cudnn-gqa"), default="auto",
                         help="Force cuDNN with cudnn, or also retain grouped KV heads with cudnn-gqa")
+    parser.add_argument("--fused-inference", action="store_true",
+                        help="Use the SDK sm_86 Qwen3 normalization and rotary kernels with cudnn-gqa")
     parser.add_argument("--max-relative-logit-rmse", type=float, default=0.015)
     parser.add_argument("--min-logit-cosine", type=float, default=0.9999)
     args = parser.parse_args()
+    if args.fused_inference and args.attention_backend != "cudnn-gqa":
+        parser.error("--fused-inference requires --attention-backend cudnn-gqa")
 
     require(transformers.__version__ == TRANSFORMERS_VERSION,
             f"expected Transformers {TRANSFORMERS_VERSION}, found {transformers.__version__}")
@@ -516,7 +530,7 @@ def main():
 
     cuda_result = run_device(
         tokenizer, args.model, config, encoded_prompt, cuda_device, torch.float16,
-        args.new_tokens, args.attention_backend,
+        args.new_tokens, args.attention_backend, fused=args.fused_inference,
     )
     print(
         f"INFO CUDA device={cuda_device}; parameters={cuda_result['parameter_count']}; "

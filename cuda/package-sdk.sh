@@ -1098,6 +1098,7 @@ for file in README.md CMakeLists.txt link_probe.cpp vector_add.cu stage-toolkit.
     pytorch-v2.8.0-nvk-sm86-only.patch pytorch-v2.8.0-nvk-bf16-batchnorm.patch \
     pytorch-v2.8.0-nvk-cudnn-seqlen1.patch pytorch-v2.8.0-nvk-fp8-sdpa.patch pytorch-v2.8.0-nvk-scaled-mm.patch \
     pytorch_scaled_mm_fp8.py pytorch_fp8_attention_block.py \
+    qwen3_fused.py qwen3_generate.py test_qwen3_fused.py \
     pytorch_qwen3_inference.py pytorch_qwen3_pretrained.py pytorch_fft_inference.py; do
     copy_source "cuda/tests/pytorch-toolchain/$file" "tests/pytorch-toolchain/$file"
 done
@@ -1375,6 +1376,10 @@ for component in gemm_vector.cu gemm_vector_abi.h gemm_vector.ptx gemm_vector.sm
     copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component"
 done
 copy_source cuda/kernels/cublas/build_gemm_vector.sh cuda/kernels/cublas/build_gemm_vector.sh 755
+for component in qwen3_norm.cu qwen3_norm.ptx qwen3_norm.sm_86.cubin; do
+    copy_source "cuda/kernels/inference/$component" "cuda/kernels/inference/$component"
+done
+copy_source cuda/kernels/inference/build_qwen3_norm.sh cuda/kernels/inference/build_qwen3_norm.sh 755
 for component in gemm_batched_wide.cu gemm_batched_wide_abi.h gemm_batched_wide.ptx gemm_batched_wide.sm_86.cubin; do
     copy_source "cuda/kernels/cublas/$component" "cuda/kernels/cublas/$component"
 done
@@ -1427,6 +1432,8 @@ copy_source cuda/kernels/nvvm_locale.h cuda/kernels/nvvm_locale.h
 copy_source cuda/kernels/cache-nvrtc.py bin/cache-nvrtc 755
 copy_source cuda/kernels/cache-nvjitlink.sh bin/cache-nvjitlink 755
 copy_source cuda/numba-cuda-python bin/numba-cuda-python 755
+copy_source cuda/qwen3-infer bin/qwen3-infer 755
+[[ -x $package_root/bin/qwen3-infer ]] || fail 'Qwen3 runner is not executable'
 [[ -x $package_root/bin/numba-cuda-python ]] || fail 'Numba runner is not executable'
 copy_source cuda/kernels/rebuild-fixture-nvjitlink.sh cuda/kernels/rebuild-fixture-nvjitlink.sh 755
 copy_source cuda/kernels/vector_add.cu cuda/kernels/vector_add.cu
@@ -2407,6 +2414,15 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublas_gemm_grouped --parameter-size 112 \
     --ptx "$grouped_gemm_fixture.ptx" --cubin "$grouped_gemm_fixture.sm_86.cubin" ||
     fail 'cuBLAS grouped GEMM PTX/cubin ABI verification failed'
+
+qwen_norm_fixture="$REPO_ROOT/cuda/kernels/inference/qwen3_norm"
+verify_sha256 "$qwen_norm_fixture.ptx" 26a69108e060b0694715c15a37e0db4fda2974ddd8c3583e90e4a57d82dcfac6
+verify_sha256 "$qwen_norm_fixture.sm_86.cubin" d361ca1c0d7243bc4f41a54f49528f634c0419e6f9869e6c8477b3479a6fe78e
+verify_nvptx_fixture "$qwen_norm_fixture.ptx" nvk_qwen3_norm_v1 8
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_qwen3_norm_v1 --parameter-size 88 \
+    --ptx "$qwen_norm_fixture.ptx" --cubin "$qwen_norm_fixture.sm_86.cubin" ||
+    fail 'Qwen3 inference PTX/cubin ABI verification failed'
 
 vector_gemm_fixture="$REPO_ROOT/cuda/kernels/cublas/gemm_vector"
 verify_sha256 "$vector_gemm_fixture.ptx" 701a888fc5ff3d3ce5dafe11a9d222a408e27373d970487a02d086c69f007610
@@ -3480,6 +3496,10 @@ fine-tuning, and framework experiments are outside the inference support scope.
 Experimental test instructions are in experiments/SDK-REGRESSION.txt.
 Run its commands from the SDK root. For Hugging Face Qwen3 weights, see
 experiments/QWEN3-HF-PRETRAINED-ACCEPTANCE.md.
+After configuring the CUDA PyTorch environment described there, run
+bin/qwen3-infer --model "$MODEL_DIR" --prompt "What is a GPU?"
+The sm_86 FP16 client expects local Qwen3-0.6B weights and Transformers 4.53.3.
+Use --compare to check generated IDs and timing with and without fusion.
 The experiment index is at:
 https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/experiments/README.md
 
@@ -3496,6 +3516,10 @@ https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/inference/README.md#
 开发 SDK 用于兼容性及回归验证。训练、微调和框架实验不在推理支持范围内。
 实验测试步骤见 experiments/SDK-REGRESSION.zh-CN.txt，命令从解压后的 SDK 根目录运行。
 Hugging Face Qwen3 权重的验证步骤见 experiments/QWEN3-HF-PRETRAINED-ACCEPTANCE.md。
+按该指南准备好 CUDA 版 PyTorch 环境后，运行
+bin/qwen3-infer --model "$MODEL_DIR" --prompt "什么是显卡？"
+此 sm_86 FP16 客户端需要本地 Qwen3-0.6B 权重和 Transformers 4.53.3。
+添加 --compare 可对比融合前后的 token ID 和推理速度。
 完整实验目录：
 https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/experiments/README.md#简体中文
 
@@ -4317,6 +4341,11 @@ for relative_file in \
     include/nvrtc.h \
     include/nvJitLink.h \
     bin/numba-cuda-python \
+    bin/qwen3-infer \
+    cuda/kernels/inference/build_qwen3_norm.sh \
+    cuda/kernels/inference/qwen3_norm.cu \
+    cuda/kernels/inference/qwen3_norm.ptx \
+    cuda/kernels/inference/qwen3_norm.sm_86.cubin \
     tests/numba_jit.py \
     tests/numba_nvrtc.py \
     tests/nvrtc_lto.c \
@@ -4828,6 +4857,9 @@ for relative_file in \
     tests/pytorch-toolchain/pytorch_qwen3_inference.py \
     tests/pytorch-toolchain/pytorch_fft_inference.py \
     tests/pytorch-toolchain/pytorch_qwen3_pretrained.py \
+    tests/pytorch-toolchain/qwen3_fused.py \
+    tests/pytorch-toolchain/qwen3_generate.py \
+    tests/pytorch-toolchain/test_qwen3_fused.py \
     tests/pytorch-toolchain/pytorch_scaled_mm_fp8.py \
     tests/pytorch-toolchain/pytorch_cublas_batched.py \
     tests/pytorch-toolchain/cmake-4.5.1-darwin-cuda.patch \
