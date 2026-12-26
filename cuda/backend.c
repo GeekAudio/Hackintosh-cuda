@@ -2952,7 +2952,26 @@ buffer_create_internal(CudaVkContext *context,
         choose_memory_type_with_flags(context, requirements.memoryTypeBits,
                                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                                       &allocation_info.memoryTypeIndex, &local_flags) == 0;
-    result = context->vk.AllocateMemory(context->device, &allocation_info, NULL, &buffer->memory);
+    /* A successful large allocation can still leave NVK unable to allocate
+     * command or shader storage at the first dispatch. With inference host
+     * fallback enabled, hold a short-lived reservation while placing a
+     * large device buffer. Never consume it for staging or pinned memory. */
+    const char *fallback = getenv("NVK_CUDA_HOST_FALLBACK");
+    const bool may_spill = usage == BUFFER_DEVICE && fallback && strcmp(fallback, "1") == 0;
+    VkDeviceMemory headroom = VK_NULL_HANDLE;
+    result = VK_SUCCESS;
+    if (may_spill && size >= 32u * 1024u * 1024u &&
+        ((try_local ? local_flags : memory_flags) & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+        VkMemoryAllocateInfo reserve = allocation_info;
+        reserve.allocationSize = 128u * 1024u * 1024u;
+        result = context->vk.AllocateMemory(context->device, &reserve, NULL, &headroom);
+        if (result != VK_SUCCESS)
+            headroom = VK_NULL_HANDLE;
+    }
+    if (result == VK_SUCCESS)
+        result = context->vk.AllocateMemory(context->device, &allocation_info, NULL, &buffer->memory);
+    if (headroom)
+        context->vk.FreeMemory(context->device, headroom, NULL);
     if (try_local && result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
         allocation_info.memoryTypeIndex = memory_type_index;
         result = context->vk.AllocateMemory(context->device, &allocation_info, NULL, &buffer->memory);
@@ -2963,13 +2982,11 @@ buffer_create_internal(CudaVkContext *context,
      * desktop leaves too little room, allow inference to retry the failed
      * allocation in device-addressable host memory. Never retry device loss
      * or change the placement of a successful allocation. */
-    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY && usage == BUFFER_DEVICE &&
+    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY && may_spill &&
         (memory_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
-        const char *fallback = getenv("NVK_CUDA_HOST_FALLBACK");
         uint32_t type;
         VkMemoryPropertyFlags flags;
-        if (fallback && strcmp(fallback, "1") == 0 &&
-            choose_memory_type_placed(context, requirements.memoryTypeBits,
+        if (choose_memory_type_placed(context, requirements.memoryTypeBits,
                                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 1,
                                       &type, &flags) == 0 &&
             !(flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {

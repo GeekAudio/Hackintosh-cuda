@@ -18,7 +18,9 @@ training frameworks are outside its support scope.
 All three profiles use the same launch commands. The CUDA driver prepares
 reusable command groups for large flat graphs at first use and can upload
 weights directly to mapped memory when idle. Kernel ordering and checks
-remain enabled. If VRAM runs out, GPU-addressable host memory may be used
+remain enabled. With host fallback enabled, allocations of 32 MiB or more
+temporarily reserve 128 MiB for GPU commands and shaders while choosing
+placement. If VRAM is tight, GPU-addressable host memory may be used
 and reported in the log. This can reduce generation speed. Set
 `NVK_CUDA_HOST_FALLBACK=0` to require the original allocation policy.
 
@@ -209,6 +211,8 @@ See the RTX 3080 comparison using the official NullMoth v3.2 renderer.
 
 三个显卡配置使用相同命令。运行库在大型无子图计算图首次执行时录制可复用的
 命令组，并在队列空闲时直接向可映射显存上传权重。保留内核执行顺序和校验。
+启用主机内存回退时，为不小于 32 MiB 的设备缓冲区选择存放位置时会临时留出
+128 MiB 显存，以便后续提交 GPU 命令和加载着色器。
 若显存不足，运行库可改用 GPU 可访问的主机内存，并输出日志。这可能降低
 生成速度。设置 `NVK_CUDA_HOST_FALLBACK=0` 可恢复原分配策略。
 
