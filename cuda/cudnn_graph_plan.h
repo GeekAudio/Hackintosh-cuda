@@ -72,7 +72,9 @@ typedef struct nvk_cudnn_matmul_view {
     nvk_cudnn_tensor_view m_override;
     nvk_cudnn_tensor_view n_override;
     nvk_cudnn_tensor_view k_override;
-    bool has_device_overrides;
+    /* Device length overrides and grouped attention both need explicit
+       per-batch operand indexing rather than BLAS broadcast strides. */
+    bool use_indexed_kernel;
 } nvk_cudnn_matmul_view;
 
 typedef struct nvk_cudnn_resample_view {

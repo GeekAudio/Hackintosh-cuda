@@ -411,6 +411,12 @@ With an earlier host callback held, upload returned while the stream event remai
 
 Run `bin/graph_upload cuda/kernels/vector_add.sm_86.cubin` and repeat with `bin/graph_upload_ptds`. Set `NVK_CUDA_TRACE_GRAPH_UPLOAD=1` to log kernel preparation and submission separately.
 
+### Uploaded PyTorch attention graphs
+
+On Intel macOS and RTX 3080, the [PyTorch upload client](../tests/pytorch-toolchain/pytorch_graph_upload.py) exercised FP16 and BF16 with 16/8 and 8/2 query/KV heads. Each of the four cases captured cuDNN attention, projection and ReLU. Four replays per case matched all 2,048 direct GPU results across cases. The CPU FP32 reference explicitly expands KV heads and checks the completed projection. A separate Frontend test uses two batches, 4/2 heads, five query positions, 64 keys and output statistics with the single softmax descriptor. A standalone 4/2 batched matrix multiply without length overrides still returns a shape mismatch.
+
+The [graph upload regression](../tests/graph_upload.c) changes dynamic shared-memory limits through both the library and function APIs. It checks that a rejected replay leaves the destination of a preceding copy untouched, that lifting the limit restores replay, and that unloading the library invalidates the uploaded executable.
+
 ### Context events and stream callbacks
 
 On Intel macOS 26.7.6 and RTX 3080, [context_events.c](../tests/context_events.c) passed with the SDK and NVIDIA CUDA 12.9 headers under both default-stream modes. A Driver callback checked 257 exact GPU sums in pinned memory. A Runtime callback held later work while an earlier snapshot completed. The client checked timed and untimed events, a destroyed stream, an exited host thread, and callback status and count.

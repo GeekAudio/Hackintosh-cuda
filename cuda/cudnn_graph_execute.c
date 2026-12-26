@@ -1665,7 +1665,7 @@ static cudnnStatus_t make_matmul_override_arguments(
     const nvk_cudnn_graph_node_view *node,
     nvk_cudnn_matmul_override_params *arguments)
 {
-  if (!node || !arguments || !node->matmul.has_device_overrides ||
+  if (!node || !arguments || !node->matmul.use_indexed_kernel ||
       !node->x.present || !node->w.present || !node->y.present ||
       node->workspace_size != 0 || node->x.rank < 2 || node->x.rank > 4 ||
       node->w.rank != node->x.rank || node->y.rank != node->x.rank ||
@@ -2137,7 +2137,7 @@ static cudnnStatus_t prepare_node(cudnnHandle_t handle,
     return node->workspace_size == 0 ? CUDNN_STATUS_SUCCESS
                                      : CUDNN_STATUS_NOT_SUPPORTED;
   case NVK_CUDNN_GRAPH_MATMUL:
-    return node->matmul.has_device_overrides
+    return node->matmul.use_indexed_kernel
         ? make_matmul_override_arguments(node, &prepared->matmul_override)
         : make_matmul_arguments(node, &prepared->matmul);
   default:
@@ -2230,7 +2230,7 @@ static cudnnStatus_t prepare_graph_modules(const nvk_cudnn_graph_plan_view *view
         return status;
     }
     if (node->op_kind == NVK_CUDNN_GRAPH_MATMUL) {
-      if (node->matmul.has_device_overrides) {
+      if (node->matmul.use_indexed_kernel) {
         status = nvk_cudnn_graph_matmul_override_prepare(handle);
         if (status != CUDNN_STATUS_SUCCESS)
           return status;
@@ -2498,7 +2498,7 @@ static cudnnStatus_t execute_node(cudnnHandle_t handle,
     return nvk_cudnn_graph_diagonal_band_mask_launch(
         handle, &prepared->diagonal_band_mask);
   case NVK_CUDNN_GRAPH_MATMUL:
-    return node->matmul.has_device_overrides
+    return node->matmul.use_indexed_kernel
         ? execute_matmul_override(handle, node, &prepared->matmul_override,
                                   bindings, binding_count)
         : execute_matmul(blas, node, &prepared->matmul, bindings,

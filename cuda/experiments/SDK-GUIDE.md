@@ -169,6 +169,14 @@ For host launches, NVK records up to 64 consecutive kernels per reusable command
 
 [Driver graph API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__GRAPH.html) · [Runtime graph API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__GRAPH.html) · [GPU test](../tests/graph_upload.c)
 
+Uploaded groups reuse their kernel validation while the module and function settings remain unchanged. Unloading a module or changing a dynamic shared-memory limit forces another check before replay. Copies, events and allocation nodes still run their own preflight. A failure prevents submission of earlier nodes in that launch.
+
+Run the following from an extracted SDK to measure ordinary and uploaded replay. Each pair uses the same stream and buffers, with alternating order. The CSV reports mean microseconds per launch within each batch. Submission time includes any queue backpressure. Total time includes the final stream synchronization. Neither column includes initialization, upload, warmup or result verification.
+
+```sh
+./bin/graph_replay_timing ./cuda/kernels/vector_add.sm_86.cubin > replay.csv
+```
+
 ### Pointer queries and synchronous copies
 
 Use `cuCtxGetApiVersion` to query a live context or pass NULL for the current context. The context ABI is 3020 for the supported wide-pointer contexts. The separate driver version query reports the interface level.
@@ -330,6 +338,8 @@ gradient checks. Its image override is `NVK_CUDNN_NORM_BACKWARD_CUBIN`.
 [Normalization graph support](SDK-API-VALIDATION.md#cudnn-layernorm-and-rmsnorm-forward)
 
 ### cuDNN scaled dot-product attention
+
+Composite grouped-query attention can keep K and V at their original head counts. The planner recognizes either a softmax descriptor or its row-reduction and pointwise expansion between the score and value products. The GPU maps each consecutive group of query heads to its KV head. Head counts must divide evenly, and the batch, sequence and contraction dimensions must match. Standalone matrix multiplication keeps its normal broadcast rules. See the [PyTorch replay and Qwen3 tests](QWEN3-HF-PRETRAINED-ACCEPTANCE.md).
 
 The unified SDPA forward operation uses FP32 accumulation with FP32, FP16,
 or BF16 tensor storage. It supports dense and grouped-query attention,

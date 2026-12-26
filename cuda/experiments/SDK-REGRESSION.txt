@@ -95,6 +95,8 @@ From this extracted directory, run:
   ./bin/cuda_arrays_ptds ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/graph_upload ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/graph_upload_ptds ./cuda/kernels/vector_add.sm_86.cubin
+  # Optional paired timing, including a GPU result and guard check after each batch.
+  ./bin/graph_replay_timing ./cuda/kernels/vector_add.sm_86.cubin > replay.csv
   ./bin/context_events ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/context_events_ptds ./cuda/kernels/vector_add.sm_86.cubin
   # Requires the NVK module-global bridge, included in the large-cubin SDK.

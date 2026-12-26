@@ -2006,6 +2006,12 @@ void run_frontend(const Session &session, Data &data, fe::DataType_t type,
                         bias_type, modifier, statistics);
         return;
     }
+    if (force_implementation && bias_implementation == fe::AttentionImplementation_t::COMPOSITE) {
+        std::printf("PASS NVIDIA Frontend COMPOSITE %s GQA, %d/%d heads, Q=%d KV=%d, CPU check and graph replay\n",
+                    type == fe::DataType_t::HALF ? "FP16" : "BF16",
+                    H, data.hk, data.sq, data.sk);
+        return;
+    }
     const char *alignment = data.band.left < 0 && data.band.right < 0 ? "" :
         data.band.bottom_right ? "bottom-right band, " : "top-left band, ";
     std::printf("PASS NVIDIA Frontend SDPA %s, %s%s%s%s and graph replay\n",
@@ -2242,6 +2248,14 @@ int main() {
                                       64, 48, false);
         Data f16(CUDNN_DATA_HALF, D, 0.375f, false, false, false, false);
         run_frontend(session, f16, fe::DataType_t::HALF);
+        for (auto type : {CUDNN_DATA_HALF, CUDNN_DATA_BFLOAT16}) {
+            Data grouped(type, D, 0.125f, true, false, false, false, false,
+                         {}, {64, 64}, 5, 2, 2, {}, false, {1, H, 1, 64}, CUDNN_DATA_FLOAT, 64);
+            grouped.use_composite_reference();
+            run_frontend(session, grouped, type == CUDNN_DATA_HALF ? fe::DataType_t::HALF
+                                                                   : fe::DataType_t::BFLOAT16,
+                         fe::AttentionImplementation_t::COMPOSITE, nullptr, nullptr, true);
+        }
         Data padded(CUDNN_DATA_HALF, D, 0.1875f, true, true, false, false);
         run_frontend(session, padded, fe::DataType_t::HALF);
         Data bf16(CUDNN_DATA_BFLOAT16, D, -0.25f, true, false, true, false);

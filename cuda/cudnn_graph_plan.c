@@ -21,6 +21,7 @@ typedef struct nvk_graph_tensor {
 typedef struct nvk_graph_node {
     nvk_cudnn_graph_node_view view;
     int tensor_indices[NVK_CUDNN_GRAPH_TENSOR_ROLES];
+    bool grouped_attention;
 } nvk_graph_node;
 
 typedef struct nvk_compiled_graph {
@@ -3538,7 +3539,8 @@ static cudnnStatus_t validate_matmul_override_tensor(
     return CUDNN_STATUS_SUCCESS;
 }
 
-static cudnnStatus_t validate_matmul_node(nvk_cudnn_graph_node_view *node)
+static cudnnStatus_t validate_matmul_node(nvk_cudnn_graph_node_view *node,
+                                           bool grouped_attention)
 {
     if (!node || !node->x.present || !node->w.present || !node->y.present ||
         node->matmul.compute_type != CUDNN_DATA_FLOAT ||
@@ -3571,7 +3573,7 @@ static cudnnStatus_t validate_matmul_node(nvk_cudnn_graph_node_view *node)
     const bool has_overrides = node->matmul.m_override.present ||
                                node->matmul.n_override.present ||
                                node->matmul.k_override.present;
-    node->matmul.has_device_overrides = has_overrides;
+    node->matmul.use_indexed_kernel = has_overrides || grouped_attention;
     int64_t batch_count = 1;
     for (int axis = 0; axis < batch_rank; ++axis) {
         int64_t a_batch = node->x.dimensions[axis];
@@ -3582,6 +3584,10 @@ static cudnnStatus_t validate_matmul_node(nvk_cudnn_graph_node_view *node)
         int64_t expected = a_batch > b_batch ? a_batch : b_batch;
         if (has_overrides) {
             if (c_batch % a_batch != 0 || c_batch % b_batch != 0 ||
+                c_batch > UINT32_MAX)
+                return CUDNN_STATUS_BAD_PARAM_SHAPE_MISMATCH;
+        } else if (grouped_attention && axis == 1) {
+            if (rank != 4 || a_batch != c_batch || c_batch % b_batch ||
                 c_batch > UINT32_MAX)
                 return CUDNN_STATUS_BAD_PARAM_SHAPE_MISMATCH;
         } else if (c_batch != expected ||
@@ -3595,7 +3601,7 @@ static cudnnStatus_t validate_matmul_node(nvk_cudnn_graph_node_view *node)
         node->matmul.batch_dimensions[axis] = c_batch;
     }
 
-    if (has_overrides) {
+    if (node->matmul.use_indexed_kernel) {
         const nvk_cudnn_tensor_view *lengths[] = {
             &node->matmul.m_override, &node->matmul.n_override,
             &node->matmul.k_override};
@@ -4514,7 +4520,7 @@ static bool candidate_score_path_reaches_matmul(
 
 static bool candidate_probability_path_reaches_matmul(
     const nvk_execution_candidate *candidate, int tensor_index,
-    int score_matmul_index, unsigned int dropout_mul_count)
+    int score_matmul_index, unsigned int dropout_mul_count, size_t *matmul_index)
 {
     if (!candidate || tensor_index < 0 ||
         (size_t)tensor_index >= candidate->tensor_count ||
@@ -4525,8 +4531,10 @@ static bool candidate_probability_path_reaches_matmul(
         const nvk_graph_node *node = &candidate->nodes[node_index];
         if (node->view.op_kind == NVK_CUDNN_GRAPH_MATMUL &&
             (int)node_index != score_matmul_index &&
-            node->tensor_indices[NVK_CUDNN_GRAPH_X] == tensor_index)
+            node->tensor_indices[NVK_CUDNN_GRAPH_X] == tensor_index) {
+            *matmul_index = node_index;
             return true;
+        }
         if (node->view.op_kind != NVK_CUDNN_GRAPH_POINTWISE ||
             node->view.pointwise_mode != CUDNN_POINTWISE_MUL ||
             dropout_mul_count == 2)
@@ -4541,10 +4549,44 @@ static bool candidate_probability_path_reaches_matmul(
             continue;
         if (candidate_probability_path_reaches_matmul(
                 candidate, y_index, score_matmul_index,
-                dropout_mul_count + 1))
+                dropout_mul_count + 1, matmul_index))
             return true;
     }
     return false;
+}
+
+/* Only a proven QK^T -> row softmax -> PV chain may repeat contiguous
+ * groups of KV heads. Ordinary batched matmul still requires equal sizes
+ * or singleton broadcasting. Preserve all explicit scale/mask/stats nodes. */
+static void mark_grouped_attention(nvk_execution_candidate *candidate,
+                                   size_t score_index, size_t output_index)
+{
+    nvk_graph_node *score = &candidate->nodes[score_index];
+    nvk_graph_node *output = &candidate->nodes[output_index];
+    const int indices[] = {
+        score->tensor_indices[NVK_CUDNN_GRAPH_X], score->tensor_indices[NVK_CUDNN_GRAPH_W],
+        score->tensor_indices[NVK_CUDNN_GRAPH_Y], output->tensor_indices[NVK_CUDNN_GRAPH_X],
+        output->tensor_indices[NVK_CUDNN_GRAPH_W], output->tensor_indices[NVK_CUDNN_GRAPH_Y]
+    };
+    const int64_t *dims[6];
+    for (size_t i = 0; i < 6; ++i) {
+        if (indices[i] < 0 || (size_t)indices[i] >= candidate->tensor_count)
+            return;
+        const nvk_cudnn_tensor_view *tensor = &candidate->tensors[indices[i]].view;
+        if (tensor->rank != 4 || (i && tensor->dimensions[0] != dims[0][0]))
+            return;
+        dims[i] = tensor->dimensions;
+    }
+    const int64_t *q = dims[0], *kt = dims[1], *s = dims[2];
+    const int64_t *p = dims[3], *v = dims[4], *o = dims[5];
+    if (kt[1] <= 0 || v[1] <= 0 || q[1] <= 0 || q[1] % kt[1] || q[1] % v[1] ||
+        q[1] != s[1] || q[1] != p[1] || q[1] != o[1] ||
+        q[2] != s[2] || q[2] != p[2] || q[2] != o[2] ||
+        q[3] != kt[2] || kt[3] != s[3] || kt[3] != p[3] ||
+        kt[3] != v[2] || v[3] != o[3])
+        return;
+    score->grouped_attention = kt[1] > 1 && kt[1] < q[1];
+    output->grouped_attention = v[1] > 1 && v[1] < q[1];
 }
 
 static void mark_attention_softmax_pointwise(
@@ -4552,6 +4594,27 @@ static void mark_attention_softmax_pointwise(
 {
     if (!candidate || !edges)
         return;
+    /* Newer Frontend graphs use one SOFTMAX descriptor. Older graphs
+     * expose MAX, SUB, EXP, SUM and DIV separately. Match both by tensor
+     * identity, independent of the descriptor list's order. */
+    for (size_t i = 0; i < candidate->node_count; ++i) {
+        const nvk_graph_node *node = &candidate->nodes[i];
+        if (node->view.op_kind != NVK_CUDNN_GRAPH_SOFTMAX_FORWARD)
+            continue;
+        const int x = node->tensor_indices[NVK_CUDNN_GRAPH_X];
+        const int y = node->tensor_indices[NVK_CUDNN_GRAPH_Y];
+        if (x < 0 || y < 0 || !candidate->tensors[x].view.is_virtual ||
+            !candidate->tensors[y].view.is_virtual ||
+            !candidate_tensor_dimensions_equal(&candidate->tensors[x], &candidate->tensors[y]))
+            continue;
+        int score_matmul = -1;
+        size_t output_matmul;
+        if (candidate_score_path_reaches_matmul(
+                candidate, x, &candidate->tensors[x], 0, &score_matmul) &&
+            candidate_probability_path_reaches_matmul(
+                candidate, y, score_matmul, 0, &output_matmul))
+            mark_grouped_attention(candidate, (size_t)score_matmul, output_matmul);
+    }
     for (size_t max_index = 0; max_index < candidate->node_count;
          ++max_index) {
         nvk_graph_node *max_node = &candidate->nodes[max_index];
@@ -4644,11 +4707,13 @@ static void mark_attention_softmax_pointwise(
                 continue;
 
             int score_matmul_index = -1;
+            size_t output_matmul_index;
             if (!candidate_score_path_reaches_matmul(
                     candidate, score_index, score, 0, &score_matmul_index) ||
                 !candidate_probability_path_reaches_matmul(
-                    candidate, div_output_index, score_matmul_index, 0))
+                    candidate, div_output_index, score_matmul_index, 0, &output_matmul_index))
                 continue;
+            mark_grouped_attention(candidate, (size_t)score_matmul_index, output_matmul_index);
             sub->view.pointwise_safe_softmax = true;
             div->view.pointwise_safe_softmax = true;
         }
@@ -5144,7 +5209,7 @@ static cudnnStatus_t build_graph(cudnnBackendDescriptor_t descriptor,
         else if (node->view.op_kind == NVK_CUDNN_GRAPH_SOFTMAX_FORWARD)
             status = validate_softmax_forward_node(&node->view);
         else if (node->view.op_kind == NVK_CUDNN_GRAPH_MATMUL)
-            status = validate_matmul_node(&node->view);
+            status = validate_matmul_node(&node->view, node->grouped_attention);
         else if (node->view.op_kind == NVK_CUDNN_GRAPH_REDUCTION)
             status = validate_reduction_node(&node->view);
         else if (node->view.op_kind == NVK_CUDNN_GRAPH_BATCHNORM_INFERENCE ||

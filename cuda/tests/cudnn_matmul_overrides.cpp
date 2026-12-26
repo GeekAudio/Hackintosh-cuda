@@ -418,7 +418,13 @@ std::unique_ptr<MatmulGraph> build_graph(cudnnHandle_t handle, GraphSpec spec) {
                   CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &operation);
     set_attribute(operation_graph, CUDNN_ATTR_OPERATIONGRAPH_HANDLE,
                   CUDNN_TYPE_HANDLE, 1, &handle);
-    check(cudnnBackendFinalize(operation_graph), "finalize operation graph");
+    auto status = cudnnBackendFinalize(operation_graph);
+    if (!spec.mask) {
+        if (status != CUDNN_STATUS_BAD_PARAM_SHAPE_MISMATCH)
+            throw Failure("standalone 4:2 MATMUL must reject non-broadcast batch dimensions");
+        return nullptr;
+    }
+    check(status, "finalize operation graph");
 
     auto engine = arena.create(CUDNN_BACKEND_ENGINE_DESCRIPTOR);
     int64_t global_index = 0;
@@ -755,6 +761,8 @@ int run() {
         host.set_epoch(0);
         DeviceStorage device(host);
 
+        build_graph(handle, GraphSpec{});
+        std::puts("PASS standalone MATMUL rejects grouped heads outside attention without overrides");
         run_independent_override(handle, host, device, kLengthM, "M");
         run_independent_override(handle, host, device, kLengthN, "N");
         run_independent_override(handle, host, device, kLengthK, "K");

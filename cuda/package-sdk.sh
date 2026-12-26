@@ -410,6 +410,7 @@ required_build_files=(
     cuda_arrays_ptds
     graph_upload
     graph_upload_ptds
+    graph_replay_timing
     context_events
     context_events_ptds
     graph_symbols
@@ -1025,6 +1026,7 @@ copy_source cuda/tests/driver_unified_copy.c tests/driver_unified_copy.c
 copy_source cuda/tests/batch_copy.c tests/batch_copy.c
 copy_source cuda/tests/cuda_arrays.c tests/cuda_arrays.c
 copy_source cuda/tests/graph_upload.c tests/graph_upload.c
+copy_source cuda/tests/graph_replay_timing.c tests/graph_replay_timing.c
 copy_source cuda/tests/context_events.c tests/context_events.c
 copy_source cuda/tests/sparse_arrays.c tests/sparse_arrays.c
 copy_source cuda/tests/mipmapped_arrays.c tests/mipmapped_arrays.c
@@ -1083,7 +1085,7 @@ for script in build-kernel.sh build-host-slice.sh build-jiterator.sh; do
 done
 for file in README.md CMakeLists.txt link_probe.cpp vector_add.cu stage-toolkit.py \
     nvk-cuda-toolkit.cmake nvk-clang-cuda-rules.cmake pytorch_python_smoke.py \
-    pytorch_batchnorm_training.py pytorch_cublas_batched.py pytorch_fp8_sdpa.py pytorch_native_sdpa.py \
+    pytorch_batchnorm_training.py pytorch_cublas_batched.py pytorch_fp8_sdpa.py pytorch_native_sdpa.py pytorch_graph_upload.py \
     cmake-4.5.1-darwin-cuda.patch pytorch-v2.8.0-darwin-cuda.patch \
     pytorch_tensorbase_abi_probe.cu cutlass-ad7b2f5-darwin-libcxx.patch \
     pytorch-v2.8.0-nvk-sm86-only.patch pytorch-v2.8.0-nvk-bf16-batchnorm.patch \
@@ -3706,6 +3708,7 @@ for relative_file in \
     bin/cuda_arrays_ptds \
     bin/graph_upload \
     bin/graph_upload_ptds \
+    bin/graph_replay_timing \
     bin/context_events \
     bin/context_events_ptds \
     bin/graph_symbols \
@@ -4311,6 +4314,7 @@ for relative_file in \
     tests/batch_copy.c \
     tests/cuda_arrays.c \
     tests/graph_upload.c \
+    tests/graph_replay_timing.c \
     tests/context_events.c \
     tests/sparse_arrays.c \
     tests/mipmapped_arrays.c \
@@ -4776,6 +4780,7 @@ for relative_file in \
     tests/pytorch-toolchain/pytorch_python_smoke.py \
     tests/pytorch-toolchain/pytorch_batchnorm_training.py \
     tests/pytorch-toolchain/pytorch_native_sdpa.py \
+    tests/pytorch-toolchain/pytorch_graph_upload.py \
     tests/pytorch-toolchain/pytorch_fp8_sdpa.py \
     tests/pytorch-toolchain/pytorch_fp8_attention_block.py \
     experiments/QWEN3-HF-PRETRAINED-ACCEPTANCE.md \

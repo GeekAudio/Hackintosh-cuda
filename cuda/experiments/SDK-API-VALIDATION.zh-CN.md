@@ -320,6 +320,13 @@ NVIDIA 释放一些带有弱 ELF 绑定功能的即时内核条目。在连接�
 
 运行 `bin/graph_upload cuda/kernels/vector_add.sm_86.cubin`，再使用 `bin/graph_upload_ptds` 复测。设置 `NVK_CUDA_TRACE_GRAPH_UPLOAD=1` 可以分别记录内核预录和提交。
 
+<a id="uploaded-pytorch-attention-graphs"></a>
+### PyTorch 注意力图上传
+
+在 Intel macOS 和 RTX 3080 上，[PyTorch 图上传客户端](../tests/pytorch-toolchain/pytorch_graph_upload.py) 使用 FP16 和 BF16，分别验证查询头与键值头为 16/8 和 8/2 的两种配置。四组用例都捕获了 cuDNN 注意力、投影和 ReLU，每组更换输入后重放四次。合计 2,048 个结果与 GPU 直接执行完全一致。独立的 CPU FP32 参考计算显式展开键值头并核验投影结果。另一个 Frontend 测试使用单个 Softmax 描述符和两个批次，检查 4/2 个头、5 个查询位置、64 个键以及输出统计量。未提供长度覆盖参数的独立 4/2 批量矩阵乘法仍会报告形状不匹配。
+
+[图上传回归测试](../tests/graph_upload.c) 分别通过库和函数接口调节动态共享内存上限。测试确认重放被拒绝时，前序复制的目标保持不变。恢复上限后可以重新执行，卸载库后旧实例失效。
+
 <a id="context-events-and-stream-callbacks"></a>
 ### 上下文事件与流回调
 

@@ -156,6 +156,14 @@ if (status == cudaSuccess) {
 
 [Driver 图接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__GRAPH.html) · [Runtime 图接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__GRAPH.html) · [GPU 测试](../tests/graph_upload.c)
 
+模块和函数配置保持不变时，已上传的内核组会复用校验结果。模块卸载或动态共享内存上限变化后，重放前会重新检查。复制、事件和内存分配节点仍会单独预检。预检失败时，本次启动中排在前面的节点也不会提交。
+
+在解压后的 SDK 根目录执行以下命令，对比普通重放和预上传后的重放。每组对照使用相同的流和缓冲区，交替执行两条路径。CSV 中的时间为每批次内单次启动的平均微秒数。提交耗时包含队列繁忙时的等待，总耗时还包含最后一次流同步。两者均不计入初始化、上传、预热和结果核验。
+
+```sh
+./bin/graph_replay_timing ./cuda/kernels/vector_add.sm_86.cubin > replay.csv
+```
+
 <a id="pointer-queries-and-synchronous-copies"></a>
 ### 指针查询与同步复制
 
@@ -310,6 +318,8 @@ v7 前向和后向算法查询返回一个决定因素 FMA 每个方向的候选
 
 <a id="cudnn-scaled-dot-product-attention"></a>
 ### cuDNN 缩放点积注意力
+
+组合式分组查询注意力可以保留 K 和 V 的原始头数。执行计划会识别两次矩阵乘法之间的 Softmax 描述符，也能识别由逐行归约和逐元素操作组成的 Softmax。GPU 将连续的一组查询头映射到对应的键值头。查询头数须能被键头数和值头数整除，批次、序列长度和矩阵乘法的内积维度须匹配。独立矩阵乘法仍使用常规广播规则。参见 [PyTorch 重放及 Qwen3 验证](QWEN3-HF-PRETRAINED-ACCEPTANCE.md)。
 
 Unified SDPA 的前向计算支持 FP32、FP16 和 BF16 张量，统一用 FP32 累加。它支持连续缓存、分组查询注意力、以设备序列长度控制的 padding、左上或右下对齐的因果掩码和滑动窗口、主机或设备端缩放系数，以及 FP32 softmax 统计量。Backend 反向描述符读取保存的 O 和自然对数 LSE，计算 dQ、dK 和 dV。前向和反向运算均在句柄所选的流上执行，并支持 CUDA Graph 捕获。
 

@@ -127,8 +127,9 @@ def check_model_state_device(model, expected_device, expected_dtype):
     return parameter_count
 
 
-def verify_cudnn_attention_dispatch(profiler, config, prompt_length, generated_count):
-    """Require every Qwen3 attention call to use the fused cuDNN SDPA operator."""
+def verify_cudnn_attention_dispatch(profiler, config, prompt_length, generated_count,
+                                    native_gqa=False):
+    """Check cuDNN dispatch, sequence lengths and optional unexpanded KV heads."""
     dispatch_events = []
     for event in profiler.events():
         name = getattr(event, "key", None) or getattr(event, "name", "")
@@ -174,6 +175,10 @@ def verify_cudnn_attention_dispatch(profiler, config, prompt_length, generated_c
             f"K/V shapes differ in cuDNN call {index + 1}: "
             f"K={key_shape}, V={value_shape}",
         )
+        if native_gqa:
+            require(int(query_shape[-3]) == config.num_attention_heads and
+                    int(key_shape[-3]) == config.num_key_value_heads,
+                    f"expected native grouped heads in call {index + 1}, got {shapes[:3]}")
         query_length = int(query_shape[-2])
         kv_length = int(key_shape[-2])
         if query_length == prompt_length and kv_length == prompt_length:
@@ -217,14 +222,38 @@ def verify_cudnn_attention_dispatch(profiler, config, prompt_length, generated_c
     }
 
 
+def native_gqa_attention(module, query, key, value, attention_mask, dropout=0.0,
+                         scaling=None, is_causal=None, **kwargs):
+    """Keep the original KV head count for the local Qwen3 inference check."""
+    require(not module.training and dropout == 0 and not kwargs.get("sliding_window"),
+            "native GQA check requires full attention in inference mode")
+    require(query.shape[1] > key.shape[1] and query.shape[1] % key.shape[1] == 0 and
+            key.shape == value.shape, "expected grouped Qwen3 attention heads")
+    if is_causal is None:
+        is_causal = module.is_causal and query.shape[-2] > 1 and attention_mask is None
+    if attention_mask is not None:
+        attention_mask = attention_mask[..., :key.shape[-2]]
+    result = torch.nn.functional.scaled_dot_product_attention(
+        query.contiguous(), key.contiguous(), value.contiguous(), attn_mask=attention_mask,
+        scale=scaling, is_causal=is_causal, enable_gqa=True)
+    return result.transpose(1, 2).contiguous(), None
+
+
 def run_device(tokenizer, model_path, config, encoded_prompt, device, dtype, token_limit,
                attention_backend="auto"):
+    native_gqa = device.type == "cuda" and attention_backend == "cudnn-gqa"
+    attention = "sdpa"
+    if native_gqa:
+        from transformers import AttentionInterface, AttentionMaskInterface
+        attention = "nvk_qwen3_gqa"
+        AttentionInterface.register(attention, native_gqa_attention)
+        AttentionMaskInterface.register(attention, AttentionMaskInterface()["sdpa"])
     model = AutoModelForCausalLM.from_pretrained(
         model_path,
         local_files_only=True,
         trust_remote_code=False,
         torch_dtype=dtype,
-        attn_implementation="sdpa",
+        attn_implementation=attention,
     )
     model.to(device=device)
     model.eval()
@@ -256,7 +285,7 @@ def run_device(tokenizer, model_path, config, encoded_prompt, device, dtype, tok
     }
     attention_profiler = None
     with torch.inference_mode(), ExitStack() as contexts:
-        if device.type == "cuda" and attention_backend == "cudnn":
+        if device.type == "cuda" and attention_backend in ("cudnn", "cudnn-gqa"):
             try:
                 from torch.nn.attention import SDPBackend, sdpa_kernel
             except ImportError as error:
@@ -295,6 +324,7 @@ def run_device(tokenizer, model_path, config, encoded_prompt, device, dtype, tok
             config,
             prompt_length,
             int(generated_ids.shape[1]),
+            native_gqa=native_gqa,
         )
     expected_cache_length = prompt_length + generated_ids.shape[1] - 1
     expected_cache_shape = (
@@ -416,8 +446,8 @@ def main():
                         help="post-run minimum token-count gate; natural EOS remains enabled")
     parser.add_argument("--device", default="cuda:0",
                         help="CUDA device for FP16 inference, such as cuda:0")
-    parser.add_argument("--attention-backend", choices=("auto", "cudnn"), default="auto",
-                        help="SDPA backend; cudnn forces CUDNN_ATTENTION on CUDA (default: auto)")
+    parser.add_argument("--attention-backend", choices=("auto", "cudnn", "cudnn-gqa"), default="auto",
+                        help="Force cuDNN with cudnn, or also retain grouped KV heads with cudnn-gqa")
     parser.add_argument("--max-relative-logit-rmse", type=float, default=0.015)
     parser.add_argument("--min-logit-cosine", type=float, default=0.9999)
     args = parser.parse_args()
@@ -495,6 +525,9 @@ def main():
     )
     if cuda_result["attention"] is not None:
         attention = cuda_result["attention"]
+        if args.attention_backend == "cudnn-gqa":
+            print(f"PASS native grouped attention Q heads={config.num_attention_heads}, "
+                  f"KV heads={config.num_key_value_heads}, calls={attention['operator_calls']}")
         print(
             f"PASS CUDA attention operator={attention['operator']}; "
             f"layers={attention['layer_count']}; "

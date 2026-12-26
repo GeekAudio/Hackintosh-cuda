@@ -194,6 +194,28 @@ In forced cuDNN mode, a CPU-activity profiler with `record_shapes=True` records 
 
 强制 cuDNN 模式使用 `record_shapes=True` 的 CPU activity profiler，记录 PyTorch ATen SDPA 分派事件及 Q/K/V 形状。客户端要求每层 attention 都调用 cuDNN fused operator：prefill 的 Q/KV 长度均为 `prompt`；随后每个缓存解码长度每层调用一次，Q 长度为 1，KV 长度从 `prompt + 1` 增至 `prompt + generated_tokens - 1`。客户端会拒绝 math 或其他 SDPA backend，并打印算子、各阶段调用数及 KV 长度。CPU activity profiler 用于识别分派和形状，不提供 CUDA kernel 耗时轨迹。
 
+### Keep grouped KV heads on the GPU / 在 GPU 上保留分组的键值头
+
+With the same PyTorch build and Transformers 4.53.3, choose `cudnn-gqa` to pass 16 query heads and 8 key/value heads to cuDNN. This client registers a separate attention function and uses the standard SDPA mask builder. It checks every profiler event for the original head counts, prompt length and cache growth. The CPU reference and the default `auto` and `cudnn` paths are unchanged. This mode targets full attention with zero dropout during inference.
+
+使用相同的 PyTorch 构建和 Transformers 4.53.3 时，选择 `cudnn-gqa` 可直接向 cuDNN 传入 16 个查询头和 8 个键值头。客户端另行注册注意力函数，沿用标准 SDPA 掩码生成方式，并逐次检查性能分析事件中的头数、提示词长度和缓存增长情况。CPU 参考路径以及原有的 `auto` 和 `cudnn` 路径保持不变。此模式用于推理时的全注意力，要求关闭 dropout。
+
+~~~sh
+env NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
+  HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+  python3.12 "$CLIENTS/pytorch_qwen3_pretrained.py" --model "$MODEL_DIR" \
+    --attention-backend cudnn-gqa --new-tokens 3 --require-new-tokens 2
+~~~
+
+To test an uploaded PyTorch graph independently of the model, run the following client. It captures grouped attention, matrix multiplication and ReLU, changes inputs on a producer stream, and compares each replay with direct GPU execution and an independent CPU FP32 calculation. The probe requires `torch.cuda.CUDAGraph(keep_graph=True)` and `raw_cuda_graph()`.
+
+如需单独验证 PyTorch 图上传，可运行下方客户端，无需模型权重。它会捕获分组注意力、矩阵乘法和 ReLU，在生产流上更换输入，然后逐次对比图重放、GPU 直接执行及独立的 CPU FP32 计算结果。需要 PyTorch 提供 `torch.cuda.CUDAGraph(keep_graph=True)` 和 `raw_cuda_graph()`。
+
+~~~sh
+env NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
+  python3.12 "$CLIENTS/pytorch_graph_upload.py" --sdk "$SDK_ROOT"
+~~~
+
 ## 5. Acceptance and RTX 3080 record / 验收标准与 RTX 3080 记录
 
 The pretrained client asserts the full pinned config and 596,049,920 parameters on each device. Every model parameter, buffer, input, output, and KV tensor must stay on the expected device. KV count is 2 × 28 = 56; each tensor must have shape (batch, 8, prompt_tokens + generated_tokens - 1, 128). CPU/GPU token IDs and decoded text must match; raw logits must be finite with relative RMSE ≤ 0.015 and cosine ≥ 0.9999 per generated step.
