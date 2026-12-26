@@ -86,6 +86,18 @@ Pinned architecture: Qwen3ForCausalLM, hidden/intermediate sizes 1024/3072, 28 l
 
 ## 3. Select one renderer / 选择一种渲染器
 
+### SDK with bundled NVK / 使用内置 NVK 的 SDK
+
+For the `-nvk-large-cubin.tar.gz` variant, run the check below and proceed directly to section 4. Leave `CUDA_VK_ICD_LIBRARY` unset. The loader locates the renderer relative to the SDK's Driver library. PyTorch and the model are separate. The other two choices below are for SDKs without this renderer or for a deliberate comparison.
+
+使用 `-nvk-large-cubin.tar.gz` 版本时，运行以下检查后直接进入第 4 节。保持 `CUDA_VK_ICD_LIBRARY` 未设置，加载器会相对 SDK 的 Driver 库定位渲染器。PyTorch 和模型需要单独准备。下方另外两种方式供未内置此渲染器的 SDK 或对照测试使用。
+
+~~~sh
+unset CUDA_VK_ICD_LIBRARY
+grep -Fx 'renderer=Hackintosh-cuda-NVK-large-cubin' "$SDK_ROOT/VERSION" &&
+  python3 "$SDK_ROOT/tests/sdk_renderer.py"
+~~~
+
 ### System NVK with rebuilt sm_86 kernels / 系统 NVK 与重新编译的 sm_86 内核
 
 Build the SDK tools before compiling the PyTorch CUDA objects. Use the matching `ptxjit` for all sm_86 objects with device entries, keep the default position-independent calls enabled and relink `libtorch_cuda.dylib`. Select the matching PyTorch library directory in `TORCH_RUNTIME_LIBS`. A cached cubin bypasses the PTX local/shared address conversion. Changing only the host libraries leaves old cubins intact.
@@ -96,7 +108,8 @@ Build the SDK tools before compiling the PyTorch CUDA objects. Use the matching 
 RENDERER=/Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib
 test -r "$RENDERER"
 shasum -a 256 "$RENDERER"
-CUDA_VK_ICD_LIBRARY="$RENDERER" "$SDK_ROOT/bin/generic_address_spaces" \
+export CUDA_VK_ICD_LIBRARY="$RENDERER"
+"$SDK_ROOT/bin/generic_address_spaces" \
   "$SDK_ROOT/cuda/kernels/generic_address_spaces.sm_86.cubin" both
 ~~~
 
@@ -127,11 +140,12 @@ printf '%s  %s\n' '54fb8911dd66510b84292792aabccd78a877f8bb1fda5b0604a4caea0f9cc
 codesign --verify --strict "$RENDERER"
 lipo -info "$RENDERER"
 otool -D "$RENDERER"
+export CUDA_VK_ICD_LIBRARY="$RENDERER"
 ~~~
 
-The member is Mach-O x86_64 with install name @rpath/libvulkan_nouveau.dylib. Keep it local; do not install it system-wide. Pass CUDA_VK_ICD_LIBRARY only to each test process.
+The member is Mach-O x86_64 with install name @rpath/libvulkan_nouveau.dylib. Use the override only in the test shell. Run `unset CUDA_VK_ICD_LIBRARY` after testing.
 
-成员为 Mach-O x86_64，install name 是 @rpath/libvulkan_nouveau.dylib。仅保存在本地，不要全局安装；每条测试命令单独传入 CUDA_VK_ICD_LIBRARY。
+该文件为 Mach-O x86_64，安装名为 @rpath/libvulkan_nouveau.dylib。只在测试终端使用此设置，完成后执行 `unset CUDA_VK_ICD_LIBRARY`。
 
 ## 4. Run both clients / 运行两个客户端
 
@@ -140,11 +154,11 @@ The local runtime must expose the matching SDK and PyTorch dylibs. Both commands
 本地运行环境需能找到匹配的 SDK 和 PyTorch dylib。两条命令均设置 NVK CUDA VA guard 0x200000000:0x1000000000。预训练推理比较 CPU FP32 与 CUDA FP16；seeded 命令显式选择 FP16。
 
 ~~~sh
-env CUDA_VK_ICD_LIBRARY="$RENDERER" NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
+env NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
   HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
   python3.12 "$CLIENTS/pytorch_qwen3_inference.py" --dtype fp16
 
-env CUDA_VK_ICD_LIBRARY="$RENDERER" NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
+env NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
   HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
   python3.12 "$CLIENTS/pytorch_qwen3_pretrained.py" --model "$MODEL_DIR"
 ~~~
@@ -154,7 +168,7 @@ The pretrained client uses the real chat template with enable_thinking=False and
 预训练客户端使用真实 chat template 并设置 enable_thinking=False，保留自然 EOS。短输出会正常报告。可选 --require-new-tokens N 在 EOS 后检查数量，不干预生成。六 token 示例：
 
 ~~~sh
-env CUDA_VK_ICD_LIBRARY="$RENDERER" NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
+env NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
   HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
   python3.12 "$CLIENTS/pytorch_qwen3_pretrained.py" --model "$MODEL_DIR" \
     --prompt '请用中文写一句完整的话，说明为什么天空看起来是蓝色的。' \
@@ -168,7 +182,7 @@ Run this only with the opt-in PyTorch build above. The client leaves the CPU FP3
 仅使用上述 opt-in PyTorch 构建运行此命令。客户端的 CPU FP32 参考路径保持原样，只在 CUDA 生成阶段使用 `sdpa_kernel([SDPBackend.CUDNN_ATTENTION])`；未启用其他 backend，因此 cuDNN 选择失败时会直接报错，不会回退到 math attention。自然 EOS 行为不变。下面的六 token 门槛会在模型提前生成 EOS 时使命令失败，以便验证多个解码步骤。
 
 ~~~sh
-env CUDA_VK_ICD_LIBRARY="$RENDERER" NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
+env NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
   HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
   python3.12 "$CLIENTS/pytorch_qwen3_pretrained.py" --model "$MODEL_DIR" \
     --attention-backend cudnn \
@@ -193,13 +207,13 @@ The following two requests extend the short English and Chinese checks with a na
 以下两组请求在中英文短测之外增加自然结束和连续 64 个 token 的解码。最低长度只在生成后检查，不会抑制 EOS。
 
 ~~~sh
-env CUDA_VK_ICD_LIBRARY="$RENDERER" NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
+env NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
   HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
   python3.12 "$CLIENTS/pytorch_qwen3_pretrained.py" --model "$MODEL_DIR" \
     --attention-backend cudnn --new-tokens 32 --require-new-tokens 16 \
     --prompt '请用中文写一句完整的话，说明为什么天空看起来是蓝色的。'
 
-env CUDA_VK_ICD_LIBRARY="$RENDERER" NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
+env NVK_CUDA_VA_GUARD_RANGE=0x200000000:0x1000000000 \
   HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
   python3.12 "$CLIENTS/pytorch_qwen3_pretrained.py" --model "$MODEL_DIR" \
     --attention-backend cudnn --new-tokens 64 --require-new-tokens 64 \

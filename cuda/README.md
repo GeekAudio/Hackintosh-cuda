@@ -83,3 +83,5 @@ archive and run a full model before publishing it.
 `package-sdk.sh` assembles the developer SDK used as a build and regression
 input. Its experimental recipes are indexed in the
 [developer regression record](experiments/SDK-REGRESSION.txt).
+For precompiled PyTorch modules, the [large-cubin SDK build](experiments/SDK-GUIDE.md#bundle-nvk-for-precompiled-pytorch-modules)
+keeps the compatible NVK renderer inside the SDK and leaves the system installation unchanged.

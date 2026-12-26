@@ -15,8 +15,9 @@ SDK 的 CUDA 所有者线程上，CUDA 12.9 每线程默认流 ABI 支持已实�
 流查询和启动路径。
 
 该 SDK 用于运行兼容 NVIDIA sm_86 cubin 的原生 x86_64 macOS 主机程序。GPU 后端为
-原生 NVIDIA NVK Vulkan ICD。包内渲染器可能为自建 NVK，也可能为单独标识的官方
-NullMoth v3.1 二进制。包中不包含 NVCC、NVIDIA CUDA 驱动库或模型。
+原生 NVIDIA NVK Vulkan ICD。渲染器版本见 VERSION。对于内置大模块支持的 SDK，
+运行 python3 tests/sdk_renderer.py 验证自动加载。配置 clang 和 NVK_CUDA_NVJITLINK 后，
+可加上 --external-call --module-globals。包中不包含 NVCC、NVIDIA CUDA 驱动库或模型。
 NVRTC 适配层从用户缓存加载匹配的 NVIDIA 12.9.86 Linux x86_64 NVRTC 库，
 nvJitLink 同样从经过核验的用户缓存使用匹配的外部 NVIDIA 12.9.86 链接器。
 这些 NVIDIA 编译器二进制随缓存单独取得。

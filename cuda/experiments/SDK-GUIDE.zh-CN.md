@@ -14,16 +14,16 @@ API范围、硬件证据和现行验证限额见[COMPATIBILITY 时间](SDK-API-V
 测试镜像盖 CUDA 图节点除去和可执行儿童替换，实数和复数的Cholesky,以及 PyTorch CUDA 汇编和 cuDNN 发现 cuDNN 9.28.1 兼容库涵盖选定的遗留和后端 C 操作。 PyTorch 2.8 Python 扩展初始化 RTX 3080 执行 CUDA 矢量算术、 元素自动分析、 跨流事件测试、 图回放、 经典 cuBLAS 选择了两个主机线索的矩阵产品和梯度，实数和复数的 LU 解决方案和梯度 SVD 路径和 FP32 cuDNN 进化训练。 使用兼容矩阵检查框架覆盖范围。
 
 <a id="requirements"></a>
-## 所需经费
+## 环境要求
 
-- 英特尔 x86-64 macOS 带有 Xcode 命令行工具。
-- HighDelay/GeekAudio NVK驱动器和兼容的NVIDIA GPU。 RTX 3080/GA102 `sm_86`是测试配置。
-- Khronos Vulkan - 头，默认可在 `~/Vulkan-Headers/include` 处获取。 需要时设置 `VULKAN_HEADERS` 到另一个取出。
-- 对于包含的二进制装置，不需要CUDA工具包。设备镜像是预先建造的，目标为`sm_86`。
+- 运行 macOS 的 Intel x86-64 电脑，已安装 Xcode 命令行工具。
+- HighDelay/GeekAudio NVK 驱动及兼容的 NVIDIA 显卡。实测显卡为 RTX 3080 / GA102 `sm_86`。
+- 构建时需要 Khronos Vulkan-Headers。默认路径为 `~/Vulkan-Headers/include`，也可通过 `VULKAN_HEADERS` 指定其他目录。
+- 包内测试使用预编译的 `sm_86` 设备镜像，运行这些镜像无需安装 CUDA Toolkit。
 
-SDK 在调用过程中加载其可选的 `renderer/libvulkan_nouveau.dylib`。 没有该文件，SDKs 使用 `/Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib`。 设置 `CUDA_VK_ICD_LIBRARY` 绝对的 dilib 路径以覆盖任意选择。 Vulkan 执行必须暴露 NVIDIA 设备、 缓冲设备地址和 `VK_NVX_binary_import`。
+SDK 在调用进程中优先加载包内的 `renderer/libvulkan_nouveau.dylib`。如果包内没有该文件，则使用 `/Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib`。将 `CUDA_VK_ICD_LIBRARY` 设为动态库的绝对路径，可以覆盖自动选择。Vulkan 实现须能识别 NVIDIA 设备，并支持缓冲区设备地址和 `VK_NVX_binary_import`。
 
-CUDA 模块- 全球地址和符号副本需要 NVK 模块- 全球桥。 [制造者补丁](../renderer/nvk-module-globals.patch) 适用于 `ba557f12bf1d53748a5167f1bdc46b970c906e74` 上的 HighDelay / nvidia- macos- driver- nvk。 从驱动器检查中构建它，然后在运行 [设备- 全球回归](../tests/device_globals/README.md) 时选择生成器。
+查询 CUDA 模块全局变量地址和按符号复制数据，需要 NVK 提供模块全局变量接口。内置大模块支持的 SDK 包含该接口。自行构建时，可在 HighDelay/nvidia-macos-driver-nvk 的 `ba557f12bf1d53748a5167f1bdc46b970c906e74` 版本上应用[渲染器补丁](../renderer/nvk-module-globals.patch)，然后使用构建出的渲染器运行[设备全局变量回归测试](../tests/device_globals/README.zh-CN.md)。
 
 针对 sm_86，SDK 编译工具会把通用地址与局部内存、线程块共享内存之间的 [PTX `cvta` 转换](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-cvta) 编译为使用 NVK 地址窗口基址的加减运算。即使实测的系统渲染器未初始化 CUDA 窗口常量，也能正确访问这两类内存。工具不会改写现有 cubin。依赖这些常量的旧镜像需要从 PTX 重新构建。模块全局变量仍需独立的渲染器支持。
 
@@ -38,10 +38,24 @@ make -C cuda probe
 make -C cuda test
 ```
 
-构建目录默认为 `cuda/build`; 以 `OUT=...` 覆盖它。 `probe` 报告了检测到的设备。 `test` 运行矢量、 GEMM、 Runtime 启动配置、 函数资源、 cuBLAS / cuBLASLt、 cuDNN、 无音波- 模里、 cuFFT、 cuSOLVER、 cubin/fatbin/PTX-loading 和 Clang 主机启动检查，并要求 NVK 驱动器和 GPU。cuBLAS、cuBLASLt、cuDNN、cuFFT和cuSOLVER库在默认情况下发现它们与SDK相比的捆绑式CUBIN装置。 当将镜像储存到别处时，这些路径被`NVK_CUDA_GEMM_CUBIN`、`NVK_CUBLASLT_GEMM_CUBIN`、`NVK_CUDNN_CUBIN`、`NVK_CUFFT_CUBIN`、`NVK_CUSOLVER_CUBIN`(Cholesky)或`NVK_CUSOLVER_LU_CUBIN`所覆盖。
+默认构建目录为 `cuda/build`，也可通过 `OUT=...` 修改。`probe` 报告检测到的设备。`test` 需要可用的 NVK 驱动和 GPU，会检查向量运算、GEMM、Runtime 启动参数、函数资源、cuBLAS、cuBLASLt、cuDNN、异步内存操作、cuFFT、cuSOLVER、cubin、fatbin 和 PTX 加载，以及 Clang 生成的主机启动代码。各计算库默认从 SDK 的相对路径加载预编译内核。如需从其他目录加载，可设置 `NVK_CUDA_GEMM_CUBIN`、`NVK_CUBLASLT_GEMM_CUBIN`、`NVK_CUDNN_CUBIN`、`NVK_CUFFT_CUBIN`、`NVK_CUSOLVER_CUBIN`（Cholesky）或 `NVK_CUSOLVER_LU_CUBIN`。
+
+<a id="bundle-nvk-for-precompiled-pytorch-modules"></a>
+### 为预编译的 PyTorch 模块打包 NVK
+
+在 Intel Mac 上使用 `sm_86` SDK 时，请准备原始 [v0.2.3 压缩包](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.3/Hackintosh-cuda-v0.2.3.zip) 和 [warmup v4 压缩包](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/rtx5060-warmup-test-v4/Hackintosh-cuda-v0.2.3-RTX5060-warmup-test-v4.zip)。完成 SDK 构建后，在仓库根目录执行以下命令。
+
+```sh
+bash cuda/package-sdk.sh --large-cubin-renderer \
+  Hackintosh-cuda-v0.2.3.zip Hackintosh-cuda-v0.2.3-RTX5060-warmup-test-v4.zip
+```
+
+该离线选项会校验两个 ZIP，保留 v4 NVK 库的原始签名，并用基础版本和节表补丁还原构建输入。CUDA 库和 GPU 内核来自本次 SDK 构建。生成的归档以 `-nvk-large-cubin.tar.gz` 结尾。省略渲染器选项时，SDK 继续使用系统 NVK。
+
+解压 SDK，进入根目录运行 `python3 tests/sdk_renderer.py`。测试会核对实际加载的库路径，导入含 5,282 个节的模块，并检查 GPU 计算结果、地址空间与上下文事件。已配置 clang 和 `NVK_CUDA_NVJITLINK` 时，可加上 `--external-call --module-globals` 检查跨模块调用与设备符号。PyTorch 和模型的独立准备步骤见 [Qwen3 推理指南](QWEN3-HF-PRETRAINED-ACCEPTANCE.md)。
 
 <a id="api-coverage"></a>
-## API覆盖率
+## API 覆盖范围
 
 CUPTI启动活动可通过`libcupti_nvk.dylib`和`libcupti.dylib`别名获得。 SDK 船舶本地活动标题。运行 `make -C cuda test-cupti-activity-gpu` 以检查 Runtime、 Driver 和 Kernel9 与选定 NVK 铸造者的相关性。 [支助CUPTI活动](SDK-API-VALIDATION.md#cupti-launch-activities)
 

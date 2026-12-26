@@ -32,7 +32,7 @@ matrix to check framework coverage.
 
 The SDK loads its optional `renderer/libvulkan_nouveau.dylib` in the calling process. SDKs without that file use `/Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib`. Set `CUDA_VK_ICD_LIBRARY` to an absolute dylib path to override either choice. The Vulkan implementation must expose an NVIDIA device, buffer device addresses, and `VK_NVX_binary_import`.
 
-CUDA module-global address and symbol copies require the NVK module-global bridge. The [renderer patch](../renderer/nvk-module-globals.patch) applies to HighDelay/nvidia-macos-driver-nvk at `ba557f12bf1d53748a5167f1bdc46b970c906e74`. Build it from that driver checkout, then select the resulting renderer when running the [device-global regressions](../tests/device_globals/README.md).
+CUDA module-global address and symbol copies require the NVK module-global bridge. The large-cubin SDK includes this bridge. For custom builds, the [renderer patch](../renderer/nvk-module-globals.patch) applies to HighDelay/nvidia-macos-driver-nvk at `ba557f12bf1d53748a5167f1bdc46b970c906e74`. Build it from that driver checkout, then select the resulting renderer when running the [device-global regressions](../tests/device_globals/README.md).
 
 On sm_86 the SDK compilers lower [PTX `cvta`](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-cvta) conversions between generic addresses and local or CTA shared memory to arithmetic using NVK's window bases. This works on the tested system renderer even when it leaves the CUDA window constants unset. Explicit device code in existing cubins is unchanged. Rebuild from PTX if an older image depends on those constants. This conversion does not provide the separate module-global bridge.
 
@@ -47,6 +47,19 @@ make -C cuda test
 ```
 
 The build directory defaults to `cuda/build`; override it with `OUT=...`. `probe` reports the detected device. `test` runs vector, GEMM, Runtime launch-configuration, function-resource, cuBLAS/cuBLASLt, cuDNN, asynchronous-memory, cuFFT, cuSOLVER, cubin/fatbin/PTX-loading, and Clang host-launch checks and requires the NVK driver and GPU. The cuBLAS, cuBLASLt, cuDNN, cuFFT, and cuSOLVER libraries find their bundled cubin fixtures relative to the SDK by default. Override those paths with `NVK_CUDA_GEMM_CUBIN`, `NVK_CUBLASLT_GEMM_CUBIN`, `NVK_CUDNN_CUBIN`, `NVK_CUFFT_CUBIN`, `NVK_CUSOLVER_CUBIN` (Cholesky), or `NVK_CUSOLVER_LU_CUBIN` when storing images elsewhere.
+
+### Bundle NVK for precompiled PyTorch modules
+
+For the Intel Mac `sm_86` SDK, obtain the original [v0.2.3 ZIP](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.3/Hackintosh-cuda-v0.2.3.zip) and [warmup v4 ZIP](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/rtx5060-warmup-test-v4/Hackintosh-cuda-v0.2.3-RTX5060-warmup-test-v4.zip). From the repository root, after building the SDK, run the following command.
+
+```sh
+bash cuda/package-sdk.sh --large-cubin-renderer \
+  Hackintosh-cuda-v0.2.3.zip Hackintosh-cuda-v0.2.3-RTX5060-warmup-test-v4.zip
+```
+
+This offline option verifies both ZIPs. It uses the signed NVK library from v4 and reconstructs its source inputs from the base release and the section-table patch. CUDA libraries and GPU kernels come from your current SDK build. The resulting archive ends in `-nvk-large-cubin.tar.gz`. Omitting renderer options retains the system NVK path.
+
+Extract the SDK, change to its root and run `python3 tests/sdk_renderer.py`. It checks the loaded library paths, imports a 5,282-section module, and verifies GPU results, address spaces and context events. With clang and `NVK_CUDA_NVJITLINK` configured, add `--external-call --module-globals` for cross-module calls and device symbols. See [Qwen3 inference](QWEN3-HF-PRETRAINED-ACCEPTANCE.md) for the separate PyTorch and model requirements.
 
 ## API coverage
 

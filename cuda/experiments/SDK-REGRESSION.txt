@@ -16,9 +16,10 @@ record nodes update CUDA events using GPU timestamps when timing is enabled.
 The CUDA 12.9 per-thread default-stream ABI covers the implemented copies,
 fills, stream queries and launch paths on the SDK's CUDA owner thread.
 It is for native x86_64 macOS host programs that load compatible NVIDIA sm_86 cubins. Its GPU
-backend is a native NVIDIA NVK Vulkan ICD. An SDK-local renderer may be a
-self-built NVK build or the separately identified official NullMoth v3.1
-binary. It is not an NVIDIA CUDA Toolkit and does not include NVCC, NVIDIA
+backend is a native NVIDIA NVK Vulkan ICD. Check VERSION for the selected
+renderer. For the large-cubin SDK, run python3 tests/sdk_renderer.py to
+verify automatic loading. Add --external-call --module-globals when clang
+and NVK_CUDA_NVJITLINK are configured. This SDK does not include NVCC, NVIDIA
 CUDA driver libraries, or a model. The NVRTC adapter loads matching NVIDIA
 12.9.86 Linux x86_64 NVRTC libraries from a user cache; it does not bundle
 those vendor binaries. The nvJitLink adapter likewise uses the matched

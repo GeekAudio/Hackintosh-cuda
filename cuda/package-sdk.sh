@@ -7,6 +7,8 @@ BUILD_DIR="$REPO_ROOT/cuda/build"
 OUTPUT_DIR="$REPO_ROOT/cuda/build/out"
 ALLOW_DIRTY=0
 RENDERER_ARCHIVE=
+LARGE_CUBIN_BASE=
+LARGE_CUBIN_OVERLAY=
 RENDERER_BUILD_DIR=
 RENDERER_PROVENANCE=
 RENDERER_SOURCE_DIR=
@@ -18,6 +20,7 @@ NAK_LICENSE_SHA256=344d0d185be8804581b98d3cabd08fb2361498e587120c9f2d2360b064c4a
 usage() {
     cat <<'EOF'
 Usage: cuda/package-sdk.sh [--build-dir DIR] [--output-dir DIR] [--allow-dirty]
+                           [--large-cubin-renderer V0.2.3.zip WARMUP-V4.zip]
                            [--renderer-archive NULLMOTH-3.1.tar.gz]
                            [--renderer-build-dir OUT --renderer-provenance FILE
                             [--renderer-source-dir DRIVER_CHECKOUT]]
@@ -26,6 +29,9 @@ Package an already-built x86_64 NVK CUDA compatibility SDK without building
 the driver, fetching tools, or running GPU tests. Dirty SDK inputs need the
 explicit --allow-dirty option and receive a unique dirty revision suffix.
 The optional renderer archive must be the verified NullMoth v3.1 release.
+The large-cubin option takes the original Hackintosh-cuda v0.2.3 ZIP and
+rtx5060-warmup-test-v4 ZIP. This selects only the compatible NVK renderer
+and its source records. Use a single renderer option per SDK.
 The self-built renderer form accepts a build/build_nvk.sh output directory
 and a local provenance file with exact binary hashes and hardware-test gates.
 Use --renderer-source-dir when the renderer was built from a separate checkout.
@@ -43,6 +49,16 @@ while (($#)); do
             (($# >= 2)) || { usage >&2; exit 2; }
             OUTPUT_DIR=$2
             shift 2
+            ;;
+        --large-cubin-renderer)
+            (($# >= 3)) || { usage >&2; exit 2; }
+            if [[ -n $LARGE_CUBIN_BASE || -z $2 || -z $3 ]]; then
+                printf 'package-sdk.sh: supply one pair of large-cubin ZIPs\n' >&2
+                exit 2
+            fi
+            LARGE_CUBIN_BASE=$2
+            LARGE_CUBIN_OVERLAY=$3
+            shift 3
             ;;
         --renderer-archive)
             (($# >= 2)) || { usage >&2; exit 2; }
@@ -96,6 +112,11 @@ while (($#)); do
     esac
 done
 
+if [[ -n $LARGE_CUBIN_BASE && ( -n $RENDERER_ARCHIVE || -n $RENDERER_BUILD_DIR ||
+                                -n $RENDERER_PROVENANCE || -n $RENDERER_SOURCE_DIR ) ]]; then
+    printf 'package-sdk.sh: --large-cubin-renderer conflicts with other renderer options\n' >&2
+    exit 2
+fi
 if [[ -n $RENDERER_ARCHIVE && ( -n $RENDERER_BUILD_DIR || -n $RENDERER_PROVENANCE ) ]]; then
     printf 'package-sdk.sh: upstream archive and self-built renderer options are mutually exclusive\n' >&2
     exit 2
@@ -277,6 +298,8 @@ fi
 
 if [[ -n $RENDERER_ARCHIVE ]]; then
     revision="${revision}-nvk3.1"
+elif [[ -n $LARGE_CUBIN_BASE ]]; then
+    revision="${revision}-nvk-large-cubin"
 elif [[ -n $RENDERER_BUILD_DIR ]]; then
     revision="${revision}-nvk-self-${self_renderer_sha256:0:8}"
 fi
@@ -632,6 +655,12 @@ cleanup() {
 trap cleanup EXIT
 
 package_root="$stage/$package_name"
+if [[ -n $LARGE_CUBIN_BASE ]]; then
+    mkdir -p "$package_root"
+    python3 "$SCRIPT_DIR/renderer/stage_large_cubin.py" \
+        "$LARGE_CUBIN_BASE" "$LARGE_CUBIN_OVERLAY" "$package_root/renderer" \
+        > "$stage/renderer-version" || fail 'could not stage the large-cubin renderer'
+fi
 mkdir -p \
     "$package_root/bin" \
     "$package_root/include" \
@@ -979,7 +1008,7 @@ copy_source cuda/tests/cuda_graph_memcpy_nodes.c tests/cuda_graph_memcpy_nodes.c
 copy_source cuda/tests/runtime_library.c tests/runtime_library.c
 copy_source cuda/tests/driver_copy3d.c tests/driver_copy3d.c
 copy_source cuda/tests/driver_copy2d.c tests/driver_copy2d.c
-for file in README.md device_globals_probe.ptx driver_device_globals.c runtime_device_globals.cu; do
+for file in README.md README.zh-CN.md device_globals_probe.ptx driver_device_globals.c runtime_device_globals.cu; do
     copy_source "cuda/tests/device_globals/$file" "tests/device_globals/$file"
 done
 for file in build_probe.sh build_driver_probe.sh; do
@@ -3379,6 +3408,8 @@ renderer=NullMoth-NVK-3.1
 renderer_sha256=$RENDERER_MEMBER_SHA256
 renderer_default=SDK-bundled
 EOF
+elif [[ -n $LARGE_CUBIN_BASE ]]; then
+    cat "$stage/renderer-version" >> "$package_root/VERSION"
 elif [[ -n $RENDERER_BUILD_DIR ]]; then
     cat >> "$package_root/VERSION" <<EOF
 renderer=self-built-NVK
@@ -3398,6 +3429,7 @@ copy_source cuda/experiments/SDK-REGRESSION.txt experiments/SDK-REGRESSION.txt
 copy_source cuda/experiments/SDK-REGRESSION.zh-CN.txt experiments/SDK-REGRESSION.zh-CN.txt
 copy_source cuda/experiments/QWEN3-HF-PRETRAINED-ACCEPTANCE.md experiments/QWEN3-HF-PRETRAINED-ACCEPTANCE.md
 copy_source cuda/tests/cuda_large_section_renderer_regression.py tests/cuda_large_section_renderer_regression.py
+copy_source cuda/tests/sdk_renderer.py tests/sdk_renderer.py
 copy_source cuda/renderer/nvk-large-cubin-sections.patch cuda/renderer/nvk-large-cubin-sections.patch
 copy_source cuda/renderer/README.md cuda/renderer/README.md
 cat > "$package_root/README.txt" <<'EOF'
@@ -4252,6 +4284,7 @@ for relative_file in \
     tests/driver_copy3d.c \
     tests/driver_copy2d.c \
     tests/device_globals/README.md \
+    tests/device_globals/README.zh-CN.md \
     tests/device_globals/device_globals_probe.ptx \
     tests/device_globals/driver_device_globals.c \
     tests/device_globals/runtime_device_globals.cu \
@@ -4731,6 +4764,7 @@ for relative_file in \
     tests/pytorch-toolchain/pytorch_fp8_attention_block.py \
     experiments/QWEN3-HF-PRETRAINED-ACCEPTANCE.md \
     tests/cuda_large_section_renderer_regression.py \
+    tests/sdk_renderer.py \
     cuda/renderer/nvk-large-cubin-sections.patch \
     cuda/renderer/README.md \
     tests/pytorch-toolchain/pytorch_qwen3_inference.py \
@@ -4860,6 +4894,23 @@ for relative_file in \
         fail "archive is missing required SDK input: $relative_file"
     fi
 done
+
+if [[ -n $LARGE_CUBIN_BASE ]]; then
+    for relative_file in \
+        renderer/libvulkan_nouveau.dylib \
+        renderer/PROVENANCE.txt \
+        renderer/DEPENDENCIES.txt \
+        renderer/source-inputs.txt \
+        renderer/licenses/Mesa-license.rst \
+        renderer/licenses/NullMoth-LICENSE-PolyForm-Noncommercial-1.0.0.txt \
+        renderer/licenses/nvk-rust-crates.txt \
+        renderer/source/build/build_nvk.sh \
+        renderer/source/nvk/dlss/patch_dlss_cache.py \
+        renderer/source/nvk-large-cubin-sections.patch; do
+        grep -Fqx "$package_name/$relative_file" "$stage/archive-files.txt" ||
+            fail "archive is missing large-cubin renderer input: $relative_file"
+    done
+fi
 
 if [[ -n $RENDERER_BUILD_DIR ]]; then
     for relative_file in \

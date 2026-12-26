@@ -72,3 +72,5 @@ Driver PTX 加载依赖单独缓存的 nvJitLink。编译输出和显卡执行�
 
 `package-sdk.sh` 用于组装构建和回归所需的开发 SDK。实验命令见
 [开发 SDK 回归记录中文版](experiments/SDK-REGRESSION.zh-CN.txt)。
+使用预编译 PyTorch 模块时，可按[大模块 SDK 打包指南](experiments/SDK-GUIDE.zh-CN.md#bundle-nvk-for-precompiled-pytorch-modules)
+将兼容的 NVK 渲染器放入 SDK，系统安装保持不变。
