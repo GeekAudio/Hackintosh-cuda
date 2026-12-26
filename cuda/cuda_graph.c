@@ -3268,7 +3268,7 @@ static CUresult graph_add_memcpy_node(CUgraphNode *out, CUgraph handle,
         return CUDA_ERROR_INVALID_CONTEXT;
     if (graph->invalidated)
         return CUDA_ERROR_STREAM_CAPTURE_INVALIDATED;
-    const CUDA_MEMCPY3D copy = *params;
+    CUDA_MEMCPY3D copy = *params;
     result = nvk_graph_validate_copy3d(&copy, graph->handle);
     if (result != CUDA_SUCCESS)
         return result;
@@ -3333,7 +3333,7 @@ CUresult cuGraphMemcpyNodeSetParams(CUgraphNode handle, const CUDA_MEMCPY3D *par
         return CUDA_ERROR_ILLEGAL_STATE;
     if (graph->invalidated)
         return CUDA_ERROR_STREAM_CAPTURE_INVALIDATED;
-    const CUDA_MEMCPY3D copy = *params;
+    CUDA_MEMCPY3D copy = *params;
     result = nvk_graph_validate_copy3d(&copy, graph->handle);
     if (result != CUDA_SUCCESS)
         return result;
@@ -3777,13 +3777,14 @@ CUresult cuGraphExecMemcpyNodeSetParams(
         exec->nodes[index]->type != CU_GRAPH_NODE_TYPE_MEMCPY)
         return CUDA_ERROR_INVALID_VALUE;
     const CUDA_MEMCPY3D *old = &exec->nodes[index]->command.copy;
-    const CUDA_MEMCPY3D copy = *params;
-    if (old->Height != 1 || old->Depth != 1 || copy.Height != 1 || copy.Depth != 1 ||
-        !same_copy_types(old, &copy))
+    CUDA_MEMCPY3D copy = *params;
+    if (old->Height != 1 || old->Depth != 1 || copy.Height != 1 || copy.Depth != 1)
         return CUDA_ERROR_INVALID_VALUE;
     result = nvk_graph_validate_copy3d(&copy, graph->handle);
     if (result != CUDA_SUCCESS)
         return result;
+    if (!same_copy_types(old, &copy))
+        return CUDA_ERROR_INVALID_VALUE;
     return replace_copy_node(&exec->nodes[index], &copy);
 }
 

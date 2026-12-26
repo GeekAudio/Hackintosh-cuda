@@ -197,8 +197,10 @@ cuDeviceGetAttribute(int *value, CUdevice_attribute attribute, CUdevice device)
         /* Cooperative kernel launch is not implemented by this backend. */
         *value = 0;
         return CUDA_SUCCESS;
+    case CU_DEVICE_ATTRIBUTE_UNIFIED_ADDRESSING:
     case CU_DEVICE_ATTRIBUTE_MANAGED_MEMORY:
-        /* This backend does not implement unified/managed allocation. */
+        /* Copy direction inference does not make host pointers directly
+         * dereferenceable by kernels or implement managed allocation. */
         *value = 0;
         return CUDA_SUCCESS;
     case CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED:

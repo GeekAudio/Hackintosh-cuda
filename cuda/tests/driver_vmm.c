@@ -95,6 +95,9 @@ int main(int argc, char **argv)
     CUDA_CHECK(cuMemGetAccess(&access, &prop.location, base));
     ASSERT(access == CU_MEM_ACCESS_FLAGS_PROT_NONE);
     DRIVER_CHECK(cuMemcpyHtoD(base, a, sizeof(a)), CUDA_ERROR_INVALID_VALUE);
+    DRIVER_CHECK(cuMemcpy(base, (CUdeviceptr)(uintptr_t)a, sizeof(a)), CUDA_ERROR_INVALID_VALUE);
+    DRIVER_CHECK(cuMemcpyAsync(base + 2 * page, (CUdeviceptr)(uintptr_t)a, sizeof(a), NULL),
+                 CUDA_ERROR_INVALID_VALUE);
     ASSERT(cudaMemcpy((void *)(uintptr_t)base, a, sizeof(a), cudaMemcpyDefault) != cudaSuccess);
 
     CUmemAccessDesc desc = {.location = prop.location, .flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE};
@@ -133,6 +136,14 @@ int main(int argc, char **argv)
     ASSERT(actual[0] == 32 && actual[1] == 34);
     puts("PASS VMM two physical mappings, cross-page Runtime copy and RTX cubin execution");
 
+    CUDA_CHECK(cuMemcpy(input_a, (CUdeviceptr)(uintptr_t)b, sizeof(b)));
+    CUDA_CHECK(cuMemcpyAsync(output, input_a, sizeof(b), NULL));
+    CUDA_CHECK(cuMemcpy((CUdeviceptr)(uintptr_t)actual, output, sizeof(actual)));
+    ASSERT(actual[0] == b[0] && actual[1] == b[1]);
+    CUDA_CHECK(cuMemcpy(input_a, (CUdeviceptr)(uintptr_t)a, sizeof(a)));
+    CUDA_CHECK(cuLaunchKernel(function, 1, 1, 1, 64, 1, 1, 0, NULL, arguments, NULL));
+    CUDA_CHECK(cuCtxSynchronize());
+
     desc.flags = CU_MEM_ACCESS_FLAGS_PROT_NONE;
     CUDA_CHECK(cuMemSetAccess(base, page, &desc, 1));
     QUERY(base + 4);
@@ -142,6 +153,12 @@ int main(int argc, char **argv)
     ASSERT(cudaPointerGetAttributes(&runtime, (void *)(uintptr_t)(base + 4)) == cudaSuccess);
     ASSERT(runtime.type == cudaMemoryTypeDevice && !runtime.devicePointer);
     DRIVER_CHECK(cuMemcpyDtoH(actual, input_a, sizeof(actual)), CUDA_ERROR_INVALID_VALUE);
+    DRIVER_CHECK(cuMemcpyAsync(output, input_a, sizeof(actual), NULL), CUDA_ERROR_INVALID_VALUE);
+    DRIVER_CHECK(cuMemcpy(input_a, output, sizeof(actual)), CUDA_ERROR_INVALID_VALUE);
+    DRIVER_CHECK(cuMemcpy((CUdeviceptr)(uintptr_t)actual, input_a, sizeof(actual)),
+                 CUDA_ERROR_INVALID_VALUE);
+    ASSERT(actual[0] == b[0] && actual[1] == b[1]);
+    puts("PASS inferred cross-page copies, revoked access and untouched destinations");
     CUDA_CHECK(cuMemcpyDtoH(actual, output, sizeof(actual)));
     ASSERT(actual[0] == 32 && actual[1] == 34);
     desc.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;

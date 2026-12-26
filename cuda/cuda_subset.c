@@ -5472,8 +5472,14 @@ static CUresult validate_copy_row(CUgraph owner, CUstream stream,
     }
 
     CudaGraphReplayPhase phase = nvk_graph_replay_phase();
-    if (capture && !has_device_source && !has_device_destination)
-        return nvk_graph_unsupported(capture);
+    /* A captured host-only transfer replays as an ordered host copy. Both
+     * endpoints must be CUDA-owned pinned memory, as for device transfers. */
+    if (capture && !has_device_source && !has_device_destination) {
+        struct CudaHostAllocation *src = find_host_range(host_source, bytes, NULL);
+        struct CudaHostAllocation *dst = find_host_range(host_destination, bytes, NULL);
+        if (!src || !src->vk || !dst || !dst->vk)
+            return nvk_graph_unsupported(capture);
+    }
     if ((owner || phase != GRAPH_REPLAY_NONE) &&
         (has_device_source || has_device_destination)) {
         if (host_source) {

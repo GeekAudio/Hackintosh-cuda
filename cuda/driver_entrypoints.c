@@ -471,6 +471,8 @@ static const Entry entries[] = {
     VERSIONED(cuMemHostRegister, cuMemHostRegister_v2, 6050),
     API(cuMemHostUnregister, 4000),
     /* Synchronous transfers drain this device's shared queue before return. */
+    STREAM(cuMemcpy, cuMemcpy, 4000, cuMemcpy_ptds),
+    STREAM(cuMemcpyAsync, cuMemcpyAsync, 4000, cuMemcpyAsync_ptsz),
     STREAM(cuMemcpyDtoD, cuMemcpyDtoD_v2, 3020, cuMemcpyDtoD_v2_ptds),
     STREAM(cuMemcpyDtoDAsync, cuMemcpyDtoDAsync_v2, 3020, cuMemcpyDtoDAsync_v2_ptsz),
     STREAM(cuMemcpyDtoH, cuMemcpyDtoH_v2, 3020, cuMemcpyDtoH_v2_ptds),

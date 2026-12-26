@@ -136,6 +136,14 @@ Set `CU_POINTER_ATTRIBUTE_SYNC_MEMOPS` to an unsigned 1 or 0 through `cuPointerS
 
 [Driver pointer API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__UNIFIED.html) · [Context API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__CTX.html) · [Runtime pointer API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__UNIFIED.html)
 
+### Copies with inferred directions
+
+Use `cuMemcpy(dst, src, bytes)` or `cuMemcpyAsync(dst, src, bytes, stream)` for linear copies. Cast a CPU pointer through `uintptr_t` to `CUdeviceptr`. The Driver checks allocation metadata and host page permissions to select the direction. Registered read-only buffers may be sources. Pageable endpoints can require CPU staging or a wait.
+
+For a pitched transfer, set either memory type to `CU_MEMORYTYPE_UNIFIED` and put that address in `srcDevice` or `dstDevice`. Specify pitches and X offsets in bytes. Each row must fit and be accessible. CUDA Graph capture requires CUDA-allocated pinned host buffers and stores the resolved direction. Keep the buffers alive across replays.
+
+This SDK supports copy direction inference on its own allocations. A kernel accessing pinned storage still needs the device alias from `cuMemHostGetDevicePointer`. The Driver and Runtime unified-addressing attributes report zero. Managed allocation and transparent migration are unavailable. [NVIDIA memory management](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__MEM.html)
+
 ### CUDA Runtime launch configuration and function attributes
 
 `cudaLaunchKernelExC` launches a registered kernel through the ordinary Runtime stream path. It accepts a configuration with no attributes or `cudaLaunchAttributeIgnore`. Known CUDA launch attributes outside that no-op value return `cudaErrorNotSupported`; unknown IDs and malformed configurations return errors. Cluster launches, programmatic dependent launch, and CUDA Graph launches are not implemented.

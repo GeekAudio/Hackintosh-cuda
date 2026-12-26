@@ -121,6 +121,15 @@ python3 tests/verify_jit_lto_sample.py /path/to/jitLto.cpp
 
 [Driver 指针接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__UNIFIED.html) · [上下文接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__CTX.html) · [Runtime 指针接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__UNIFIED.html)
 
+<a id="copies-with-inferred-directions"></a>
+### 自动识别复制方向
+
+线性复制可调用 `cuMemcpy(dst, src, bytes)` 或 `cuMemcpyAsync(dst, src, bytes, stream)`。将 CPU 指针先转为 `uintptr_t`，再转为 `CUdeviceptr`。Driver 根据分配记录和主机页面权限判断复制方向。注册为只读的缓冲区可以作为源。可分页内存可能需要 CPU 暂存或等待。
+
+带步幅的复制可将任一端的内存类型设为 `CU_MEMORYTYPE_UNIFIED`，把该端地址写入 `srcDevice` 或 `dstDevice`。行步幅和 X 偏移以字节为单位，所有行都须在有效范围内并具有访问权限。CUDA Graph 捕获时，主机端须使用 CUDA 分配的锁页缓冲区。图节点会保存解析后的复制方向，重放期间须保持缓冲区有效。
+
+本 SDK 能识别自身分配的内存并判断复制方向。GPU 内核访问锁页内存仍需使用 `cuMemHostGetDevicePointer` 返回的设备别名。Driver 和 Runtime 的统一寻址能力属性均返回零。暂不支持托管内存分配和透明迁移。[NVIDIA 内存管理文档](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__MEM.html)
+
 <a id="cuda-runtime-launch-configuration-and-function-attributes"></a>
 ### CUDA Runtime 启动配置和功能属性
 

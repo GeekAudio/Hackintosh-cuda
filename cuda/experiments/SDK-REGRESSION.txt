@@ -86,6 +86,8 @@ From this extracted directory, run:
   ./bin/driver_copy2d_ptds
   ./bin/driver_vmm ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/pointer_attributes
+  ./bin/driver_unified_copy ./cuda/kernels/vector_add.sm_86.cubin
+  ./bin/driver_unified_copy_ptds ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/runtime_graph_dependencies ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/cache-nvrtc
   ./bin/cache-nvrtc --verify

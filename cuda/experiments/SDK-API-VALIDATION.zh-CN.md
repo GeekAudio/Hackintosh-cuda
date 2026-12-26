@@ -1021,10 +1021,17 @@ sm_86模块的初始化和恒定数据在第一次 RTX 3080 启动和第二次 `
 
 Runtime 解析了 CUDA 编译器注册的可写和常数符号。 探测器验证大小和查询地址，同步和不同步的复制件，以偏移、 流顺序和内核访问两种默认流模式。 这些路径覆盖了被支持的 Cubain 区域存储的符号。 [设备全局探测器](../tests/device_globals/README.md)
 
-<a id="cuda-driver-2d-memory"></a>
-### CUDA Driver 2D内存
+<a id="cuda-driver-copies-with-inferred-direction"></a>
+### CUDA Driver 自动识别复制方向
 
-`cuMemcpy2D_v2`、`cuMemcpy2DAsync_v2`和`cuMemcpy2DUnaligned_v2`共享线性行版执行，并有单独的默认流 ABI 符号。 RTX 3080 测试由正式 CUDA 12.9 头文件练习字节和行偏移组成，添加 host/device 副本，3020 查找边界，PTDS/ PTSZ 分辨率和拒绝保护。 CUDA 数组和统一记忆端点仍然打开。 [ABI和硬件测试](../tests/driver_copy2d.c)
+在 RTX 3080 上，分别使用项目和 NVIDIA CUDA 12.9 头文件，以传统默认流和每线程默认流两种方式编译并运行了 [driver_unified_copy.c](../tests/driver_unified_copy.c)。原生客户端从 API 版本 4000 起可查询 `cuMemcpy` 和 `cuMemcpyAsync`，从 7000 起可查询每线程默认流入口。测试覆盖四种线性复制方向、奇数字节长度、锁页内存别名、只读注册内存、跨流事件、带步幅的统一地址，以及无效请求不改变目标数据。
+
+五节点图复制两个输入，在 GPU 上计算 257 对数的和，再通过第二个设备缓冲区读回。更换输入后重放三次，771 个结果及两端保护值均正确。另一张图验证锁页主机复制、上传和下载的执行顺序。可执行图只允许保持原复制方向的参数更新。[虚拟内存测试](../tests/driver_vmm.c) 验证跨页复制与访问权限撤销。以上操作通过地址分类完成。GPU 访问主机缓冲区仍需显式设备别名，因此两种统一寻址能力查询都返回零。
+
+<a id="cuda-driver-2d-memory"></a>
+### CUDA Driver 二维复制
+
+`cuMemcpy2D_v2`、`cuMemcpy2DAsync_v2` 和 `cuMemcpy2DUnaligned_v2` 共用逐行复制实现，各自提供默认流 ABI 入口。基于 NVIDIA 官方 CUDA 12.9 头文件的 RTX 3080 测试覆盖字节和行偏移、带填充的主机与设备复制、3020 版本查询边界、PTDS/PTSZ 入口和错误保护。支持线性 `CU_MEMORYTYPE_UNIFIED` 端点，暂不支持 CUDA 数组。[ABI 与硬件测试](../tests/driver_copy2d.c)
 
 <a id="cuda-driver-16-bit-and-32-bit-fills"></a>
 ### CUDA Driver 16-bit和32-bit填充
@@ -1032,9 +1039,9 @@ Runtime 解析了 CUDA 编译器注册的可写和常数符号。 探测器验�
 `cuMemsetD16`、`cuMemsetD32`、`cuMemsetD2D16`、`cuMemsetD2D32`及其非同步表单写入线性设备内存。计数和宽度在元素中，行曲以字节表示。 RTX 3080 测试覆盖不匹配至四字的 16-bit 目标、 守备行布、 图捕获和重放以及遗留的 PTDS 和 PTSZ 解答器条目。 图解器返回元素中的原始元素大小和宽度。 [填充测试](../tests/driver_memset_16_32.c) - [CUDA 同步行为](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/api-sync-behavior.html#memset)10
 
 <a id="cuda-driver-3d-memory"></a>
-### CUDA Driver 3D内存
+### CUDA Driver 三维复制
 
-`cuMemcpy3D_v2`和`cuMemcpy3DAsync_v2`,包括PTDS / PTSZ符号，支持线性host/device存储和byte/row/slice抵消。RTX 3080测试是用NVIDIA 12.9 Driver头文件制作的，试验的是圆形和孔径默认流，不同步传输，所有四个方向配对、垫子保镖和在虚拟模样行未修补时拒绝。 CUDA 阵列、统一模版和非零 LOD 副本仍留在此切片外。[ABI和硬件测试](../tests/driver_copy3d.c)号
+`cuMemcpy3D_v2` 和 `cuMemcpy3DAsync_v2` 及其 PTDS/PTSZ 入口支持带步幅的主机和设备线性内存，可设置字节、行及切片偏移。RTX 3080 测试使用 NVIDIA CUDA 12.9 Driver 头文件，覆盖两种默认流、锁页异步传输、四种复制方向、填充区保护，以及存在未映射行时在写入前拒绝操作。任一线性端点均可设为 `CU_MEMORYTYPE_UNIFIED`。暂不支持 CUDA 数组和非零 LOD。[ABI 与硬件测试](../tests/driver_copy3d.c)
 
 <a id="cuda-runtime-3d-memory"></a>
 ### CUDA Runtime 3D内存
