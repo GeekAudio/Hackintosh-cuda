@@ -205,13 +205,13 @@ VkResult cuda_vk_sparse_memory_create(CudaVkContext *context, size_t size,
 void cuda_vk_sparse_memory_destroy(CudaVkSparseMemory *memory);
 
 typedef struct CudaVkSparseBinding {
+    CudaVkBuffer *buffer;
     size_t offset;
     size_t size;
     CudaVkSparseMemory *memory;
+    size_t memory_offset;
 } CudaVkSparseBinding;
-VkResult cuda_vk_sparse_buffer_bind(CudaVkBuffer *buffer,
-                                    const CudaVkSparseBinding *bindings,
-                                    uint32_t count);
+VkResult cuda_vk_sparse_bind(const CudaVkSparseBinding *bindings, uint32_t count);
 
 /* Device-address buffers use host-visible memory so CPU copies are simple and
  * synchronous. Upload and download perform the Vulkan visibility operations. */

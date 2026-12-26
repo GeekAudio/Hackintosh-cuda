@@ -2239,6 +2239,14 @@ The [array test](../tests/cuda_arrays.c) ran on an RTX 3080 with both SDK and NV
 
 Two array inputs supplied a vector-add kernel through device buffers. All 257 sums and both guard words matched. FP16x4 pitched copies preserved padding. Three graph replays retained 3D array handles and converted correctly between Driver byte offsets and Runtime element offsets. Reallocating storage after array destruction did not make the old graph valid. The RGBA8 batch test covers pointer and array endpoints, row lengths in elements, and an invalid second item that leaves both destinations untouched.
 
+### Mipmap levels and whole-array mappings
+
+On Intel macOS 26.7.6 and RTX 3080, [mipmapped_arrays.c](../tests/mipmapped_arrays.c) passed with SDK and NVIDIA CUDA 12.9 headers in both default-stream modes. The checks cover eight shapes, odd dimensions, level count clamping, constant layer and face counts, individual level writes, context teardown, three graph replays and stale handles. The client checks the 32-byte requirements structures, 96-byte mapping descriptor, and the resolver boundaries for mipmaps (5000), array mapping (11010) and requirements (11060).
+
+The system NVK renderer supported 64 KiB sparse buffer pages. A 257 × 9 single-channel uint32 array required 65,536 bytes. A five-level 513 × 33 uint32 chain required 131,072 bytes. Both were bound to disjoint offsets in one tile pool in one submission. An invalid second mapping or unmapping left the first resource unchanged. A vector kernel produced 257 matching sums across two streams with an event. The source, output and a marker in level 4 survived unmapping and rebinding, including release of the caller's physical handle while mapped.
+
+Run `bin/mipmapped_arrays cuda/kernels/vector_add.sm_86.cubin` and repeat with `bin/mipmapped_arrays_ptds`. A renderer without sparse binding skips the mapping section. Dense level tests still run. The current implementation waits for the bind fence and supports whole-resource mapping only.
+
 ### Driver and Runtime batch copies
 
 The [batch client](../tests/batch_copy.c) ran on an RTX 3080 with the SDK headers and NVIDIA CUDA 12.9 headers, each in legacy and per-thread default-stream mode. It verifies the 24-byte attributes, 40-byte operands, 112-byte 3D operations and the CUDA 12.8 entry-point lookup boundary. The 3D batch entry points accept pointers and dense arrays.

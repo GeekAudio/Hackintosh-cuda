@@ -62,6 +62,9 @@ typedef enum cudaError {
     cudaErrorInvalidMemcpyDirection = 21,
     cudaErrorNotReady = 600,
     cudaErrorInvalidResourceHandle = 400,
+    cudaErrorArrayIsMapped = 207,
+    cudaErrorAlreadyMapped = 208,
+    cudaErrorNotMapped = 211,
     cudaErrorIllegalState = 401,
     cudaErrorLossyQuery = 402,
     cudaErrorLaunchOutOfResources = 701,
@@ -156,6 +159,12 @@ typedef enum cudaMemcpyKind {
 /* CUDA Runtime 3D linear-memory copy parameter ABI. */
 typedef struct cudaArray *cudaArray_t;
 typedef const struct cudaArray *cudaArray_const_t;
+typedef struct cudaMipmappedArray *cudaMipmappedArray_t;
+typedef const struct cudaMipmappedArray *cudaMipmappedArray_const_t;
+struct cudaArrayMemoryRequirements {
+    size_t size, alignment;
+    unsigned int reserved[4];
+};
 enum cudaChannelFormatKind {
     cudaChannelFormatKindSigned = 0,
     cudaChannelFormatKindUnsigned = 1,
@@ -281,6 +290,7 @@ typedef enum cudaDeviceAttr {
     cudaDevAttrStreamPrioritiesSupported = 78,
     cudaDevAttrManagedMemory = 83,
     cudaDevAttrMemoryPoolsSupported = 115,
+    cudaDevAttrDeferredMappingCudaArraySupported = 121,
     cudaDevAttrMemoryPoolSupportedHandleTypes = 119,
     cudaDevAttrIpcEventSupport = 125,
     cudaDevAttrHostNumaMemoryPoolsSupported = 142,
@@ -1118,6 +1128,16 @@ cudaError_t CUDARTAPI cudaMallocArray(cudaArray_t *array, const struct cudaChann
 cudaError_t CUDARTAPI cudaMalloc3DArray(cudaArray_t *array, const struct cudaChannelFormatDesc *desc,
     struct cudaExtent extent, unsigned int flags NVK_CUDART_DEFAULT_FLAGS);
 cudaError_t CUDARTAPI cudaFreeArray(cudaArray_t array);
+cudaError_t CUDARTAPI cudaMallocMipmappedArray(cudaMipmappedArray_t *out,
+    const struct cudaChannelFormatDesc *desc, struct cudaExtent extent,
+    unsigned int numLevels, unsigned int flags NVK_CUDART_DEFAULT_FLAGS);
+cudaError_t CUDARTAPI cudaGetMipmappedArrayLevel(cudaArray_t *levelArray,
+    cudaMipmappedArray_const_t mipmap, unsigned int level);
+cudaError_t CUDARTAPI cudaFreeMipmappedArray(cudaMipmappedArray_t mipmap);
+cudaError_t CUDARTAPI cudaArrayGetMemoryRequirements(
+    struct cudaArrayMemoryRequirements *out, cudaArray_t array, int device);
+cudaError_t CUDARTAPI cudaMipmappedArrayGetMemoryRequirements(
+    struct cudaArrayMemoryRequirements *out, cudaMipmappedArray_t mipmap, int device);
 cudaError_t CUDARTAPI cudaGetChannelDesc(struct cudaChannelFormatDesc *desc, cudaArray_const_t array);
 cudaError_t CUDARTAPI cudaArrayGetInfo(struct cudaChannelFormatDesc *desc, struct cudaExtent *extent,
                                       unsigned int *flags, cudaArray_t array);

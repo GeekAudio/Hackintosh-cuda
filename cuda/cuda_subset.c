@@ -134,11 +134,20 @@ struct CUmemoryPool_st {
 struct CUarray_st {
     CUarray handle;
     CUDA_ARRAY3D_DESCRIPTOR desc;
+    size_t offset;
+};
+
+struct ArrayStorage {
+    CUmipmappedArray parent;
+    struct CudaVmmPhysical *backing;
+    size_t backing_offset;
     size_t element;
+    unsigned int count;
+    struct CUarray_st levels[];
 };
 
 struct CudaAllocation {
-    struct CUarray_st *array;
+    struct ArrayStorage *array;
     CUcontext context;
     struct CudaHostAllocation *host_owner;
     unsigned long long buffer_id;
@@ -1921,6 +1930,9 @@ static CUresult find_buffer_range_internal(CUcontext context, CUdeviceptr device
         const uint64_t range_offset = device_pointer - candidate->address;
         if (!add_size_is_in_bounds(range_offset, bytes, candidate->size))
             continue;
+        if (candidate->array && !candidate->array->backing &&
+            (candidate->array->levels[0].desc.Flags & CUDA_ARRAY3D_DEFERRED_MAPPING))
+            return CUDA_ERROR_INVALID_VALUE;
         if (candidate->vmm_reserved && !query && !vmm_range_writable(candidate, device_pointer, bytes))
             return CUDA_ERROR_INVALID_VALUE;
         if (!cuda_vk_context_device_address_is_guarded(
@@ -4018,7 +4030,7 @@ static CUresult validate_vmm_properties(const CUmemAllocationProp *prop)
         prop->location.type != CU_MEM_LOCATION_TYPE_DEVICE ||
         prop->requestedHandleTypes != CU_MEM_HANDLE_TYPE_NONE ||
         prop->allocFlags.compressionType || prop->allocFlags.gpuDirectRDMACapable ||
-        prop->allocFlags.usage)
+        (prop->allocFlags.usage & ~CU_MEM_CREATE_USAGE_TILE_POOL))
         return CUDA_ERROR_NOT_SUPPORTED;
     return valid_device(prop->location.id) ? CUDA_SUCCESS : CUDA_ERROR_INVALID_DEVICE;
 }
@@ -4236,7 +4248,8 @@ CUresult cuMemMap(CUdeviceptr ptr, size_t size, size_t offset,
         return CUDA_ERROR_INVALID_VALUE;
     struct CudaAllocation **reservation = find_vmm_reservation(context, ptr, size);
     struct CudaVmmPhysical *physical = find_vmm_physical(context, handle);
-    if (!reservation || !physical || !physical->references || size != physical->size)
+    if (!reservation || !physical || !physical->references || size != physical->size ||
+        (physical->properties.allocFlags.usage & CU_MEM_CREATE_USAGE_TILE_POOL))
         return CUDA_ERROR_INVALID_VALUE;
     struct CudaVmmMapping **link = find_vmm_mapping_link(*reservation, ptr);
     if (*link && (*link)->address < ptr + size)
@@ -4284,12 +4297,13 @@ static CUresult set_vmm_access(struct CudaAllocation *allocation, CUdeviceptr pt
         if (mapping->writable == writable)
             continue;
         bindings[index++] = (CudaVkSparseBinding){
+            .buffer = allocation->vk,
             .offset = allocation->buffer_offset + mapping->address - allocation->address,
             .size = mapping->physical->size,
             .memory = writable ? mapping->physical->memory : NULL,
         };
     }
-    CUresult result = vmm_backend_result(cuda_vk_sparse_buffer_bind(allocation->vk, bindings, count));
+    CUresult result = vmm_backend_result(cuda_vk_sparse_bind(bindings, count));
     free(bindings);
     if (result == CUDA_SUCCESS)
         for (mapping = first; mapping && mapping->address < cursor; mapping = mapping->next)
@@ -4407,17 +4421,31 @@ CUresult cuMemAlloc_v2(CUdeviceptr *device_pointer, size_t bytes)
 
 /* Arrays use private device buffers. Only the opaque generation token crosses
  * the API boundary. A reused buffer address must not revive a stale array. */
-static CUresult find_array(CUarray handle, struct CudaAllocation ***out)
+static CUresult find_array(const void *handle, bool parent, struct CudaAllocation ***out,
+                           struct CUarray_st **level)
 {
     CUcontext context;
     CUresult result = current_context(&context);
     if (result != CUDA_SUCCESS)
         return result;
     for (struct CudaAllocation **p = &g_allocations; *p; p = &(*p)->next) {
-        if (!(*p)->array || (*p)->array->handle != handle)
+        struct ArrayStorage *array = (*p)->array;
+        if (!array || !handle)
             continue;
+        unsigned int i = 0;
+        if (parent) {
+            if (array->parent != handle)
+                continue;
+        } else {
+            while (i < array->count && array->levels[i].handle != handle)
+                ++i;
+            if (i == array->count)
+                continue;
+        }
         if ((*p)->context != context)
             return CUDA_ERROR_INVALID_CONTEXT;
+        if (level)
+            *level = &array->levels[i];
         *out = p;
         return CUDA_SUCCESS;
     }
@@ -4429,26 +4457,31 @@ CUresult nvk_array_layout(CUarray handle, CUDA_ARRAY3D_DESCRIPTOR *desc,
 {
     NVK_CUDA_DRIVER_GUARD();
     struct CudaAllocation **link;
-    CUresult result = find_array(handle, &link);
+    struct CUarray_st *level;
+    CUresult result = find_array(handle, false, &link, &level);
     if (result != CUDA_SUCCESS)
         return result;
+    if (address && (level->desc.Flags & CUDA_ARRAY3D_DEFERRED_MAPPING) &&
+        !(*link)->array->backing)
+        return CUDA_ERROR_NOT_MAPPED;
     if (desc)
-        *desc = (*link)->array->desc;
+        *desc = level->desc;
     if (address)
-        *address = (*link)->address;
+        *address = (*link)->address + level->offset;
     if (element)
         *element = (*link)->array->element;
     return CUDA_SUCCESS;
 }
 
-CUresult cuArray3DCreate_v2(CUarray *out, const CUDA_ARRAY3D_DESCRIPTOR *desc)
+static CUresult create_array_storage(CUarray *single, CUmipmappedArray *parent,
+                                     const CUDA_ARRAY3D_DESCRIPTOR *desc, unsigned int requested)
 {
     NVK_CUDA_DRIVER_GUARD();
     CUcontext context;
     CUresult result = current_context(&context);
     if (result != CUDA_SUCCESS)
         return result;
-    if (!out || !desc || !desc->Width ||
+    if ((!single && !parent) || !desc || !desc->Width ||
         (desc->NumChannels != 1 && desc->NumChannels != 2 && desc->NumChannels != 4))
         return CUDA_ERROR_INVALID_VALUE;
     const bool layered = (desc->Flags & CUDA_ARRAY3D_LAYERED) != 0;
@@ -4457,7 +4490,12 @@ CUresult cuArray3DCreate_v2(CUarray *out, const CUDA_ARRAY3D_DESCRIPTOR *desc)
         (cube && (desc->Height != desc->Width || !desc->Depth || desc->Depth % 6 ||
                   (!layered && desc->Depth != 6))))
         return CUDA_ERROR_INVALID_VALUE;
-    if (desc->Flags & ~(CUDA_ARRAY3D_LAYERED | CUDA_ARRAY3D_CUBEMAP))
+    const bool deferred = (desc->Flags & CUDA_ARRAY3D_DEFERRED_MAPPING) != 0;
+    if (deferred && (!desc->Height || cube))
+        return CUDA_ERROR_INVALID_VALUE;
+    if ((desc->Flags & ~(CUDA_ARRAY3D_LAYERED | CUDA_ARRAY3D_CUBEMAP |
+                         CUDA_ARRAY3D_DEFERRED_MAPPING)) ||
+        (deferred && !cuda_vk_sparse_vmm_supported(context->vk)))
         return CUDA_ERROR_NOT_SUPPORTED;
     size_t component;
     switch (desc->Format) {
@@ -4471,42 +4509,122 @@ CUresult cuArray3DCreate_v2(CUarray *out, const CUDA_ARRAY3D_DESCRIPTOR *desc)
     case CU_AD_FORMAT_FLOAT: component = 4; break;
     default: return CUDA_ERROR_NOT_SUPPORTED;
     }
-    size_t element = component * desc->NumChannels;
-    size_t bytes = element;
-    size_t extents[] = {desc->Width, desc->Height ? desc->Height : 1,
-                        desc->Depth ? desc->Depth : 1};
-    for (unsigned i = 0; i < 3; i++) {
-        if (extents[i] > UINT32_MAX || extents[i] > SIZE_MAX / bytes)
-            return CUDA_ERROR_INVALID_VALUE;
-        bytes *= extents[i];
+    if (desc->Width > UINT32_MAX || desc->Height > UINT32_MAX || desc->Depth > UINT32_MAX)
+        return CUDA_ERROR_INVALID_VALUE;
+    const size_t element = component * desc->NumChannels;
+    /* Only spatial dimensions shrink. Preserve zero axes, array layers and
+     * cubemap faces. At most 32 levels are possible for these dimensions. */
+    const bool fixed_depth = layered || cube;
+    size_t max_axis = desc->Width > desc->Height ? desc->Width : desc->Height;
+    if (!fixed_depth && desc->Depth > max_axis)
+        max_axis = desc->Depth;
+    unsigned int count = 1;
+    while (count < requested && max_axis > 1) {
+        ++count;
+        max_axis >>= 1;
     }
-    if (g_device.max_allocation && bytes > g_device.max_allocation)
-        return CUDA_ERROR_OUT_OF_MEMORY;
     result = nvk_graph_check_context(context->handle, false);
     if (result != CUDA_SUCCESS)
         return result;
     result = reap_memory_pools(NULL, 0, false, NULL);
     if (result != CUDA_SUCCESS)
         return result;
-    struct CUarray_st *array = calloc(1, sizeof(*array));
+    struct ArrayStorage *array = calloc(1, sizeof(*array) + count * sizeof(*array->levels));
     if (!array)
         return CUDA_ERROR_OUT_OF_MEMORY;
-    array->handle = nvk_cuda_handle_token();
-    if (!array->handle) {
-        free(array);
-        return CUDA_ERROR_OUT_OF_MEMORY;
+    array->element = element;
+    array->count = count;
+    if (parent) {
+        array->parent = nvk_cuda_handle_token();
+        if (!array->parent)
+            goto exhausted;
     }
-    struct CudaAllocation *allocation;
-    result = create_device_allocation(context, bytes, &allocation);
+    size_t bytes = 0;
+    CUDA_ARRAY3D_DESCRIPTOR d = *desc;
+    for (unsigned int i = 0; i < count; ++i) {
+        struct CUarray_st *level = &array->levels[i];
+        if (bytes > SIZE_MAX - 15)
+            goto overflow;
+        level->offset = (bytes + 15) & ~(size_t)15;
+        level->desc = d;
+        level->handle = nvk_cuda_handle_token();
+        if (!level->handle)
+            goto exhausted;
+        size_t span = element;
+        if (__builtin_mul_overflow(span, d.Width, &span) ||
+            __builtin_mul_overflow(span, d.Height ? d.Height : 1, &span) ||
+            __builtin_mul_overflow(span, d.Depth ? d.Depth : 1, &span) ||
+            __builtin_add_overflow(level->offset, span, &bytes))
+            goto overflow;
+        if (d.Width > 1) d.Width >>= 1;
+        if (d.Height > 1) d.Height >>= 1;
+        if (!fixed_depth && d.Depth > 1) d.Depth >>= 1;
+    }
+    if (deferred) {
+        const size_t mask = CUDA_VK_SPARSE_PAGE_SIZE - 1;
+        if (bytes > SIZE_MAX - mask)
+            goto overflow;
+        bytes = (bytes + mask) & ~mask;
+    }
+    if (g_device.max_allocation && bytes > g_device.max_allocation)
+        goto exhausted;
+    struct CudaAllocation *allocation = NULL;
+    if (deferred) {
+        allocation = calloc(1, sizeof(*allocation));
+        if (!allocation)
+            goto exhausted;
+        result = vmm_backend_result(cuda_vk_sparse_buffer_create(context->vk, bytes, &allocation->vk));
+        if (result == CUDA_SUCCESS) {
+            allocation->address = cuda_vk_buffer_address(allocation->vk);
+            allocation->context = context;
+            allocation->size = bytes;
+            allocation->live = true;
+        } else {
+            free(allocation);
+        }
+    } else {
+        result = create_device_allocation(context, bytes, &allocation);
+    }
     if (result != CUDA_SUCCESS) {
         free(array);
         return result;
     }
-    array->desc = *desc;
-    array->element = element;
     allocation->array = array;
     register_allocation(allocation);
-    *out = array->handle;
+    if (parent)
+        *parent = array->parent;
+    else
+        *single = array->levels[0].handle;
+    return CUDA_SUCCESS;
+overflow:
+    free(array);
+    return CUDA_ERROR_INVALID_VALUE;
+exhausted:
+    free(array);
+    return CUDA_ERROR_OUT_OF_MEMORY;
+}
+
+CUresult cuArray3DCreate_v2(CUarray *out, const CUDA_ARRAY3D_DESCRIPTOR *desc)
+{
+    return create_array_storage(out, NULL, desc, 1);
+}
+
+CUresult cuMipmappedArrayCreate(CUmipmappedArray *out, const CUDA_ARRAY3D_DESCRIPTOR *desc,
+                                unsigned int levels)
+{
+    return create_array_storage(NULL, out, desc, levels);
+}
+
+CUresult cuMipmappedArrayGetLevel(CUarray *out, CUmipmappedArray parent, unsigned int level)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    struct CudaAllocation **link;
+    CUresult result = find_array(parent, true, &link, NULL);
+    if (result != CUDA_SUCCESS)
+        return result;
+    if (!out || level >= (*link)->array->count)
+        return CUDA_ERROR_INVALID_VALUE;
+    *out = (*link)->array->levels[level].handle;
     return CUDA_SUCCESS;
 }
 
@@ -4542,14 +4660,18 @@ CUresult cuArrayGetDescriptor_v2(CUDA_ARRAY_DESCRIPTOR *out, CUarray handle)
     return CUDA_SUCCESS;
 }
 
-CUresult cuArrayDestroy(CUarray handle)
+static CUresult destroy_array_storage(const void *handle, bool parent)
 {
     NVK_CUDA_DRIVER_GUARD();
     struct CudaAllocation **link;
-    CUresult result = find_array(handle, &link);
+    CUresult result = find_array(handle, parent, &link, NULL);
     if (result != CUDA_SUCCESS)
         return result;
     struct CudaAllocation *allocation = *link;
+    if (!parent && allocation->array->parent)
+        return CUDA_ERROR_INVALID_HANDLE;
+    if (allocation->array->backing)
+        return CUDA_ERROR_ARRAY_IS_MAPPED;
     result = nvk_graph_check_context(allocation->context->handle, false);
     if (result != CUDA_SUCCESS)
         return result;
@@ -4561,6 +4683,187 @@ CUresult cuArrayDestroy(CUarray handle)
     free(allocation->array);
     free(allocation);
     return CUDA_SUCCESS;
+}
+
+CUresult cuArrayDestroy(CUarray handle)
+{
+    return destroy_array_storage(handle, false);
+}
+
+CUresult cuMipmappedArrayDestroy(CUmipmappedArray parent)
+{
+    return destroy_array_storage(parent, true);
+}
+
+static CUresult deferred_storage(const void *handle, bool parent, struct CudaAllocation **out)
+{
+    struct CudaAllocation **link;
+    CUresult result = find_array(handle, parent, &link, NULL);
+    if (result != CUDA_SUCCESS)
+        return result;
+    const struct ArrayStorage *array = (*link)->array;
+    if ((!parent && array->parent) ||
+        !(array->levels[0].desc.Flags & CUDA_ARRAY3D_DEFERRED_MAPPING))
+        return CUDA_ERROR_INVALID_VALUE;
+    *out = *link;
+    return CUDA_SUCCESS;
+}
+
+static CUresult array_requirements(CUDA_ARRAY_MEMORY_REQUIREMENTS *out,
+                                   const void *handle, bool parent, CUdevice device)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    if (!out)
+        return CUDA_ERROR_INVALID_VALUE;
+    struct CudaAllocation *allocation;
+    CUresult result = deferred_storage(handle, parent, &allocation);
+    if (result != CUDA_SUCCESS)
+        return result;
+    if (!valid_device(device))
+        return CUDA_ERROR_INVALID_DEVICE;
+    *out = (CUDA_ARRAY_MEMORY_REQUIREMENTS){
+        .size = allocation->size, .alignment = CUDA_VK_SPARSE_PAGE_SIZE
+    };
+    return CUDA_SUCCESS;
+}
+
+CUresult cuArrayGetMemoryRequirements(CUDA_ARRAY_MEMORY_REQUIREMENTS *out,
+                                       CUarray array, CUdevice device)
+{
+    return array_requirements(out, array, false, device);
+}
+
+CUresult cuMipmappedArrayGetMemoryRequirements(CUDA_ARRAY_MEMORY_REQUIREMENTS *out,
+                                                CUmipmappedArray parent, CUdevice device)
+{
+    return array_requirements(out, parent, true, device);
+}
+
+struct ArrayMapping {
+    struct CudaAllocation *allocation;
+    struct CudaVmmPhysical *physical;
+    size_t offset;
+};
+
+static CUresult prepare_array_mapping(CUcontext context, const CUarrayMapInfo *info,
+                                       struct ArrayMapping *op)
+{
+    if (info->deviceBitMask != 1 || info->flags || info->reserved[0] || info->reserved[1] ||
+        info->memHandleType != CU_MEM_HANDLE_TYPE_GENERIC)
+        return CUDA_ERROR_INVALID_VALUE;
+    CUresult result;
+    if (info->resourceType == CU_RESOURCE_TYPE_ARRAY)
+        result = deferred_storage(info->resource.array, false, &op->allocation);
+    else if (info->resourceType == CU_RESOURCE_TYPE_MIPMAPPED_ARRAY)
+        result = deferred_storage(info->resource.mipmap, true, &op->allocation);
+    else
+        return CUDA_ERROR_INVALID_VALUE;
+    if (result != CUDA_SUCCESS)
+        return result;
+    struct CudaAllocation *allocation = op->allocation;
+    if (info->memOperationType == CU_MEM_OPERATION_TYPE_UNMAP) {
+        if (info->memHandle.memHandle || info->offset)
+            return CUDA_ERROR_INVALID_VALUE;
+        return allocation->array->backing ? CUDA_SUCCESS : CUDA_ERROR_NOT_MAPPED;
+    }
+    if (info->memOperationType != CU_MEM_OPERATION_TYPE_MAP ||
+        info->offset % CUDA_VK_SPARSE_PAGE_SIZE)
+        return CUDA_ERROR_INVALID_VALUE;
+    if (allocation->array->backing)
+        return CUDA_ERROR_ALREADY_MAPPED;
+    struct CudaVmmPhysical *p = find_vmm_physical(context, info->memHandle.memHandle);
+    if (!p || !p->references)
+        return CUDA_ERROR_INVALID_HANDLE;
+    if (!(p->properties.allocFlags.usage & CU_MEM_CREATE_USAGE_TILE_POOL) ||
+        info->offset > p->size || allocation->size > p->size - info->offset)
+        return CUDA_ERROR_INVALID_VALUE;
+    op->physical = p;
+    op->offset = info->offset;
+    return CUDA_SUCCESS;
+}
+
+static bool mappings_overlap(const struct ArrayMapping *op, size_t offset, size_t size)
+{
+    return op->offset < offset + size && offset < op->offset + op->allocation->size;
+}
+
+CUresult cuMemMapArrayAsync(CUarrayMapInfo *list, unsigned int count, CUstream stream)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    if (!list || !count)
+        return CUDA_ERROR_INVALID_VALUE;
+    CUcontext context;
+    CUresult result = get_vmm_context(&context, true);
+    if (result == CUDA_SUCCESS)
+        result = validate_stream_for_context(stream, context);
+    if (result != CUDA_SUCCESS)
+        return result;
+    struct ArrayMapping *ops = calloc(count, sizeof(*ops));
+    CudaVkSparseBinding *bindings = calloc(count, sizeof(*bindings));
+    if (!ops || !bindings) {
+        free(ops);
+        free(bindings);
+        return CUDA_ERROR_OUT_OF_MEMORY;
+    }
+    const bool alias = cuda_vk_sparse_alias_supported(context->vk);
+    for (unsigned int i = 0; i < count; ++i) {
+        struct ArrayMapping *op = &ops[i];
+        result = prepare_array_mapping(context, &list[i], op);
+        if (result != CUDA_SUCCESS)
+            goto done;
+        bindings[i] = (CudaVkSparseBinding){
+            .buffer = op->allocation->vk,
+            .size = op->allocation->size,
+            .memory = op->physical ? op->physical->memory : NULL,
+            .memory_offset = op->offset
+        };
+        for (unsigned int j = 0; j < i; ++j) {
+            if (ops[j].allocation == op->allocation) {
+                result = CUDA_ERROR_INVALID_VALUE;
+                goto done;
+            }
+            if (!alias && op->physical && op->physical == ops[j].physical &&
+                mappings_overlap(op, ops[j].offset, ops[j].allocation->size)) {
+                result = CUDA_ERROR_NOT_SUPPORTED;
+                goto done;
+            }
+        }
+        if (!alias && op->physical && op->physical->mappings) {
+            for (struct CudaAllocation *a = g_allocations; a; a = a->next) {
+                if (a->array && a->array->backing == op->physical &&
+                    mappings_overlap(op, a->array->backing_offset, a->size)) {
+                    result = CUDA_ERROR_NOT_SUPPORTED;
+                    goto done;
+                }
+            }
+        }
+    }
+
+    /* This NVK queue drains earlier work and waits on one sparse-bind fence.
+     * Publish the mappings only once the whole batch has succeeded. */
+    result = vmm_backend_result(cuda_vk_sparse_bind(bindings, count));
+    if (result != CUDA_SUCCESS)
+        goto done;
+    for (unsigned int i = 0; i < count; ++i) {
+        struct CudaAllocation *a = ops[i].allocation;
+        struct CudaVmmPhysical *p = ops[i].physical;
+        struct CudaVmmPhysical *old = a->array->backing;
+        a->array->backing = p;
+        a->array->backing_offset = ops[i].offset;
+        if (p)
+            ++p->mappings;
+        if (old && --old->mappings == 0 && !old->references)
+            destroy_vmm_physical(context, old);
+    }
+done:
+    free(bindings);
+    free(ops);
+    return result;
+}
+
+CUresult cuMemMapArrayAsync_ptsz(CUarrayMapInfo *list, unsigned int count, CUstream stream)
+{
+    return cuMemMapArrayAsync(list, count, stream ? stream : CU_STREAM_PER_THREAD);
 }
 
 static CUresult get_async_allocation_context(CUcontext *context, CUstream stream)
@@ -7803,6 +8106,9 @@ static const char *error_name(CUresult error)
     case CUDA_ERROR_NO_DEVICE: return "CUDA_ERROR_NO_DEVICE";
     case CUDA_ERROR_INVALID_DEVICE: return "CUDA_ERROR_INVALID_DEVICE";
     case CUDA_ERROR_INVALID_IMAGE: return "CUDA_ERROR_INVALID_IMAGE";
+    case CUDA_ERROR_ARRAY_IS_MAPPED: return "CUDA_ERROR_ARRAY_IS_MAPPED";
+    case CUDA_ERROR_ALREADY_MAPPED: return "CUDA_ERROR_ALREADY_MAPPED";
+    case CUDA_ERROR_NOT_MAPPED: return "CUDA_ERROR_NOT_MAPPED";
     case CUDA_ERROR_INVALID_PTX: return "CUDA_ERROR_INVALID_PTX";
     case CUDA_ERROR_JIT_COMPILER_NOT_FOUND: return "CUDA_ERROR_JIT_COMPILER_NOT_FOUND";
     case CUDA_ERROR_FILE_NOT_FOUND: return "CUDA_ERROR_FILE_NOT_FOUND";
@@ -7849,6 +8155,9 @@ static const char *error_description(CUresult error)
     case CUDA_ERROR_FILE_NOT_FOUND: return "the cubin file does not exist";
     case CUDA_ERROR_OPERATING_SYSTEM: return "an operating system call failed";
     case CUDA_ERROR_INVALID_CONTEXT: return "there is no current CUDA context or the context is invalid";
+    case CUDA_ERROR_ARRAY_IS_MAPPED: return "the array still has a physical mapping";
+    case CUDA_ERROR_ALREADY_MAPPED: return "the resource is already mapped";
+    case CUDA_ERROR_NOT_MAPPED: return "the resource has no backing memory";
     case CUDA_ERROR_CONTEXT_IS_DESTROYED: return "the current CUDA context was destroyed using cuCtxDestroy";
     case CUDA_ERROR_INVALID_HANDLE: return "the module or function handle is invalid";
     case CUDA_ERROR_NOT_FOUND: return "the requested kernel function was not found";

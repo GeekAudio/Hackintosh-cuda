@@ -2763,39 +2763,54 @@ cuda_vk_sparse_memory_destroy(CudaVkSparseMemory *memory)
 }
 
 VkResult
-cuda_vk_sparse_buffer_bind(CudaVkBuffer *buffer,
-                           const CudaVkSparseBinding *bindings, uint32_t count)
+cuda_vk_sparse_bind(const CudaVkSparseBinding *bindings, uint32_t count)
 {
     if (count == 0)
         return VK_SUCCESS;
-    CudaVkContext *context = buffer->context;
+    CudaVkContext *context = bindings[0].buffer->context;
     if (!cuda_vk_sparse_vmm_supported(context))
         return VK_ERROR_FEATURE_NOT_PRESENT;
     if (cuda_vk_synchronize(context, NULL, 0) != 0)
         return VK_ERROR_DEVICE_LOST;
     VkSparseMemoryBind *binds = calloc(count, sizeof(*binds));
-    if (!binds)
+    VkSparseBufferMemoryBindInfo *buffers = calloc(count, sizeof(*buffers));
+    if (!binds || !buffers) {
+        free(buffers);
+        free(binds);
         return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    uint32_t groups = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const CudaVkSparseBinding *binding = &bindings[i];
+        CudaVkBuffer *buffer = binding->buffer;
         CudaVkSparseMemory *mem = binding->memory;
-        if (mem && (mem->context != context || binding->size > mem->size ||
-                    !(buffer->sparse_memory_types & (1u << mem->memory_type)))) {
+        if (buffer->context != context || binding->offset > buffer->size ||
+            binding->size > buffer->size - binding->offset ||
+            (mem && (mem->context != context || binding->memory_offset > mem->size ||
+                     binding->size > mem->size - binding->memory_offset ||
+                     !(buffer->sparse_memory_types & (1u << mem->memory_type))))) {
+            free(buffers);
             free(binds);
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
+        /* VMM supplies several ranges of one buffer. A deferred array
+         * submission supplies one complete range for each distinct buffer. */
+        if (!i || buffer != bindings[i - 1].buffer) {
+            buffers[groups++] = (VkSparseBufferMemoryBindInfo){
+                .buffer = buffer->buffer, .pBinds = &binds[i]
+            };
+        }
+        buffers[groups - 1].bindCount++;
         binds[i] = (VkSparseMemoryBind){
             .resourceOffset = binding->offset,
             .size = binding->size,
             .memory = mem ? mem->memory : VK_NULL_HANDLE,
+            .memoryOffset = mem ? binding->memory_offset : 0,
         };
     }
-    VkSparseBufferMemoryBindInfo buffer_bind = {
-        .buffer = buffer->buffer, .bindCount = count, .pBinds = binds,
-    };
     VkBindSparseInfo info = {
         .sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO,
-        .bufferBindCount = 1, .pBufferBinds = &buffer_bind,
+        .bufferBindCount = groups, .pBufferBinds = buffers,
     };
     VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VkFence fence;
@@ -2811,6 +2826,7 @@ cuda_vk_sparse_buffer_bind(CudaVkBuffer *buffer,
         else
             context->poisoned = 1;
     }
+    free(buffers);
     free(binds);
     return result;
 }

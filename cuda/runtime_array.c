@@ -3,6 +3,8 @@
 _Static_assert(sizeof(struct cudaChannelFormatDesc) == 20, "CUDA channel descriptor ABI");
 _Static_assert(sizeof(CUDA_ARRAY_DESCRIPTOR) == 24, "CUDA array descriptor ABI");
 _Static_assert(sizeof(CUDA_ARRAY3D_DESCRIPTOR) == 40, "CUDA array 3D descriptor ABI");
+_Static_assert(sizeof(struct cudaArrayMemoryRequirements) == 32, "Runtime memory requirements ABI");
+_Static_assert(sizeof(CUDA_ARRAY_MEMORY_REQUIREMENTS) == 32, "Driver memory requirements ABI");
 
 typedef struct {
     enum cudaChannelFormatKind kind;
@@ -27,10 +29,11 @@ struct cudaChannelFormatDesc CUDARTAPI cudaCreateChannelDesc(
     return (struct cudaChannelFormatDesc){x, y, z, w, kind};
 }
 
-static cudaError_t allocate_array(cudaArray_t *out, const struct cudaChannelFormatDesc *desc,
-                                  struct cudaExtent extent, unsigned int flags)
+static cudaError_t allocate_array(cudaArray_t *out, cudaMipmappedArray_t *mipmap,
+                                  const struct cudaChannelFormatDesc *desc,
+                                  struct cudaExtent extent, unsigned int flags, unsigned int levels)
 {
-    if (!out || !desc)
+    if ((!out && !mipmap) || !desc)
         return cudaErrorInvalidValue;
     const int bits = desc->x;
     const unsigned int channels = desc->w ? 4 : desc->y ? 2 : 1;
@@ -50,6 +53,13 @@ static cudaError_t allocate_array(cudaArray_t *out, const struct cudaChannelForm
     cudaError_t error = cuda_runtime_ensure_context();
     if (error != cudaSuccess)
         return error;
+    if (mipmap) {
+        CUmipmappedArray parent;
+        CUresult result = cuMipmappedArrayCreate(&parent, &volume, levels);
+        if (result == CUDA_SUCCESS)
+            *mipmap = (cudaMipmappedArray_t)parent;
+        return nvkCudaRuntimeFromDriver(result);
+    }
     CUarray array = NULL;
     CUresult result = cuArray3DCreate_v2(&array, &volume);
     if (result == CUDA_SUCCESS)
@@ -61,13 +71,75 @@ cudaError_t CUDARTAPI cudaMallocArray(cudaArray_t *out, const struct cudaChannel
                                       size_t width, size_t height, unsigned int flags)
 {
     return nvkCudaRuntimeSetLastError(allocate_array(
-        out, desc, (struct cudaExtent){width, height, 0}, flags));
+        out, NULL, desc, (struct cudaExtent){width, height, 0}, flags, 1));
 }
 
 cudaError_t CUDARTAPI cudaMalloc3DArray(cudaArray_t *out, const struct cudaChannelFormatDesc *desc,
                                         struct cudaExtent extent, unsigned int flags)
 {
-    return nvkCudaRuntimeSetLastError(allocate_array(out, desc, extent, flags));
+    return nvkCudaRuntimeSetLastError(allocate_array(out, NULL, desc, extent, flags, 1));
+}
+
+cudaError_t CUDARTAPI cudaMallocMipmappedArray(cudaMipmappedArray_t *out,
+    const struct cudaChannelFormatDesc *desc, struct cudaExtent extent,
+    unsigned int levels, unsigned int flags)
+{
+    return nvkCudaRuntimeSetLastError(allocate_array(NULL, out, desc, extent, flags, levels));
+}
+
+cudaError_t CUDARTAPI cudaGetMipmappedArrayLevel(cudaArray_t *out,
+    cudaMipmappedArray_const_t parent, unsigned int level)
+{
+    if (!out)
+        return nvkCudaRuntimeSetLastError(cudaErrorInvalidValue);
+    cudaError_t error = cuda_runtime_ensure_context();
+    if (error != cudaSuccess)
+        return error;
+    CUarray array;
+    CUresult result = cuMipmappedArrayGetLevel(&array, (CUmipmappedArray)parent, level);
+    if (result == CUDA_SUCCESS)
+        *out = (cudaArray_t)array;
+    return nvkCudaRuntimeSetLastError(nvkCudaRuntimeFromDriver(result));
+}
+
+cudaError_t CUDARTAPI cudaFreeMipmappedArray(cudaMipmappedArray_t parent)
+{
+    if (!parent)
+        return cudaSuccess;
+    cudaError_t error = cuda_runtime_ensure_context();
+    if (error != cudaSuccess)
+        return error;
+    return nvkCudaRuntimeSetLastError(nvkCudaRuntimeFromDriver(
+        cuMipmappedArrayDestroy((CUmipmappedArray)parent)));
+}
+
+static cudaError_t requirements(struct cudaArrayMemoryRequirements *out, const void *resource,
+                                bool parent, int device)
+{
+    if (!out)
+        return cudaErrorInvalidValue;
+    cudaError_t error = cuda_runtime_ensure_context();
+    if (error != cudaSuccess)
+        return error;
+    CUDA_ARRAY_MEMORY_REQUIREMENTS info;
+    CUresult result = parent
+        ? cuMipmappedArrayGetMemoryRequirements(&info, (CUmipmappedArray)resource, device)
+        : cuArrayGetMemoryRequirements(&info, (CUarray)resource, device);
+    if (result == CUDA_SUCCESS)
+        *out = (struct cudaArrayMemoryRequirements){.size = info.size, .alignment = info.alignment};
+    return nvkCudaRuntimeFromDriver(result);
+}
+
+cudaError_t CUDARTAPI cudaArrayGetMemoryRequirements(
+    struct cudaArrayMemoryRequirements *out, cudaArray_t array, int device)
+{
+    return nvkCudaRuntimeSetLastError(requirements(out, array, false, device));
+}
+
+cudaError_t CUDARTAPI cudaMipmappedArrayGetMemoryRequirements(
+    struct cudaArrayMemoryRequirements *out, cudaMipmappedArray_t parent, int device)
+{
+    return nvkCudaRuntimeSetLastError(requirements(out, parent, true, device));
 }
 
 static cudaError_t array_info(cudaArray_const_t array, struct cudaChannelFormatDesc *desc,

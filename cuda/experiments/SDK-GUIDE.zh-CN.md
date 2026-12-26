@@ -135,7 +135,7 @@ python3 tests/verify_jit_lto_sample.py /path/to/jitLto.cpp
 
 使用 `cuArrayCreate` 或 `cudaMallocArray` 分配一维、二维存储。使用 `cuArray3DCreate` 或 `cudaMalloc3DArray` 分配三维、分层或立方体贴图存储。高度为零表示一维，深度为零表示非分层的一维或二维数组。Driver 与 Runtime 在同一 CUDA 上下文中共用数组句柄，每个数组只需调用一次 `cuArrayDestroy` 或 `cudaFreeArray` 释放。
 
-SDK 使用私有设备缓冲区保存紧密排列的数组。支持 1、2 或 4 个等宽通道，类型包括有符号及无符号的 8、16、32 位整数，以及 FP16 和 FP32。分层数组和立方体贴图支持描述符查询与数据传输。暂不支持纹理采样、表面访问、稀疏数组、延迟映射、多级纹理、压缩格式及平面格式。
+SDK 使用私有设备缓冲区保存紧密排列的数组。支持 1、2 或 4 个等宽通道，类型包括有符号及无符号的 8、16、32 位整数，以及 FP16 和 FP32。分层数组和立方体贴图支持描述符查询与数据传输。暂不支持纹理采样、表面访问、逐块稀疏映射、压缩格式及平面格式。
 
 | 接口 | 数组横向偏移 | 复制宽度 |
 | --- | --- | --- |
@@ -145,6 +145,20 @@ SDK 使用私有设备缓冲区保存紧密排列的数组。支持 1、2 或 4 
 | 涉及数组的 Driver 和 Runtime 三维批量复制 | 元素 | 元素 |
 
 以字节表示的偏移和宽度必须按完整的数组元素对齐。例如，5 个像素宽的 RGBA8 区域在 `cudaMemcpy2DToArray` 中使用 20 字节，在 `cudaMemcpy3D` 中宽度填 5。`cudaPitchedPtr` 的行步幅始终以字节为单位。图重放期间须保持数组句柄有效。详见[数组回归测试](../tests/cuda_arrays.c)。
+
+<a id="mipmapped-arrays-and-deferred-storage"></a>
+### 多级数组与延迟映射
+
+使用 `cuMipmappedArrayCreate` 或 `cudaMallocMipmappedArray` 创建多级数组，通过 `cuMipmappedArrayGetLevel` 或 `cudaGetMipmappedArrayLevel` 获取从零编号的级别句柄。每升一级，非零空间维度减半并向下取整，最小为 1。层数和立方体贴图面数保持不变。SDK 至少分配一级，最长空间轴缩小到 1 后停止。各级句柄归父数组所有。图重放期间须保持父数组有效，使用完毕后通过 `cuMipmappedArrayDestroy` 或 `cudaFreeMipmappedArray` 统一释放。
+
+二维、二维分层和三维数组可使用延迟映射。先查询 `cudaDevAttrDeferredMappingCudaArraySupported`，确认 NVK 渲染器支持稀疏缓冲区绑定。
+
+1. 创建时设置 `cudaArrayDeferredMapping` 或 `CUDA_ARRAY3D_DEFERRED_MAPPING`。独立数组使用 `cudaArrayGetMemoryRequirements` 查询大小和对齐要求，整条多级数组使用 `cudaMipmappedArrayGetMemoryRequirements`。Driver 提供对应的 `cu` 接口。普通分配和单个级别句柄不接受这类查询。
+2. 通过 `cuMemCreate` 分配设备物理内存池，类型选用 PINNED，设置 `allocFlags.usage = CU_MEM_CREATE_USAGE_TILE_POOL`。按查询结果指定大小和对齐的池内偏移。未映射时可查询描述符，不能读写数据。
+3. 调用 `cuMemMapArrayAsync`，传入独立数组或父数组句柄、通用内存句柄、设备掩码 1 和零标志。同一资源在列表中只能出现一次。当前后端会先等待先前的工作完成，再等待 NVK 稀疏绑定的栅栏完成后返回。请勿依赖该调用与计算并行执行。
+4. 销毁前使用零句柄和零偏移解除映射。映射成功后，即使调用者释放内存池句柄，物理内存也会保留到解除映射为止。如需稍后重新映射并读取原数据，请保留内存池句柄。
+
+参见[映射测试客户端](../tests/mipmapped_arrays.c)、[Driver 内存接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__MEM.html)及 [Runtime 内存接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__MEMORY.html)。
 
 <a id="batched-copies"></a>
 ### 批量复制

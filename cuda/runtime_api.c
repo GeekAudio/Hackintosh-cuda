@@ -80,6 +80,9 @@ static cudaError_t from_driver(CUresult result)
         return cudaErrorContextIsDestroyed;
     case CUDA_ERROR_INVALID_HANDLE:
         return cudaErrorInvalidResourceHandle;
+    case CUDA_ERROR_ARRAY_IS_MAPPED: return cudaErrorArrayIsMapped;
+    case CUDA_ERROR_ALREADY_MAPPED: return cudaErrorAlreadyMapped;
+    case CUDA_ERROR_NOT_MAPPED: return cudaErrorNotMapped;
     case CUDA_ERROR_HOST_MEMORY_ALREADY_REGISTERED:
         return cudaErrorHostMemoryAlreadyRegistered;
     case CUDA_ERROR_HOST_MEMORY_NOT_REGISTERED:
@@ -2703,6 +2706,9 @@ const char *CUDARTAPI cudaGetErrorName(cudaError_t error)
     case cudaErrorSymbolNotFound: return "cudaErrorSymbolNotFound";
     case cudaErrorOperatingSystem: return "cudaErrorOperatingSystem";
     case cudaErrorInvalidResourceHandle: return "cudaErrorInvalidResourceHandle";
+    case cudaErrorArrayIsMapped: return "cudaErrorArrayIsMapped";
+    case cudaErrorAlreadyMapped: return "cudaErrorAlreadyMapped";
+    case cudaErrorNotMapped: return "cudaErrorNotMapped";
     case cudaErrorNotPermitted: return "cudaErrorNotPermitted";
     case cudaErrorNotSupported: return "cudaErrorNotSupported";
     case cudaErrorLaunchOutOfResources: return "cudaErrorLaunchOutOfResources";
@@ -2755,6 +2761,9 @@ const char *CUDARTAPI cudaGetErrorString(cudaError_t error)
     case cudaErrorSymbolNotFound: return "the name does not match a symbol in the CUDA library";
     case cudaErrorOperatingSystem: return "an operating system call failed";
     case cudaErrorInvalidResourceHandle: return "a CUDA resource handle is invalid";
+    case cudaErrorArrayIsMapped: return "the array still has a physical mapping";
+    case cudaErrorAlreadyMapped: return "the resource is already mapped";
+    case cudaErrorNotMapped: return "the resource has no backing memory";
     case cudaErrorNotPermitted: return "the requested CUDA Runtime API operation is not permitted";
     case cudaErrorNotSupported: return "the requested CUDA Runtime API operation is not supported";
     case cudaErrorLaunchOutOfResources: return "too many resources requested for launch";

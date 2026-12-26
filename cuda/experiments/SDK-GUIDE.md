@@ -148,7 +148,7 @@ This SDK supports copy direction inference on its own allocations. A kernel acce
 
 Use `cuArrayCreate` or `cudaMallocArray` for 1D and 2D storage. Use `cuArray3DCreate` or `cudaMalloc3DArray` for volumes, layers and cubemap faces. A zero height denotes 1D storage and a zero depth denotes a non-layered 1D or 2D allocation. The Driver and Runtime share the same opaque handles in a CUDA context. Release each array once with `cuArrayDestroy` or `cudaFreeArray`.
 
-The SDK stores dense arrays in private device buffers. It accepts one, two or four equal-width channels of signed or unsigned 8-, 16- or 32-bit integers, FP16 or FP32. Layered arrays and cubemaps support descriptor queries and transfers. Texture sampling, surface access, sparse and deferred arrays, mipmaps, compressed formats and planar formats remain unsupported.
+The SDK stores dense arrays in private device buffers. It accepts one, two or four equal-width channels of signed or unsigned 8-, 16- or 32-bit integers, FP16 or FP32. Layered arrays and cubemaps support descriptor queries and transfers. Texture sampling, surface access, per-tile sparse arrays, compressed formats and planar formats remain unsupported.
 
 | API | Horizontal offset on an array | Copy width |
 | --- | --- | --- |
@@ -158,6 +158,19 @@ The SDK stores dense arrays in private device buffers. It accepts one, two or fo
 | Driver and Runtime 3D batches with an array | Elements | Elements |
 
 Byte offsets and widths must cover whole array elements. For example, an RGBA8 region five pixels wide uses 20 bytes in `cudaMemcpy2DToArray` and a width of 5 in `cudaMemcpy3D`. A pointer's pitch in `cudaPitchedPtr` is always in bytes. Keep array handles alive through every graph replay. See the [array regression](../tests/cuda_arrays.c).
+
+### Mipmapped arrays and deferred storage
+
+Create a chain with `cuMipmappedArrayCreate` or `cudaMallocMipmappedArray`. Get the zero-based level handle with `cuMipmappedArrayGetLevel` or `cudaGetMipmappedArrayLevel`. Each level halves the nonzero spatial dimensions, rounding down to a minimum of one. Layer counts and cubemap faces stay fixed. The SDK clamps the requested count to at least one and stops when the largest spatial axis reaches one. Level handles are borrowed. Keep the parent alive for graph replay, then release the parent with `cuMipmappedArrayDestroy` or `cudaFreeMipmappedArray`.
+
+For deferred 2D, layered 2D and 3D storage, first check `cudaDevAttrDeferredMappingCudaArraySupported`. This requires an NVK renderer with sparse buffer binding.
+
+1. Allocate with `cudaArrayDeferredMapping` or `CUDA_ARRAY3D_DEFERRED_MAPPING`. Request the size and alignment with `cudaArrayGetMemoryRequirements` for a standalone array or `cudaMipmappedArrayGetMemoryRequirements` for the complete chain. The Driver exposes the corresponding `cu` functions. Ordinary allocations and individual level handles reject these queries.
+2. Allocate a pinned device tile pool with `cuMemCreate` and `allocFlags.usage = CU_MEM_CREATE_USAGE_TILE_POOL`. Use the reported size and an aligned pool offset. An unmapped resource accepts descriptor queries but rejects transfers.
+3. Submit `cuMemMapArrayAsync` with the standalone or parent handle, generic memory handle, device mask 1 and zero flags. Each resource may occur only once per list. The current backend drains prior work and waits for the NVK sparse-bind fence before returning. Do not depend on overlap with computation.
+4. Unmap with a zero handle and offset before destroying the array. A successful mapping retains the physical storage if the caller releases the pool handle. Keep the pool handle if you need to remap its contents later.
+
+See the [mapping client](../tests/mipmapped_arrays.c), [Driver memory API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__MEM.html) and [Runtime memory API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__MEMORY.html).
 
 ### Batched copies
 
