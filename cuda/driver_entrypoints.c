@@ -288,6 +288,8 @@ static const Entry entries[] = {
     API(cuMipmappedArrayCreate, 5000),
     API(cuMipmappedArrayGetLevel, 5000),
     API(cuMipmappedArrayDestroy, 5000),
+    API(cuArrayGetSparseProperties, 11010),
+    API(cuMipmappedArrayGetSparseProperties, 11010),
     API(cuArrayGetMemoryRequirements, 11060),
     API(cuMipmappedArrayGetMemoryRequirements, 11060),
     STREAM(cuMemMapArrayAsync, cuMemMapArrayAsync, 11010, cuMemMapArrayAsync_ptsz),

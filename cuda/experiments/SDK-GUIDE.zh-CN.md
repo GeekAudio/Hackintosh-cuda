@@ -135,7 +135,7 @@ python3 tests/verify_jit_lto_sample.py /path/to/jitLto.cpp
 
 使用 `cuArrayCreate` 或 `cudaMallocArray` 分配一维、二维存储。使用 `cuArray3DCreate` 或 `cudaMalloc3DArray` 分配三维、分层或立方体贴图存储。高度为零表示一维，深度为零表示非分层的一维或二维数组。Driver 与 Runtime 在同一 CUDA 上下文中共用数组句柄，每个数组只需调用一次 `cuArrayDestroy` 或 `cudaFreeArray` 释放。
 
-SDK 使用私有设备缓冲区保存紧密排列的数组。支持 1、2 或 4 个等宽通道，类型包括有符号及无符号的 8、16、32 位整数，以及 FP16 和 FP32。分层数组和立方体贴图支持描述符查询与数据传输。暂不支持纹理采样、表面访问、逐块稀疏映射、压缩格式及平面格式。
+SDK 使用私有设备缓冲区保存紧密排列的数组。支持 1、2 或 4 个等宽通道，类型包括有符号及无符号的 8、16、32 位整数，以及 FP16 和 FP32。分层数组和立方体贴图支持描述符查询与数据传输。暂不支持纹理采样、表面访问、压缩格式及平面格式。
 
 | 接口 | 数组横向偏移 | 复制宽度 |
 | --- | --- | --- |
@@ -155,10 +155,21 @@ SDK 使用私有设备缓冲区保存紧密排列的数组。支持 1、2 或 4 
 
 1. 创建时设置 `cudaArrayDeferredMapping` 或 `CUDA_ARRAY3D_DEFERRED_MAPPING`。独立数组使用 `cudaArrayGetMemoryRequirements` 查询大小和对齐要求，整条多级数组使用 `cudaMipmappedArrayGetMemoryRequirements`。Driver 提供对应的 `cu` 接口。普通分配和单个级别句柄不接受这类查询。
 2. 通过 `cuMemCreate` 分配设备物理内存池，类型选用 PINNED，设置 `allocFlags.usage = CU_MEM_CREATE_USAGE_TILE_POOL`。按查询结果指定大小和对齐的池内偏移。未映射时可查询描述符，不能读写数据。
-3. 调用 `cuMemMapArrayAsync`，传入独立数组或父数组句柄、通用内存句柄、设备掩码 1 和零标志。同一资源在列表中只能出现一次。当前后端会先等待先前的工作完成，再等待 NVK 稀疏绑定的栅栏完成后返回。请勿依赖该调用与计算并行执行。
+3. 调用 `cuMemMapArrayAsync`，传入独立数组或父数组句柄、通用内存句柄、设备掩码 1 和零标志。同一延迟映射资源在列表中只能出现一次。当前后端会先等待先前的工作完成，再等待 NVK 稀疏绑定的栅栏完成后返回。请勿依赖该调用与计算并行执行。
 4. 销毁前使用零句柄和零偏移解除映射。映射成功后，即使调用者释放内存池句柄，物理内存也会保留到解除映射为止。如需稍后重新映射并读取原数据，请保留内存池句柄。
 
 参见[映射测试客户端](../tests/mipmapped_arrays.c)、[Driver 内存接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__MEM.html)及 [Runtime 内存接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__MEMORY.html)。
+
+<a id="sparse-array-tiles"></a>
+### 稀疏数组的分块映射
+
+先查询 `cudaDevAttrSparseCudaArraySupported`，再为二维、二维分层或三维数组指定 `cudaArraySparse` 或 `CUDA_ARRAY3D_SPARSE`。稀疏映射和延迟映射只能选一种。独立数组通过 `cudaArrayGetSparseProperties` 查询布局，多级数组通过父句柄调用 `cudaMipmappedArrayGetSparseProperties`。Driver 提供对应的 `cu` 接口。各级句柄用于数据传输。
+
+- 按上节方法分配设备内存池。当前后端每块占 64 KiB。块的尺寸以元素计，映射偏移和范围须按查询到的尺寸对齐。边缘不足一块时仍按整块映射，数据复制须限定在数组的逻辑范围内。
+- 使用 `CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_SPARSE_LEVEL` 时，指定级别和层号。二维数组的 Z 偏移为 0，深度为 1。一次 `cuMemMapArrayAsync` 可以提交同一数组内多个互不重叠的区域。每个区域使用连续的物理页，按 X、Y、Z 顺序排列，X 变化最快。
+- 如果 `miptailSize` 非零，从 `miptailFirstLevel` 开始的各级使用 `CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_MIPTAIL`。所有层共用一个尾部区域。层号填 0，偏移和大小按页对齐，以字节为单位，范围不能超出尾部。独立数组只要有一个空间维度小于块尺寸，也按尾部映射。
+
+调用会等待 NVK 绑定栅栏完成。捕获和重放前都要映射复制所涉及的全部页。遇到缺页时，该次复制在提交任何数据前就会返回 `CUDA_ERROR_NOT_MAPPED`。销毁父数组前应解除所有区域的映射。参见[稀疏数组测试客户端](../tests/sparse_arrays.c)。
 
 <a id="batched-copies"></a>
 ### 批量复制

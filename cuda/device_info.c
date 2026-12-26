@@ -212,6 +212,7 @@ cuDeviceGetAttribute(int *value, CUdevice_attribute attribute, CUdevice device)
         return CUDA_SUCCESS;
     case CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED:
     case CU_DEVICE_ATTRIBUTE_DEFERRED_MAPPING_CUDA_ARRAY_SUPPORTED:
+    case CU_DEVICE_ATTRIBUTE_SPARSE_CUDA_ARRAY_SUPPORTED:
         *value = nvkCuDeviceSupportsSparseVmm();
         return CUDA_SUCCESS;
     case CU_DEVICE_ATTRIBUTE_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR_SUPPORTED:
@@ -475,6 +476,7 @@ nvkCuDeviceGetRuntimeProperties(struct cudaDeviceProp *output, int device)
     properties.cooperativeLaunch = 0;
     properties.memoryPoolsSupported = 1;
     properties.deferredMappingCudaArraySupported = nvkCuDeviceSupportsSparseVmm();
+    properties.sparseCudaArraySupported = nvkCuDeviceSupportsSparseVmm();
     const unsigned geforce = geforce_sm(&vk_properties);
     if (geforce) {
         /* CUDA Programming Guide, compute capability table: 8.6, 8.9 and

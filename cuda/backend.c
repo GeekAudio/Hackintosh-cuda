@@ -2793,8 +2793,7 @@ cuda_vk_sparse_bind(const CudaVkSparseBinding *bindings, uint32_t count)
             free(binds);
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
-        /* VMM supplies several ranges of one buffer. A deferred array
-         * submission supplies one complete range for each distinct buffer. */
+        /* Callers group disjoint ranges by buffer before submission. */
         if (!i || buffer != bindings[i - 1].buffer) {
             buffers[groups++] = (VkSparseBufferMemoryBindInfo){
                 .buffer = buffer->buffer, .pBinds = &binds[i]

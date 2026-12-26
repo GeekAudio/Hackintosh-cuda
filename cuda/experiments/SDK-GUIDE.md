@@ -148,7 +148,7 @@ This SDK supports copy direction inference on its own allocations. A kernel acce
 
 Use `cuArrayCreate` or `cudaMallocArray` for 1D and 2D storage. Use `cuArray3DCreate` or `cudaMalloc3DArray` for volumes, layers and cubemap faces. A zero height denotes 1D storage and a zero depth denotes a non-layered 1D or 2D allocation. The Driver and Runtime share the same opaque handles in a CUDA context. Release each array once with `cuArrayDestroy` or `cudaFreeArray`.
 
-The SDK stores dense arrays in private device buffers. It accepts one, two or four equal-width channels of signed or unsigned 8-, 16- or 32-bit integers, FP16 or FP32. Layered arrays and cubemaps support descriptor queries and transfers. Texture sampling, surface access, per-tile sparse arrays, compressed formats and planar formats remain unsupported.
+The SDK stores dense arrays in private device buffers. It accepts one, two or four equal-width channels of signed or unsigned 8-, 16- or 32-bit integers, FP16 or FP32. Layered arrays and cubemaps support descriptor queries and transfers. Texture sampling, surface access, compressed formats and planar formats remain unsupported.
 
 | API | Horizontal offset on an array | Copy width |
 | --- | --- | --- |
@@ -167,10 +167,20 @@ For deferred 2D, layered 2D and 3D storage, first check `cudaDevAttrDeferredMapp
 
 1. Allocate with `cudaArrayDeferredMapping` or `CUDA_ARRAY3D_DEFERRED_MAPPING`. Request the size and alignment with `cudaArrayGetMemoryRequirements` for a standalone array or `cudaMipmappedArrayGetMemoryRequirements` for the complete chain. The Driver exposes the corresponding `cu` functions. Ordinary allocations and individual level handles reject these queries.
 2. Allocate a pinned device tile pool with `cuMemCreate` and `allocFlags.usage = CU_MEM_CREATE_USAGE_TILE_POOL`. Use the reported size and an aligned pool offset. An unmapped resource accepts descriptor queries but rejects transfers.
-3. Submit `cuMemMapArrayAsync` with the standalone or parent handle, generic memory handle, device mask 1 and zero flags. Each resource may occur only once per list. The current backend drains prior work and waits for the NVK sparse-bind fence before returning. Do not depend on overlap with computation.
+3. Submit `cuMemMapArrayAsync` with the standalone or parent handle, generic memory handle, device mask 1 and zero flags. Each deferred resource may occur only once per list. The current backend drains prior work and waits for the NVK sparse-bind fence before returning. Do not depend on overlap with computation.
 4. Unmap with a zero handle and offset before destroying the array. A successful mapping retains the physical storage if the caller releases the pool handle. Keep the pool handle if you need to remap its contents later.
 
 See the [mapping client](../tests/mipmapped_arrays.c), [Driver memory API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__MEM.html) and [Runtime memory API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__MEMORY.html).
+
+### Sparse array tiles
+
+Check `cudaDevAttrSparseCudaArraySupported` before requesting `cudaArraySparse` or `CUDA_ARRAY3D_SPARSE` on a 2D, layered 2D or 3D array. Choose either sparse or deferred mapping. Use `cudaArrayGetSparseProperties` on a standalone array or `cudaMipmappedArrayGetSparseProperties` on the parent. The Driver provides the equivalent `cu` queries. Individual level handles are for transfers.
+
+- Allocate a device tile pool as above. On this backend each tile occupies 64 KiB. Use the returned element dimensions for offsets and extents, including the full tile at a partial edge. Copies must stay inside the logical array.
+- For `CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_SPARSE_LEVEL`, select a level and layer. Use Z offset 0 and depth 1 for 2D. A single `cuMemMapArrayAsync` list can cover several disjoint rectangles in one array. Each rectangle consumes consecutive physical pages in X, Y, Z order with X changing fastest.
+- When `miptailSize` is nonzero, use `CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_MIPTAIL` for levels from `miptailFirstLevel` onward. All layers share one tail. Set layer 0 and give a page-aligned byte offset and size inside the tail. A standalone array smaller than one tile in any spatial dimension uses this path too.
+
+The call waits for the NVK bind fence. Map every page a copy touches before capture and replay. A missing page returns `CUDA_ERROR_NOT_MAPPED` before any part of that copy is submitted. Unmap all regions before freeing the parent. See the [sparse array client](../tests/sparse_arrays.c).
 
 ### Batched copies
 

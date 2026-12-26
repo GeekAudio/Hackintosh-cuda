@@ -92,6 +92,8 @@ From this extracted directory, run:
   ./bin/batch_copy_ptds ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/cuda_arrays ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/cuda_arrays_ptds ./cuda/kernels/vector_add.sm_86.cubin
+  ./bin/sparse_arrays ./cuda/kernels/vector_add.sm_86.cubin
+  ./bin/sparse_arrays_ptds ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/mipmapped_arrays ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/mipmapped_arrays_ptds ./cuda/kernels/vector_add.sm_86.cubin
   ./bin/runtime_graph_dependencies ./cuda/kernels/vector_add.sm_86.cubin

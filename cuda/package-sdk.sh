@@ -385,6 +385,8 @@ required_build_files=(
     batch_copy_ptds
     cuda_arrays
     cuda_arrays_ptds
+    sparse_arrays
+    sparse_arrays_ptds
     mipmapped_arrays
     mipmapped_arrays_ptds
     runtime_graph_dependencies
@@ -986,6 +988,7 @@ copy_source cuda/tests/pointer_attributes.c tests/pointer_attributes.c
 copy_source cuda/tests/driver_unified_copy.c tests/driver_unified_copy.c
 copy_source cuda/tests/batch_copy.c tests/batch_copy.c
 copy_source cuda/tests/cuda_arrays.c tests/cuda_arrays.c
+copy_source cuda/tests/sparse_arrays.c tests/sparse_arrays.c
 copy_source cuda/tests/mipmapped_arrays.c tests/mipmapped_arrays.c
 copy_source cuda/tests/runtime_graph_dependencies.c tests/runtime_graph_dependencies.c
 copy_source cuda/tests/device_reset.c tests/device_reset.c
@@ -3657,6 +3660,8 @@ for relative_file in \
     bin/batch_copy_ptds \
     bin/cuda_arrays \
     bin/cuda_arrays_ptds \
+    bin/sparse_arrays \
+    bin/sparse_arrays_ptds \
     bin/mipmapped_arrays \
     bin/mipmapped_arrays_ptds \
     bin/runtime_graph_dependencies \
@@ -4252,6 +4257,7 @@ for relative_file in \
     tests/driver_unified_copy.c \
     tests/batch_copy.c \
     tests/cuda_arrays.c \
+    tests/sparse_arrays.c \
     tests/mipmapped_arrays.c \
     tests/runtime_graph_dependencies.c \
     tests/cuda_graph.c \

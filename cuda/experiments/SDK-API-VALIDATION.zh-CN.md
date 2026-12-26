@@ -1042,7 +1042,14 @@ Runtime 解析了 CUDA 编译器注册的可写和常数符号。 探测器验�
 
 系统 NVK 渲染器支持 64 KiB 的稀疏缓冲区页面。257 × 9 的单通道 uint32 数组需要 65,536 字节，包含五级的 513 × 33 uint32 数组需要 131,072 字节。两者通过一次提交绑定到同一物理内存池中互不重叠的区域。映射或解除映射时，如果第二项参数无效，第一项的状态保持不变。向量内核通过事件在两个流之间传递数据，257 个求和结果均正确。解除映射并重新绑定后，即使调用者在映射期间释放了物理内存句柄，源数据、输出以及第 4 级标记值仍与原值一致。
 
-运行 `bin/mipmapped_arrays cuda/kernels/vector_add.sm_86.cubin`，再使用 `bin/mipmapped_arrays_ptds` 复测。渲染器不支持稀疏绑定时会跳过映射部分，普通多级数组测试仍会运行。当前实现仅支持整块映射，返回前会等待绑定栅栏完成。
+运行 `bin/mipmapped_arrays cuda/kernels/vector_add.sm_86.cubin`，再使用 `bin/mipmapped_arrays_ptds` 复测。渲染器不支持稀疏绑定时会跳过映射部分，普通多级数组测试仍会运行。延迟映射按整块资源绑定，返回前会等待绑定栅栏完成。
+
+<a id="sparse-array-transfers"></a>
+### 稀疏数组传输
+
+在 Intel macOS 26.7.6 和 RTX 3080 上，[sparse_arrays.c](../tests/sparse_arrays.c) 使用 SDK 与 NVIDIA CUDA 12.9 头文件，在两种默认流模式下均通过。测试核验了 48 字节结构布局、按版本查询入口、拒绝无效批次、最后一块缺页时保留目标标记、交换物理页，以及两条流之间 257 个向量求和结果完全一致。还验证了解除映射并重新绑定后的图重放、跨八块的三维数据传输、边界错开的数组复制、各层隔离，以及只映射两页尾部中的一页。
+
+运行 `bin/sparse_arrays cuda/kernels/vector_add.sm_86.cubin`，再使用 `bin/sparse_arrays_ptds` 复测。该测试要求支持稀疏缓冲区绑定。内核在两次数组传输之间使用线性设备缓冲区计算，测试不覆盖纹理采样和表面指令。
 
 <a id="driver-and-runtime-batch-copies"></a>
 ### Driver 与 Runtime 批量复制

@@ -135,12 +135,19 @@ struct CUarray_st {
     CUarray handle;
     CUDA_ARRAY3D_DESCRIPTOR desc;
     size_t offset;
+    bool tiled;
+};
+
+struct ArrayPage {
+    struct CudaVmmPhysical *physical;
+    size_t offset;
 };
 
 struct ArrayStorage {
     CUmipmappedArray parent;
-    struct CudaVmmPhysical *backing;
-    size_t backing_offset;
+    struct ArrayPage *pages;
+    size_t mapped_pages;
+    CUDA_ARRAY_SPARSE_PROPERTIES sparse;
     size_t element;
     unsigned int count;
     struct CUarray_st levels[];
@@ -1930,9 +1937,12 @@ static CUresult find_buffer_range_internal(CUcontext context, CUdeviceptr device
         const uint64_t range_offset = device_pointer - candidate->address;
         if (!add_size_is_in_bounds(range_offset, bytes, candidate->size))
             continue;
-        if (candidate->array && !candidate->array->backing &&
-            (candidate->array->levels[0].desc.Flags & CUDA_ARRAY3D_DEFERRED_MAPPING))
-            return CUDA_ERROR_INVALID_VALUE;
+        if (candidate->array && candidate->array->pages && bytes) {
+            size_t last = (range_offset + bytes - 1) / CUDA_VK_SPARSE_PAGE_SIZE;
+            for (size_t page = range_offset / CUDA_VK_SPARSE_PAGE_SIZE; page <= last; ++page)
+                if (!candidate->array->pages[page].physical)
+                    return CUDA_ERROR_NOT_MAPPED;
+        }
         if (candidate->vmm_reserved && !query && !vmm_range_writable(candidate, device_pointer, bytes))
             return CUDA_ERROR_INVALID_VALUE;
         if (!cuda_vk_context_device_address_is_guarded(
@@ -4453,7 +4463,7 @@ static CUresult find_array(const void *handle, bool parent, struct CudaAllocatio
 }
 
 CUresult nvk_array_layout(CUarray handle, CUDA_ARRAY3D_DESCRIPTOR *desc,
-                          CUdeviceptr *address, size_t *element)
+                          CUdeviceptr *address, size_t *element, CudaArrayTiles *tiles)
 {
     NVK_CUDA_DRIVER_GUARD();
     struct CudaAllocation **link;
@@ -4461,16 +4471,45 @@ CUresult nvk_array_layout(CUarray handle, CUDA_ARRAY3D_DESCRIPTOR *desc,
     CUresult result = find_array(handle, false, &link, &level);
     if (result != CUDA_SUCCESS)
         return result;
-    if (address && (level->desc.Flags & CUDA_ARRAY3D_DEFERRED_MAPPING) &&
-        !(*link)->array->backing)
+    const struct ArrayStorage *array = (*link)->array;
+    if (address && array->pages && !array->mapped_pages)
         return CUDA_ERROR_NOT_MAPPED;
     if (desc)
         *desc = level->desc;
     if (address)
         *address = (*link)->address + level->offset;
     if (element)
-        *element = (*link)->array->element;
+        *element = array->element;
+    if (tiles && level->tiled)
+        *tiles = (CudaArrayTiles){
+            .base = (*link)->address + level->offset,
+            .row_bytes = level->desc.Width * array->element,
+            .rows = level->desc.Height,
+            .tile_bytes = array->sparse.tileExtent.width * array->element,
+            .tile_rows = array->sparse.tileExtent.height,
+            .tile_depth = array->sparse.tileExtent.depth
+        };
     return CUDA_SUCCESS;
+}
+
+/* Each physical tile occupies one NVK page. Spread its power-of-two element
+ * count over the spatial axes, leaving array layers independent. */
+static void init_tile_extent(struct ArrayStorage *array, bool volume)
+{
+    const size_t elements = CUDA_VK_SPARSE_PAGE_SIZE / array->element;
+    unsigned int bits = 0;
+    for (size_t n = elements; n > 1; n >>= 1)
+        ++bits;
+    const unsigned int z = volume ? bits / 3 : 0;
+    const unsigned int y = (bits - z) / 2;
+    array->sparse.tileExtent.width = 1u << (bits - y - z);
+    array->sparse.tileExtent.height = 1u << y;
+    array->sparse.tileExtent.depth = 1u << z;
+}
+
+static size_t tile_count(size_t extent, unsigned int tile)
+{
+    return extent ? 1 + (extent - 1) / tile : 1;
 }
 
 static CUresult create_array_storage(CUarray *single, CUmipmappedArray *parent,
@@ -4491,11 +4530,12 @@ static CUresult create_array_storage(CUarray *single, CUmipmappedArray *parent,
                   (!layered && desc->Depth != 6))))
         return CUDA_ERROR_INVALID_VALUE;
     const bool deferred = (desc->Flags & CUDA_ARRAY3D_DEFERRED_MAPPING) != 0;
-    if (deferred && (!desc->Height || cube))
+    const bool sparse = (desc->Flags & CUDA_ARRAY3D_SPARSE) != 0;
+    if ((sparse && deferred) || ((sparse || deferred) && (!desc->Height || cube)))
         return CUDA_ERROR_INVALID_VALUE;
     if ((desc->Flags & ~(CUDA_ARRAY3D_LAYERED | CUDA_ARRAY3D_CUBEMAP |
-                         CUDA_ARRAY3D_DEFERRED_MAPPING)) ||
-        (deferred && !cuda_vk_sparse_vmm_supported(context->vk)))
+                         CUDA_ARRAY3D_DEFERRED_MAPPING | CUDA_ARRAY3D_SPARSE)) ||
+        ((deferred || sparse) && !cuda_vk_sparse_vmm_supported(context->vk)))
         return CUDA_ERROR_NOT_SUPPORTED;
     size_t component;
     switch (desc->Format) {
@@ -4534,6 +4574,8 @@ static CUresult create_array_storage(CUarray *single, CUmipmappedArray *parent,
         return CUDA_ERROR_OUT_OF_MEMORY;
     array->element = element;
     array->count = count;
+    if (sparse)
+        init_tile_extent(array, desc->Depth && !layered);
     if (parent) {
         array->parent = nvk_cuda_handle_token();
         if (!array->parent)
@@ -4550,26 +4592,46 @@ static CUresult create_array_storage(CUarray *single, CUmipmappedArray *parent,
         level->handle = nvk_cuda_handle_token();
         if (!level->handle)
             goto exhausted;
-        size_t span = element;
-        if (__builtin_mul_overflow(span, d.Width, &span) ||
-            __builtin_mul_overflow(span, d.Height ? d.Height : 1, &span) ||
-            __builtin_mul_overflow(span, d.Depth ? d.Depth : 1, &span) ||
+        const CUDA_ARRAY_SPARSE_PROPERTIES *props = &array->sparse;
+        level->tiled = sparse && d.Width >= props->tileExtent.width &&
+                       d.Height >= props->tileExtent.height &&
+                       (layered || !d.Depth || d.Depth >= props->tileExtent.depth);
+        if (sparse && !level->tiled && !props->flags) {
+            array->sparse.flags = CU_ARRAY_SPARSE_PROPERTIES_SINGLE_MIPTAIL;
+            array->sparse.miptailFirstLevel = i;
+        }
+        size_t span = level->tiled ? CUDA_VK_SPARSE_PAGE_SIZE : element;
+        size_t x = d.Width, y = d.Height ? d.Height : 1, z = d.Depth ? d.Depth : 1;
+        if (level->tiled) {
+            x = tile_count(x, props->tileExtent.width);
+            y = tile_count(y, props->tileExtent.height);
+            z = tile_count(z, props->tileExtent.depth);
+        }
+        if (__builtin_mul_overflow(span, x, &span) ||
+            __builtin_mul_overflow(span, y, &span) ||
+            __builtin_mul_overflow(span, z, &span) ||
             __builtin_add_overflow(level->offset, span, &bytes))
             goto overflow;
         if (d.Width > 1) d.Width >>= 1;
         if (d.Height > 1) d.Height >>= 1;
         if (!fixed_depth && d.Depth > 1) d.Depth >>= 1;
     }
-    if (deferred) {
+    if (deferred || sparse) {
         const size_t mask = CUDA_VK_SPARSE_PAGE_SIZE - 1;
         if (bytes > SIZE_MAX - mask)
             goto overflow;
         bytes = (bytes + mask) & ~mask;
+        if (array->sparse.flags)
+            array->sparse.miptailSize =
+                bytes - array->levels[array->sparse.miptailFirstLevel].offset;
     }
     if (g_device.max_allocation && bytes > g_device.max_allocation)
         goto exhausted;
     struct CudaAllocation *allocation = NULL;
-    if (deferred) {
+    if (deferred || sparse) {
+        array->pages = calloc(bytes / CUDA_VK_SPARSE_PAGE_SIZE, sizeof(*array->pages));
+        if (!array->pages)
+            goto exhausted;
         allocation = calloc(1, sizeof(*allocation));
         if (!allocation)
             goto exhausted;
@@ -4586,6 +4648,7 @@ static CUresult create_array_storage(CUarray *single, CUmipmappedArray *parent,
         result = create_device_allocation(context, bytes, &allocation);
     }
     if (result != CUDA_SUCCESS) {
+        free(array->pages);
         free(array);
         return result;
     }
@@ -4600,6 +4663,7 @@ overflow:
     free(array);
     return CUDA_ERROR_INVALID_VALUE;
 exhausted:
+    free(array->pages);
     free(array);
     return CUDA_ERROR_OUT_OF_MEMORY;
 }
@@ -4643,7 +4707,7 @@ CUresult cuArray3DGetDescriptor_v2(CUDA_ARRAY3D_DESCRIPTOR *out, CUarray handle)
 {
     if (!out)
         return CUDA_ERROR_INVALID_VALUE;
-    return nvk_array_layout(handle, out, NULL, NULL);
+    return nvk_array_layout(handle, out, NULL, NULL, NULL);
 }
 
 CUresult cuArrayGetDescriptor_v2(CUDA_ARRAY_DESCRIPTOR *out, CUarray handle)
@@ -4670,7 +4734,7 @@ static CUresult destroy_array_storage(const void *handle, bool parent)
     struct CudaAllocation *allocation = *link;
     if (!parent && allocation->array->parent)
         return CUDA_ERROR_INVALID_HANDLE;
-    if (allocation->array->backing)
+    if (allocation->array->mapped_pages)
         return CUDA_ERROR_ARRAY_IS_MAPPED;
     result = nvk_graph_check_context(allocation->context->handle, false);
     if (result != CUDA_SUCCESS)
@@ -4680,6 +4744,7 @@ static CUresult destroy_array_storage(const void *handle, bool parent)
         return CUDA_ERROR_UNKNOWN;
     *link = allocation->next;
     cuda_vk_buffer_destroy(allocation->vk);
+    free(allocation->array->pages);
     free(allocation->array);
     free(allocation);
     return CUDA_SUCCESS;
@@ -4739,52 +4804,166 @@ CUresult cuMipmappedArrayGetMemoryRequirements(CUDA_ARRAY_MEMORY_REQUIREMENTS *o
     return array_requirements(out, parent, true, device);
 }
 
+static CUresult sparse_properties(CUDA_ARRAY_SPARSE_PROPERTIES *out,
+                                  const void *handle, bool parent)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    if (!out)
+        return CUDA_ERROR_INVALID_VALUE;
+    struct CudaAllocation **link;
+    CUresult result = find_array(handle, parent, &link, NULL);
+    if (result != CUDA_SUCCESS)
+        return result;
+    const struct ArrayStorage *array = (*link)->array;
+    if ((!parent && array->parent) || !(array->levels[0].desc.Flags & CUDA_ARRAY3D_SPARSE))
+        return CUDA_ERROR_INVALID_VALUE;
+    *out = array->sparse;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuArrayGetSparseProperties(CUDA_ARRAY_SPARSE_PROPERTIES *out, CUarray array)
+{
+    return sparse_properties(out, array, false);
+}
+
+CUresult cuMipmappedArrayGetSparseProperties(CUDA_ARRAY_SPARSE_PROPERTIES *out,
+                                              CUmipmappedArray parent)
+{
+    return sparse_properties(out, parent, true);
+}
+
+/* A rectangle consumes consecutive physical pages, but each row may be
+ * separated from the next by unmapped tiles in the virtual array. */
 struct ArrayMapping {
     struct CudaAllocation *allocation;
     struct CudaVmmPhysical *physical;
-    size_t offset;
+    size_t offset, first, pages;
 };
 
-static CUresult prepare_array_mapping(CUcontext context, const CUarrayMapInfo *info,
-                                       struct ArrayMapping *op)
+struct ArrayRegion {
+    struct ArrayMapping row;
+    size_t height, depth, pitch, slice;
+};
+
+static CUresult sparse_region(const CUarrayMapInfo *info, struct ArrayRegion *region)
 {
-    if (info->deviceBitMask != 1 || info->flags || info->reserved[0] || info->reserved[1] ||
+    const size_t page = CUDA_VK_SPARSE_PAGE_SIZE;
+    const struct ArrayStorage *array = region->row.allocation->array;
+    const CUDA_ARRAY_SPARSE_PROPERTIES *props = &array->sparse;
+    if (info->subresourceType == CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_MIPTAIL) {
+        const __typeof__(info->subresource.miptail) *t = &info->subresource.miptail;
+        if (!props->miptailSize || t->layer || !t->size || t->offset % page ||
+            t->size % page || t->offset > props->miptailSize ||
+            t->size > props->miptailSize - t->offset)
+            return CUDA_ERROR_INVALID_VALUE;
+        region->row.first = (array->levels[props->miptailFirstLevel].offset + t->offset) / page;
+        region->row.pages = t->size / page;
+        return CUDA_SUCCESS;
+    }
+    if (info->subresourceType != CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_SPARSE_LEVEL)
+        return CUDA_ERROR_INVALID_VALUE;
+    const __typeof__(info->subresource.sparseLevel) *s = &info->subresource.sparseLevel;
+    if (s->level >= array->count || !array->levels[s->level].tiled)
+        return CUDA_ERROR_INVALID_VALUE;
+    const struct CUarray_st *level = &array->levels[s->level];
+    const CUDA_ARRAY3D_DESCRIPTOR *d = &level->desc;
+    const bool layered = (d->Flags & CUDA_ARRAY3D_LAYERED) != 0;
+    const unsigned int w = props->tileExtent.width, h = props->tileExtent.height;
+    const unsigned int depth = props->tileExtent.depth;
+    if (s->layer >= (layered ? d->Depth : 1) ||
+        !s->extentWidth || !s->extentHeight || !s->extentDepth ||
+        s->offsetX % w || s->offsetY % h || s->offsetZ % depth ||
+        s->extentWidth % w || s->extentHeight % h || s->extentDepth % depth)
+        return CUDA_ERROR_INVALID_VALUE;
+    const size_t x = s->offsetX / w, y = s->offsetY / h, z = s->offsetZ / depth;
+    const size_t gx = tile_count(d->Width, w), gy = tile_count(d->Height, h);
+    const size_t gz = layered ? 1 : tile_count(d->Depth, depth);
+    region->row.pages = s->extentWidth / w;
+    region->height = s->extentHeight / h;
+    region->depth = s->extentDepth / depth;
+    if (x >= gx || region->row.pages > gx - x ||
+        y >= gy || region->height > gy - y || z >= gz || region->depth > gz - z)
+        return CUDA_ERROR_INVALID_VALUE;
+    region->pitch = gx;
+    region->slice = gx * gy;
+    region->row.first = level->offset / page + ((z + s->layer) * gy + y) * gx + x;
+    return CUDA_SUCCESS;
+}
+
+static CUresult prepare_array_mapping(CUcontext context, const CUarrayMapInfo *info,
+                                      struct ArrayRegion *region)
+{
+    const bool parent = info->resourceType == CU_RESOURCE_TYPE_MIPMAPPED_ARRAY;
+    if ((!parent && info->resourceType != CU_RESOURCE_TYPE_ARRAY) ||
+        info->deviceBitMask != 1 || info->flags || info->reserved[0] || info->reserved[1] ||
         info->memHandleType != CU_MEM_HANDLE_TYPE_GENERIC)
         return CUDA_ERROR_INVALID_VALUE;
-    CUresult result;
-    if (info->resourceType == CU_RESOURCE_TYPE_ARRAY)
-        result = deferred_storage(info->resource.array, false, &op->allocation);
-    else if (info->resourceType == CU_RESOURCE_TYPE_MIPMAPPED_ARRAY)
-        result = deferred_storage(info->resource.mipmap, true, &op->allocation);
-    else
-        return CUDA_ERROR_INVALID_VALUE;
+    struct CudaAllocation **link;
+    const void *handle = parent ? (void *)info->resource.mipmap : (void *)info->resource.array;
+    CUresult result = find_array(handle, parent, &link, NULL);
     if (result != CUDA_SUCCESS)
         return result;
-    struct CudaAllocation *allocation = op->allocation;
-    if (info->memOperationType == CU_MEM_OPERATION_TYPE_UNMAP) {
-        if (info->memHandle.memHandle || info->offset)
-            return CUDA_ERROR_INVALID_VALUE;
-        return allocation->array->backing ? CUDA_SUCCESS : CUDA_ERROR_NOT_MAPPED;
+    struct ArrayMapping *op = &region->row;
+    op->allocation = *link;
+    const struct ArrayStorage *array = op->allocation->array;
+    if ((!parent && array->parent) || !array->pages)
+        return CUDA_ERROR_INVALID_VALUE;
+    region->height = region->depth = 1;
+    if (array->levels[0].desc.Flags & CUDA_ARRAY3D_SPARSE) {
+        result = sparse_region(info, region);
+        if (result != CUDA_SUCCESS)
+            return result;
+    } else {
+        op->pages = op->allocation->size / CUDA_VK_SPARSE_PAGE_SIZE;
     }
+    if (info->memOperationType == CU_MEM_OPERATION_TYPE_UNMAP)
+        return info->memHandle.memHandle || info->offset ? CUDA_ERROR_INVALID_VALUE : CUDA_SUCCESS;
     if (info->memOperationType != CU_MEM_OPERATION_TYPE_MAP ||
         info->offset % CUDA_VK_SPARSE_PAGE_SIZE)
         return CUDA_ERROR_INVALID_VALUE;
-    if (allocation->array->backing)
-        return CUDA_ERROR_ALREADY_MAPPED;
     struct CudaVmmPhysical *p = find_vmm_physical(context, info->memHandle.memHandle);
     if (!p || !p->references)
         return CUDA_ERROR_INVALID_HANDLE;
+    const size_t bytes = op->pages * region->height * region->depth * CUDA_VK_SPARSE_PAGE_SIZE;
     if (!(p->properties.allocFlags.usage & CU_MEM_CREATE_USAGE_TILE_POOL) ||
-        info->offset > p->size || allocation->size > p->size - info->offset)
+        info->offset > p->size || bytes > p->size - info->offset)
         return CUDA_ERROR_INVALID_VALUE;
     op->physical = p;
     op->offset = info->offset;
     return CUDA_SUCCESS;
 }
 
-static bool mappings_overlap(const struct ArrayMapping *op, size_t offset, size_t size)
+static int compare_array_mappings(const void *left, const void *right)
 {
-    return op->offset < offset + size && offset < op->offset + op->allocation->size;
+    const struct ArrayMapping *a = left, *b = right;
+    if (a->allocation != b->allocation)
+        return a->allocation->address < b->allocation->address ? -1 : 1;
+    return (a->first > b->first) - (a->first < b->first);
+}
+
+static bool array_pool_overlap(const struct ArrayRegion *regions, unsigned int index)
+{
+    const struct ArrayMapping *op = &regions[index].row;
+    const size_t page = CUDA_VK_SPARSE_PAGE_SIZE;
+    size_t end = op->offset + op->pages * regions[index].height * regions[index].depth * page;
+    for (unsigned int i = 0; i < index; ++i) {
+        const struct ArrayMapping *other = &regions[i].row;
+        if (other->physical == op->physical && other->offset < end &&
+            op->offset < other->offset + other->pages * regions[i].height * regions[i].depth * page)
+            return true;
+    }
+    if (op->physical->mappings) {
+        for (struct CudaAllocation *a = g_allocations; a; a = a->next) {
+            if (!a->array || !a->array->mapped_pages)
+                continue;
+            for (size_t i = 0; i < a->size / page; ++i) {
+                const struct ArrayPage *p = &a->array->pages[i];
+                if (p->physical == op->physical && p->offset >= op->offset && p->offset < end)
+                    return true;
+            }
+        }
+    }
+    return false;
 }
 
 CUresult cuMemMapArrayAsync(CUarrayMapInfo *list, unsigned int count, CUstream stream)
@@ -4798,64 +4977,94 @@ CUresult cuMemMapArrayAsync(CUarrayMapInfo *list, unsigned int count, CUstream s
         result = validate_stream_for_context(stream, context);
     if (result != CUDA_SUCCESS)
         return result;
-    struct ArrayMapping *ops = calloc(count, sizeof(*ops));
-    CudaVkSparseBinding *bindings = calloc(count, sizeof(*bindings));
-    if (!ops || !bindings) {
-        free(ops);
-        free(bindings);
+    struct ArrayRegion *regions = calloc(count, sizeof(*regions));
+    if (!regions)
         return CUDA_ERROR_OUT_OF_MEMORY;
-    }
+    struct ArrayMapping *ops = NULL;
+    CudaVkSparseBinding *bindings = NULL;
     const bool alias = cuda_vk_sparse_alias_supported(context->vk);
+    const size_t page = CUDA_VK_SPARSE_PAGE_SIZE;
+    size_t rows = 0;
     for (unsigned int i = 0; i < count; ++i) {
-        struct ArrayMapping *op = &ops[i];
-        result = prepare_array_mapping(context, &list[i], op);
+        result = prepare_array_mapping(context, &list[i], &regions[i]);
         if (result != CUDA_SUCCESS)
             goto done;
-        bindings[i] = (CudaVkSparseBinding){
-            .buffer = op->allocation->vk,
-            .size = op->allocation->size,
-            .memory = op->physical ? op->physical->memory : NULL,
-            .memory_offset = op->offset
-        };
-        for (unsigned int j = 0; j < i; ++j) {
-            if (ops[j].allocation == op->allocation) {
-                result = CUDA_ERROR_INVALID_VALUE;
-                goto done;
-            }
-            if (!alias && op->physical && op->physical == ops[j].physical &&
-                mappings_overlap(op, ops[j].offset, ops[j].allocation->size)) {
-                result = CUDA_ERROR_NOT_SUPPORTED;
-                goto done;
-            }
+        if (!alias && regions[i].row.physical && array_pool_overlap(regions, i)) {
+            result = CUDA_ERROR_NOT_SUPPORTED;
+            goto done;
         }
-        if (!alias && op->physical && op->physical->mappings) {
-            for (struct CudaAllocation *a = g_allocations; a; a = a->next) {
-                if (a->array && a->array->backing == op->physical &&
-                    mappings_overlap(op, a->array->backing_offset, a->size)) {
-                    result = CUDA_ERROR_NOT_SUPPORTED;
-                    goto done;
+        if (regions[i].height * regions[i].depth > UINT32_MAX - rows) {
+            result = CUDA_ERROR_INVALID_VALUE;
+            goto done;
+        }
+        rows += regions[i].height * regions[i].depth;
+    }
+    ops = calloc(rows, sizeof(*ops));
+    bindings = calloc(rows, sizeof(*bindings));
+    if (!ops || !bindings) {
+        result = CUDA_ERROR_OUT_OF_MEMORY;
+        goto done;
+    }
+    size_t n = 0;
+    for (unsigned int i = 0; i < count; ++i) {
+        const struct ArrayRegion *r = &regions[i];
+        size_t offset = r->row.offset;
+        for (size_t z = 0; z < r->depth; ++z) {
+            for (size_t y = 0; y < r->height; ++y) {
+                struct ArrayMapping *op = &ops[n++];
+                *op = r->row;
+                op->first += z * r->slice + y * r->pitch;
+                if (op->physical) {
+                    op->offset = offset;
+                    offset += op->pages * page;
                 }
             }
         }
     }
-
-    /* This NVK queue drains earlier work and waits on one sparse-bind fence.
-     * Publish the mappings only once the whole batch has succeeded. */
-    result = vmm_backend_result(cuda_vk_sparse_bind(bindings, count));
+    qsort(ops, rows, sizeof(*ops), compare_array_mappings);
+    for (size_t i = 0; i < rows; ++i) {
+        const struct ArrayMapping *op = &ops[i];
+        if (i && ops[i-1].allocation == op->allocation &&
+            ops[i-1].first + ops[i-1].pages > op->first) {
+            result = CUDA_ERROR_INVALID_VALUE;
+            goto done;
+        }
+        for (size_t j = 0; j < op->pages; ++j) {
+            const struct ArrayPage *slot = &op->allocation->array->pages[op->first + j];
+            if (!!slot->physical == !!op->physical) {
+                result = op->physical ? CUDA_ERROR_ALREADY_MAPPED : CUDA_ERROR_NOT_MAPPED;
+                goto done;
+            }
+        }
+        bindings[i] = (CudaVkSparseBinding){
+            .buffer = op->allocation->vk, .offset = op->first * page, .size = op->pages * page,
+            .memory = op->physical ? op->physical->memory : NULL, .memory_offset = op->offset
+        };
+    }
+    /* The queue drains earlier work and waits on one sparse-bind fence.
+     * Publish only after every row in the batch has succeeded. */
+    result = vmm_backend_result(cuda_vk_sparse_bind(bindings, (uint32_t)rows));
     if (result != CUDA_SUCCESS)
         goto done;
-    for (unsigned int i = 0; i < count; ++i) {
-        struct CudaAllocation *a = ops[i].allocation;
+    for (size_t i = 0; i < rows; ++i) {
+        struct ArrayStorage *array = ops[i].allocation->array;
         struct CudaVmmPhysical *p = ops[i].physical;
-        struct CudaVmmPhysical *old = a->array->backing;
-        a->array->backing = p;
-        a->array->backing_offset = ops[i].offset;
-        if (p)
-            ++p->mappings;
-        if (old && --old->mappings == 0 && !old->references)
-            destroy_vmm_physical(context, old);
+        for (size_t j = 0; j < ops[i].pages; ++j) {
+            struct ArrayPage *slot = &array->pages[ops[i].first + j];
+            struct CudaVmmPhysical *old = slot->physical;
+            *slot = (struct ArrayPage){p, p ? ops[i].offset + j * page : 0};
+            if (p) {
+                ++array->mapped_pages;
+                ++p->mappings;
+            } else {
+                --array->mapped_pages;
+                if (--old->mappings == 0 && !old->references)
+                    destroy_vmm_physical(context, old);
+            }
+        }
     }
 done:
+    free(regions);
     free(bindings);
     free(ops);
     return result;
@@ -8041,6 +8250,8 @@ static CUresult destroy_context_resources(CUcontext context,
                 g_graph_used -= allocation->size;
         }
         cuda_vk_buffer_destroy(allocation->vk);
+        if (allocation->array)
+            free(allocation->array->pages);
         free(allocation->array);
         while (allocation->vmm_mappings) {
             struct CudaVmmMapping *mapping = allocation->vmm_mappings;

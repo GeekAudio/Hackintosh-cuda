@@ -60,6 +60,7 @@ typedef struct DriverCopy3DPlan {
     size_t width;
     size_t height;
     size_t depth;
+    CudaArrayTiles source_tiles, destination_tiles;
     DriverCopy3DKind kind;
 } DriverCopy3DPlan;
 
@@ -174,11 +175,12 @@ static CUresult classify_address(CUdeviceptr ptr, CUmemorytype *kind, size_t *av
  * handle and look it up again on every replay, including validation. */
 static CUresult resolve_array(CUarray array, size_t x, size_t width, size_t z,
                               size_t depth, size_t *element, CUdeviceptr *address,
-                              size_t *pitch, size_t *height, size_t *available)
+                              size_t *pitch, size_t *height, size_t *available,
+                              CudaArrayTiles *tiles)
 {
     CUDA_ARRAY3D_DESCRIPTOR desc;
     size_t bytes;
-    CUresult result = nvk_array_layout(array, &desc, address, &bytes);
+    CUresult result = nvk_array_layout(array, &desc, address, &bytes, tiles);
     if (result != CUDA_SUCCESS)
         return result;
     const size_t layers = desc.Depth ? desc.Depth : 1;
@@ -227,6 +229,7 @@ static CUresult prepare_copy3d(CUDA_MEMCPY3D *copy,
             copy->dstDevice = 0;
         }
     }
+    CudaArrayTiles source_tiles = {0}, destination_tiles = {0};
     CUDA_MEMCPY3D linear;
     if (copy->srcMemoryType == CU_MEMORYTYPE_ARRAY || copy->dstMemoryType == CU_MEMORYTYPE_ARRAY) {
         linear = *copy;
@@ -235,7 +238,7 @@ static CUresult prepare_copy3d(CUDA_MEMCPY3D *copy,
         if (copy->srcMemoryType == CU_MEMORYTYPE_ARRAY) {
             CUresult result = resolve_array(copy->srcArray, copy->srcXInBytes,
                 copy->WidthInBytes, copy->srcZ, copy->Depth, &element, &copy->srcDevice,
-                &copy->srcPitch, &copy->srcHeight, &source_available);
+                &copy->srcPitch, &copy->srcHeight, &source_available, &source_tiles);
             if (result != CUDA_SUCCESS)
                 return result;
             copy->srcArray = NULL;
@@ -245,7 +248,7 @@ static CUresult prepare_copy3d(CUDA_MEMCPY3D *copy,
         if (copy->dstMemoryType == CU_MEMORYTYPE_ARRAY) {
             CUresult result = resolve_array(copy->dstArray, copy->dstXInBytes,
                 copy->WidthInBytes, copy->dstZ, copy->Depth, &element, &copy->dstDevice,
-                &copy->dstPitch, &copy->dstHeight, &destination_available);
+                &copy->dstPitch, &copy->dstHeight, &destination_available, &destination_tiles);
             if (result != CUDA_SUCCESS)
                 return result;
             copy->dstArray = NULL;
@@ -273,6 +276,7 @@ static CUresult prepare_copy3d(CUDA_MEMCPY3D *copy,
         return CUDA_ERROR_INVALID_VALUE;
 
     *plan = (DriverCopy3DPlan){
+        .source_tiles = source_tiles, .destination_tiles = destination_tiles,
         .width = copy->WidthInBytes,
         .height = copy->Height,
         .depth = copy->Depth,
@@ -342,43 +346,74 @@ static bool regions_overlap(const DriverCopy3DPlan *plan)
     return false;
 }
 
-static CUresult preflight_copy3d(const DriverCopy3DPlan *plan,
-                                 CUstream stream,
-                                 bool asynchronous,
-                                 CUgraph owner)
+/* Convert a logical row to the maximal contiguous interval inside a tile.
+ * A copy may have different tile boundaries at its two endpoints. */
+static uintptr_t tile_span(const CudaArrayTiles *t, uintptr_t logical, size_t *length)
 {
-    CUdeviceptr device_source = 0;
-    const void *host_source = NULL;
-    CUdeviceptr device_destination = 0;
-    void *host_destination = NULL;
-    bool source_device = plan->kind == DRIVER_COPY3D_DEVICE_TO_HOST ||
-                         plan->kind == DRIVER_COPY3D_DEVICE_TO_DEVICE;
-    bool destination_device = plan->kind == DRIVER_COPY3D_HOST_TO_DEVICE ||
-                              plan->kind == DRIVER_COPY3D_DEVICE_TO_DEVICE;
+    if (!t->tile_bytes)
+        return logical;
+    const size_t offset = logical - t->base;
+    const size_t x = offset % t->row_bytes;
+    const size_t y = (offset / t->row_bytes) % t->rows;
+    const size_t z = offset / t->row_bytes / t->rows;
+    const size_t nx = (t->row_bytes - 1) / t->tile_bytes + 1;
+    const size_t ny = (t->rows - 1) / t->tile_rows + 1;
+    const size_t index = ((z / t->tile_depth) * ny + y / t->tile_rows) * nx + x / t->tile_bytes;
+    const size_t local = ((z % t->tile_depth) * t->tile_rows + y % t->tile_rows) *
+                         t->tile_bytes + x % t->tile_bytes;
+    const size_t available = t->tile_bytes - x % t->tile_bytes;
+    if (*length > available)
+        *length = available;
+    return t->base + index * t->tile_bytes * t->tile_rows * t->tile_depth + local;
+}
 
+static CUresult process_copy_rows(const DriverCopy3DPlan *plan, CUstream stream,
+                                  bool asynchronous, CUgraph owner, bool submit)
+{
+    const bool src_device = plan->kind == DRIVER_COPY3D_DEVICE_TO_HOST ||
+                            plan->kind == DRIVER_COPY3D_DEVICE_TO_DEVICE;
+    const bool dst_device = plan->kind == DRIVER_COPY3D_HOST_TO_DEVICE ||
+                            plan->kind == DRIVER_COPY3D_DEVICE_TO_DEVICE;
     for (size_t z = 0; z < plan->depth; ++z) {
         for (size_t y = 0; y < plan->height; ++y) {
-            uintptr_t source = row_address(plan->source, plan->source_pitch,
-                                           plan->source_slice_pitch, y, z);
-            uintptr_t destination = row_address(
-                plan->destination, plan->destination_pitch,
-                plan->destination_slice_pitch, y, z);
-            device_source = source_device ? (CUdeviceptr)source : 0;
-            host_source = source_device ? NULL : (const void *)source;
-            device_destination = destination_device
-                ? (CUdeviceptr)destination : 0;
-            host_destination = destination_device
-                ? NULL : (void *)destination;
-            CUresult result = owner
-                ? nvk_graph_validate_copy_row(owner, device_source, host_source,
-                                              device_destination, host_destination, plan->width)
-                : nvkCuMemcpy3DPreflight(stream, device_source, host_source, device_destination,
-                                         host_destination, plan->width, asynchronous ? 1 : 0);
-            if (result != CUDA_SUCCESS)
-                return result;
+            uintptr_t src = row_address(plan->source, plan->source_pitch,
+                                        plan->source_slice_pitch, y, z);
+            uintptr_t dst = row_address(plan->destination, plan->destination_pitch,
+                                        plan->destination_slice_pitch, y, z);
+            for (size_t x = 0; x < plan->width;) {
+                size_t n = plan->width - x;
+                uintptr_t a = tile_span(&plan->source_tiles, src + x, &n);
+                uintptr_t b = tile_span(&plan->destination_tiles, dst + x, &n);
+                CUdeviceptr ds = src_device ? a : 0, dd = dst_device ? b : 0;
+                const void *hs = src_device ? NULL : (const void *)a;
+                void *hd = dst_device ? NULL : (void *)b;
+                CUresult result;
+                if (!submit) {
+                    result = owner
+                        ? nvk_graph_validate_copy_row(owner, ds, hs, dd, hd, n)
+                        : nvkCuMemcpy3DPreflight(stream, ds, hs, dd, hd, n, asynchronous);
+                } else if (src_device && dst_device) {
+                    result = cuMemcpyDtoDAsync_v2(dd, ds, n, stream);
+                } else if (dst_device) {
+                    result = cuMemcpyHtoDAsync_v2(dd, hs, n, stream);
+                } else if (src_device) {
+                    result = cuMemcpyDtoHAsync_v2(hd, ds, n, stream);
+                } else {
+                    return CUDA_ERROR_INVALID_VALUE;
+                }
+                if (result != CUDA_SUCCESS)
+                    return result;
+                x += n;
+            }
         }
     }
     return CUDA_SUCCESS;
+}
+
+static CUresult preflight_copy3d(const DriverCopy3DPlan *plan,
+                                 CUstream stream, bool asynchronous, CUgraph owner)
+{
+    return process_copy_rows(plan, stream, asynchronous, owner, false);
 }
 
 static bool copy3d_overlaps(const DriverCopy3DPlan *plan)
@@ -442,7 +477,8 @@ static CUresult submit_copy3d(const CUDA_MEMCPY3D *copy,
 
     /* Reuse the synchronous Driver paths for contiguous copies. In
      * particular, legacy pageable uploads need no full-size staging buffer. */
-    if (!asynchronous && plan->height == 1 && plan->depth == 1) {
+    if (!asynchronous && plan->height == 1 && plan->depth == 1 &&
+        !plan->source_tiles.tile_bytes && !plan->destination_tiles.tile_bytes) {
         const bool ptds = stream == CU_STREAM_PER_THREAD;
         switch (plan->kind) {
         case DRIVER_COPY3D_HOST_TO_DEVICE:
@@ -495,36 +531,9 @@ static CUresult submit_copy3d(const CUDA_MEMCPY3D *copy,
         return CUDA_SUCCESS;
     }
 
-    for (size_t z = 0; z < plan->depth; ++z) {
-        for (size_t y = 0; y < plan->height; ++y) {
-            uintptr_t source = row_address(plan->source, plan->source_pitch,
-                                           plan->source_slice_pitch, y, z);
-            uintptr_t destination = row_address(
-                plan->destination, plan->destination_pitch,
-                plan->destination_slice_pitch, y, z);
-            switch (plan->kind) {
-            case DRIVER_COPY3D_HOST_TO_DEVICE:
-                result = cuMemcpyHtoDAsync_v2(
-                    (CUdeviceptr)destination, (const void *)source,
-                    plan->width, stream);
-                break;
-            case DRIVER_COPY3D_DEVICE_TO_HOST:
-                result = cuMemcpyDtoHAsync_v2(
-                    (void *)destination, (CUdeviceptr)source,
-                    plan->width, stream);
-                break;
-            case DRIVER_COPY3D_DEVICE_TO_DEVICE:
-                result = cuMemcpyDtoDAsync_v2(
-                    (CUdeviceptr)destination, (CUdeviceptr)source,
-                    plan->width, stream);
-                break;
-            case DRIVER_COPY3D_HOST_TO_HOST:
-                return CUDA_ERROR_INVALID_VALUE;
-            }
-            if (result != CUDA_SUCCESS)
-                return result;
-        }
-    }
+    result = process_copy_rows(plan, stream, asynchronous, NULL, true);
+    if (result != CUDA_SUCCESS)
+        return result;
     return asynchronous ? CUDA_SUCCESS : cuStreamSynchronize(stream);
 }
 
@@ -575,7 +584,7 @@ static CUresult prepare_batch_item(BatchCopy *item, const CUDA_MEMCPY3D_BATCH_OP
     size_t element = 1;
     if (src_array || dst_array) {
         CUresult status = nvk_array_layout(src_array ? op->src.op.array.array :
-            op->dst.op.array.array, NULL, NULL, &element);
+            op->dst.op.array.array, NULL, NULL, &element, NULL);
         if (status != CUDA_SUCCESS)
             return status;
     }

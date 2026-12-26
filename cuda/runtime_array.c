@@ -5,6 +5,8 @@ _Static_assert(sizeof(CUDA_ARRAY_DESCRIPTOR) == 24, "CUDA array descriptor ABI")
 _Static_assert(sizeof(CUDA_ARRAY3D_DESCRIPTOR) == 40, "CUDA array 3D descriptor ABI");
 _Static_assert(sizeof(struct cudaArrayMemoryRequirements) == 32, "Runtime memory requirements ABI");
 _Static_assert(sizeof(CUDA_ARRAY_MEMORY_REQUIREMENTS) == 32, "Driver memory requirements ABI");
+_Static_assert(sizeof(struct cudaArraySparseProperties) == 48, "Runtime sparse properties ABI");
+_Static_assert(sizeof(CUDA_ARRAY_SPARSE_PROPERTIES) == 48, "Driver sparse properties ABI");
 
 typedef struct {
     enum cudaChannelFormatKind kind;
@@ -111,6 +113,40 @@ cudaError_t CUDARTAPI cudaFreeMipmappedArray(cudaMipmappedArray_t parent)
         return error;
     return nvkCudaRuntimeSetLastError(nvkCudaRuntimeFromDriver(
         cuMipmappedArrayDestroy((CUmipmappedArray)parent)));
+}
+
+static cudaError_t sparse_properties(struct cudaArraySparseProperties *out,
+                                     const void *resource, bool parent)
+{
+    if (!out)
+        return cudaErrorInvalidValue;
+    cudaError_t error = cuda_runtime_ensure_context();
+    if (error != cudaSuccess)
+        return error;
+    CUDA_ARRAY_SPARSE_PROPERTIES info;
+    CUresult result = parent
+        ? cuMipmappedArrayGetSparseProperties(&info, (CUmipmappedArray)resource)
+        : cuArrayGetSparseProperties(&info, (CUarray)resource);
+    if (result == CUDA_SUCCESS) {
+        *out = (struct cudaArraySparseProperties){
+            .tileExtent = {info.tileExtent.width, info.tileExtent.height, info.tileExtent.depth},
+            .miptailFirstLevel = info.miptailFirstLevel, .miptailSize = info.miptailSize,
+            .flags = info.flags
+        };
+    }
+    return nvkCudaRuntimeFromDriver(result);
+}
+
+cudaError_t CUDARTAPI cudaArrayGetSparseProperties(
+    struct cudaArraySparseProperties *out, cudaArray_t array)
+{
+    return nvkCudaRuntimeSetLastError(sparse_properties(out, array, false));
+}
+
+cudaError_t CUDARTAPI cudaMipmappedArrayGetSparseProperties(
+    struct cudaArraySparseProperties *out, cudaMipmappedArray_t parent)
+{
+    return nvkCudaRuntimeSetLastError(sparse_properties(out, parent, true));
 }
 
 static cudaError_t requirements(struct cudaArrayMemoryRequirements *out, const void *resource,

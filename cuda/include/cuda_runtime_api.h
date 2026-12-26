@@ -161,6 +161,14 @@ typedef struct cudaArray *cudaArray_t;
 typedef const struct cudaArray *cudaArray_const_t;
 typedef struct cudaMipmappedArray *cudaMipmappedArray_t;
 typedef const struct cudaMipmappedArray *cudaMipmappedArray_const_t;
+#define cudaArraySparsePropertiesSingleMipTail 0x1
+struct cudaArraySparseProperties {
+    struct { unsigned int width, height, depth; } tileExtent;
+    unsigned int miptailFirstLevel;
+    unsigned long long miptailSize;
+    unsigned int flags;
+    unsigned int reserved[4];
+};
 struct cudaArrayMemoryRequirements {
     size_t size, alignment;
     unsigned int reserved[4];
@@ -291,6 +299,7 @@ typedef enum cudaDeviceAttr {
     cudaDevAttrManagedMemory = 83,
     cudaDevAttrMemoryPoolsSupported = 115,
     cudaDevAttrDeferredMappingCudaArraySupported = 121,
+    cudaDevAttrSparseCudaArraySupported = 112,
     cudaDevAttrMemoryPoolSupportedHandleTypes = 119,
     cudaDevAttrIpcEventSupport = 125,
     cudaDevAttrHostNumaMemoryPoolsSupported = 142,
@@ -1134,6 +1143,10 @@ cudaError_t CUDARTAPI cudaMallocMipmappedArray(cudaMipmappedArray_t *out,
 cudaError_t CUDARTAPI cudaGetMipmappedArrayLevel(cudaArray_t *levelArray,
     cudaMipmappedArray_const_t mipmap, unsigned int level);
 cudaError_t CUDARTAPI cudaFreeMipmappedArray(cudaMipmappedArray_t mipmap);
+cudaError_t CUDARTAPI cudaArrayGetSparseProperties(
+    struct cudaArraySparseProperties *out, cudaArray_t array);
+cudaError_t CUDARTAPI cudaMipmappedArrayGetSparseProperties(
+    struct cudaArraySparseProperties *out, cudaMipmappedArray_t mipmap);
 cudaError_t CUDARTAPI cudaArrayGetMemoryRequirements(
     struct cudaArrayMemoryRequirements *out, cudaArray_t array, int device);
 cudaError_t CUDARTAPI cudaMipmappedArrayGetMemoryRequirements(

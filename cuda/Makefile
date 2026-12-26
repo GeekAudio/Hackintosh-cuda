@@ -292,6 +292,7 @@ all: $(OUT)/pointer_attributes
 all: $(OUT)/driver_unified_copy $(OUT)/driver_unified_copy_ptds
 all: $(OUT)/batch_copy $(OUT)/batch_copy_ptds
 all: $(OUT)/cuda_arrays $(OUT)/cuda_arrays_ptds
+all: $(OUT)/sparse_arrays $(OUT)/sparse_arrays_ptds
 all: $(OUT)/mipmapped_arrays $(OUT)/mipmapped_arrays_ptds
 all: $(OUT)/cudnn_rnn_tanh_training_f32_cuda
 all: $(OUT)/cudnn_rnn_dynamic_f32_cuda
@@ -865,6 +866,11 @@ test-user-object-runtime-abi: $(OUT)/cuda_user_object_runtime_abi $(OUT)/cuda_us
 
 $(OUT)/cuda_user_object_runtime_local_abi.o: tests/cuda_user_object_runtime_local_abi.cpp include/cuda_runtime_api.h | $(OUT)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++14 $(WARNINGS) -Iinclude -c "$<" -o "$@"
+
+$(OUT)/sparse_arrays_ptds: PTDS_FLAGS = -DCUDA_API_PER_THREAD_DEFAULT_STREAM
+$(OUT)/sparse_arrays $(OUT)/sparse_arrays_ptds: tests/sparse_arrays.c cuda_subset.h include/cuda.h include/cuda_runtime_api.h $(OUT)/libcuda.dylib $(OUT)/libcudart.dylib
+	$(CC) $(CPPFLAGS) $(PTDS_FLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
+	    $(LOCAL_LINK) -lcuda -lcudart $(LDFLAGS) -o "$@"
 
 $(OUT)/mipmapped_arrays_ptds: PTDS_FLAGS = -DCUDA_API_PER_THREAD_DEFAULT_STREAM
 $(OUT)/mipmapped_arrays $(OUT)/mipmapped_arrays_ptds: tests/mipmapped_arrays.c cuda_subset.h include/cuda.h include/cuda_runtime_api.h $(OUT)/libcuda.dylib $(OUT)/libcudart.dylib
@@ -1751,6 +1757,8 @@ endif
 	"$(OUT)/batch_copy_ptds" "$(KERNEL)"
 	"$(OUT)/cuda_arrays" "$(KERNEL)"
 	"$(OUT)/cuda_arrays_ptds" "$(KERNEL)"
+	"$(OUT)/sparse_arrays" "$(KERNEL)"
+	"$(OUT)/sparse_arrays_ptds" "$(KERNEL)"
 	"$(OUT)/mipmapped_arrays" "$(KERNEL)"
 	"$(OUT)/mipmapped_arrays_ptds" "$(KERNEL)"
 	"$(OUT)/runtime_graph_dependencies" "$(KERNEL)"

@@ -2245,7 +2245,13 @@ On Intel macOS 26.7.6 and RTX 3080, [mipmapped_arrays.c](../tests/mipmapped_arra
 
 The system NVK renderer supported 64 KiB sparse buffer pages. A 257 × 9 single-channel uint32 array required 65,536 bytes. A five-level 513 × 33 uint32 chain required 131,072 bytes. Both were bound to disjoint offsets in one tile pool in one submission. An invalid second mapping or unmapping left the first resource unchanged. A vector kernel produced 257 matching sums across two streams with an event. The source, output and a marker in level 4 survived unmapping and rebinding, including release of the caller's physical handle while mapped.
 
-Run `bin/mipmapped_arrays cuda/kernels/vector_add.sm_86.cubin` and repeat with `bin/mipmapped_arrays_ptds`. A renderer without sparse binding skips the mapping section. Dense level tests still run. The current implementation waits for the bind fence and supports whole-resource mapping only.
+Run `bin/mipmapped_arrays cuda/kernels/vector_add.sm_86.cubin` and repeat with `bin/mipmapped_arrays_ptds`. A renderer without sparse binding skips the mapping section. Dense level tests still run. Deferred storage binds the whole resource and waits for the bind fence.
+
+### Sparse array transfers
+
+On Intel macOS 26.7.6 with an RTX 3080, [sparse_arrays.c](../tests/sparse_arrays.c) passed with the SDK and NVIDIA CUDA 12.9 headers in both default-stream modes. The client checks the 48-byte layout, versioned lookup, an invalid batch, a missing final tile with a preserved destination marker, an exchange of physical pages, and 257 exact vector sums across two streams. It also exercises graph replay after unmapping and rebinding, a volume crossing eight tiles, a shifted array copy, layer isolation and a partially mapped two-page mip tail.
+
+Run `bin/sparse_arrays cuda/kernels/vector_add.sm_86.cubin` and repeat with `bin/sparse_arrays_ptds`. This test requires sparse buffer binding. The kernel operates on linear device buffers between array transfers. Texture sampling and surface instructions are outside this test.
 
 ### Driver and Runtime batch copies
 

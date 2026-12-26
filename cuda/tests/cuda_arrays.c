@@ -109,8 +109,8 @@ static void descriptors(CUcontext primary)
     d.Depth = 6;
     DR(cuArray3DCreate(&a, &d));
     DR(cuArrayDestroy(a));
-    d.Flags = CUDA_ARRAY3D_SPARSE;
-    EXPECT(cuArray3DCreate(&a, &d), CUDA_ERROR_NOT_SUPPORTED);
+    d.Flags = CUDA_ARRAY3D_SPARSE | CUDA_ARRAY3D_DEFERRED_MAPPING;
+    BAD(cuArray3DCreate(&a, &d));
     struct cudaChannelFormatDesc wrong = cudaCreateChannelDesc(8,16,0,0,cudaChannelFormatKindUnsigned);
     cudaArray_t invalid = NULL;
     EXPECT(cudaMallocArray(&invalid, &wrong, 8, 0, 0), cudaErrorInvalidChannelDescriptor);

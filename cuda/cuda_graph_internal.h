@@ -40,8 +40,14 @@ typedef struct {
     CudaGraphFillAllocationKind fill_allocation_kind;
 } CudaGraphMemory;
 
+/* Logical rows are packed inside X-major NVK pages for tiled levels.
+ * Tails and linear arrays leave tile_bytes zero. */
+typedef struct CudaArrayTiles {
+    CUdeviceptr base;
+    size_t row_bytes, rows, tile_bytes, tile_rows, tile_depth;
+} CudaArrayTiles;
 CUresult nvk_array_layout(CUarray array, CUDA_ARRAY3D_DESCRIPTOR *desc,
-                          CUdeviceptr *address, size_t *element);
+                          CUdeviceptr *address, size_t *element, CudaArrayTiles *tiles);
 /* Resolve unified endpoints in a private descriptor before storing a node. */
 CUresult nvk_graph_validate_copy3d(CUDA_MEMCPY3D *params, CUgraph owner);
 CUresult nvk_graph_validate_copy_row(CUgraph owner, CUdeviceptr device_source,
