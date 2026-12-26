@@ -287,6 +287,7 @@ all: $(OUT)/cuda_device_discovery_threads
 all: $(OUT)/cuda_host_function
 all: $(OUT)/cuda_multihost_graph
 all: $(OUT)/generic_address_spaces
+all: $(OUT)/pointer_attributes
 all: $(OUT)/cudnn_rnn_tanh_training_f32_cuda
 all: $(OUT)/cudnn_rnn_dynamic_f32_cuda
 all: $(OUT)/cudnn_matmul_overrides $(OUT)/cudnn_diagonal_band $(OUT)/cudnn_fp8_decode $(OUT)/cudnn_sdpa_fp8 $(OUT)/cudnn_sdpa_fp8_composite
@@ -1077,6 +1078,10 @@ $(OUT)/pitched_copy $(OUT)/pitched_alloc $(OUT)/device_pci $(OUT)/device_attribu
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" \
 	    $(LOCAL_LINK) -lcudart -lcuda $(LDFLAGS) -o "$@"
 
+$(OUT)/pointer_attributes: tests/pointer_attributes.c include/cuda_runtime_api.h include/cuda.h cuda_subset.h $(OUT)/libcudart.dylib $(OUT)/libcuda.dylib
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
+	    $(LOCAL_LINK) -lcudart -lcuda $(LDFLAGS) -o "$@"
+
 $(OUT)/host_register: tests/host_register.c include/cuda_runtime_api.h include/cuda.h cuda_subset.h $(OUT)/libcudart.dylib $(OUT)/libcuda.dylib $(KERNEL)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) "$<" \
 	    $(LOCAL_LINK) -lcudart -lcuda $(LDFLAGS) -o "$@"
@@ -1714,6 +1719,7 @@ endif
 	"$(OUT)/driver_copy2d"
 	"$(OUT)/driver_copy2d_ptds"
 	"$(OUT)/driver_vmm" "$(KERNEL)"
+	"$(OUT)/pointer_attributes"
 	"$(OUT)/runtime_graph_dependencies" "$(KERNEL)"
 	"$(OUT)/graph_dot" "$(KERNEL)"
 	"$(OUT)/device_va_guard"

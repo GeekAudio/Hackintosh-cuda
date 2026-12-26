@@ -114,6 +114,25 @@ static void captured_graph(cudaStream_t a, cudaStream_t b)
     check_trimmed();
 }
 
+static void check_graph_pointer(void *pointer, unsigned int live)
+{
+    CUdeviceptr address = (CUdeviceptr)(uintptr_t)pointer;
+    CUpointer_attribute attrs[] = {CU_POINTER_ATTRIBUTE_RANGE_START_ADDR,
+        CU_POINTER_ATTRIBUTE_RANGE_SIZE, CU_POINTER_ATTRIBUTE_DEVICE_POINTER,
+        CU_POINTER_ATTRIBUTE_MAPPED};
+    CUdeviceptr start = 0, gpu = 0;
+    size_t size = 0;
+    unsigned int mapped = 42;
+    void *out[] = {&start, &size, &gpu, &mapped};
+    DR(cuPointerGetAttributes(4, attrs, out, address + 1));
+    assert(start == address && size == Bytes && mapped == live);
+    assert(gpu == (live ? address + 1 : 0));
+    struct cudaPointerAttributes info;
+    RT(cudaPointerGetAttributes(&info, (unsigned char *)pointer + 1));
+    assert(info.type == cudaMemoryTypeDevice && !info.hostPointer);
+    assert((CUdeviceptr)(uintptr_t)info.devicePointer == gpu);
+}
+
 static void explicit_graph(cudaStream_t stream, unsigned long long flags)
 {
     cudaGraph_t producer, consumer;
@@ -129,6 +148,7 @@ static void explicit_graph(cudaStream_t stream, unsigned long long flags)
     cudaGraphNode_t alloc, release;
     RT(cudaGraphAddMemAllocNode(&alloc, producer, NULL, 0, &params));
     assert(params.dptr);
+    check_graph_pointer(params.dptr, 0);
     access.flags = cudaMemAccessFlagsProtNone;
     struct cudaMemAllocNodeParams query;
     RT(cudaGraphMemAllocNodeGetParams(alloc, &query));
@@ -153,6 +173,7 @@ static void explicit_graph(cudaStream_t stream, unsigned long long flags)
         CHECK(cudaGraphLaunch(allocate, stream), cudaErrorInvalidValue);
     }
     assert(graph_bytes(cudaGraphMemAttrUsedMemCurrent) == Bytes);
+    check_graph_pointer(params.dptr, 1);
     RT(cudaGraphExecDestroy(allocate));
 
     unsigned char *output;
@@ -160,9 +181,14 @@ static void explicit_graph(cudaStream_t stream, unsigned long long flags)
     RT(cudaMemsetAsync(params.dptr, 0x71, Bytes, stream));
     RT(cudaMemcpyAsync(output, params.dptr, Bytes, cudaMemcpyDeviceToHost, stream));
     RT(cudaGraphLaunch(free, stream));
+    check_graph_pointer(params.dptr, 0);
     CHECK(cudaMemsetAsync(params.dptr, 0x80, Bytes, stream), cudaErrorInvalidDevicePointer);
     RT(cudaGraphExecDestroy(free));
     RT(cudaStreamSynchronize(stream));
+    unsigned int type = 0;
+    CHECK(cuPointerGetAttribute(&type, CU_POINTER_ATTRIBUTE_MEMORY_TYPE,
+                                (CUdeviceptr)(uintptr_t)params.dptr), CUDA_ERROR_INVALID_VALUE);
+    puts("PASS graph pointer reservation, launch, free and executable destruction");
     for (unsigned i = 0; i < Bytes; ++i)
         assert(output[i] == 0x71);
     RT(cudaFreeHost(output));

@@ -49,6 +49,24 @@ int main(int argc, char **argv)
     CUdeviceptr base;
     CUDA_CHECK(cuMemAddressReserve(&base, 3 * page, 2 * page, 0, 0));
     ASSERT(base % (2 * page) == 0);
+    CUpointer_attribute attrs[] = {
+        CU_POINTER_ATTRIBUTE_RANGE_START_ADDR, CU_POINTER_ATTRIBUTE_RANGE_SIZE,
+        CU_POINTER_ATTRIBUTE_MAPPED, CU_POINTER_ATTRIBUTE_DEVICE_POINTER,
+        CU_POINTER_ATTRIBUTE_MAPPING_BASE_ADDR, CU_POINTER_ATTRIBUTE_MAPPING_SIZE,
+        CU_POINTER_ATTRIBUTE_MEMORY_BLOCK_ID, CU_POINTER_ATTRIBUTE_ACCESS_FLAGS
+    };
+    CUdeviceptr start, alias_ptr, mapping;
+    size_t extent, mapped_size;
+    unsigned int mapped;
+    unsigned long long block;
+    CUDA_POINTER_ATTRIBUTE_ACCESS_FLAGS permission;
+    void *outputs[] = {&start, &extent, &mapped, &alias_ptr, &mapping,
+                       &mapped_size, &block, &permission};
+#define QUERY(addr) CUDA_CHECK(cuPointerGetAttributes(sizeof(attrs) / sizeof(attrs[0]), \
+                                                       attrs, outputs, (addr)))
+    QUERY(base + 4);
+    ASSERT(start == base && extent == 3 * page && !mapped && !alias_ptr &&
+           !mapping && !mapped_size && !block && !permission);
     void *entry = NULL;
     CUdriverProcAddressQueryResult query_result;
     CUDA_CHECK(cuGetProcAddress_v2("cuMemMap", &entry, 10020, 0, &query_result));
@@ -60,6 +78,14 @@ int main(int argc, char **argv)
     CUDA_CHECK(cuMemMap(base, page, 0, left, 0));
     DRIVER_CHECK(cuMemMap(base, page, 0, right, 0), CUDA_ERROR_INVALID_VALUE);
     CUDA_CHECK(cuMemMap(base + page, page, 0, right, 0));
+    QUERY(base + 4);
+    ASSERT(mapped && !alias_ptr && !permission && mapping == base &&
+           mapped_size == page && block != 0);
+    const unsigned long long left_block = block;
+    QUERY(base + page + 4);
+    ASSERT(mapped && mapping == base + page && block && block != left_block);
+    QUERY(base + 2 * page);
+    ASSERT(!mapped && !alias_ptr && !block && !permission);
     DRIVER_CHECK(cuMemAddressFree(base, 3 * page), CUDA_ERROR_INVALID_VALUE);
     DRIVER_CHECK(cuMemFree(base), CUDA_ERROR_INVALID_VALUE);
     DRIVER_CHECK(cuMemFreeAsync(base, NULL), CUDA_ERROR_INVALID_VALUE);
@@ -76,6 +102,12 @@ int main(int argc, char **argv)
     CUDA_CHECK(cuMemGetAccess(&access, &prop.location, base));
     ASSERT(access == CU_MEM_ACCESS_FLAGS_PROT_NONE);
     CUDA_CHECK(cuMemSetAccess(base, 2 * page, &desc, 1));
+    QUERY(base + 4);
+    ASSERT(start == base && extent == 3 * page && mapped && alias_ptr == base + 4 &&
+           permission == CU_POINTER_ATTRIBUTE_ACCESS_FLAG_READWRITE);
+    struct cudaPointerAttributes runtime;
+    ASSERT(cudaPointerGetAttributes(&runtime, (void *)(uintptr_t)(base + 4)) == cudaSuccess);
+    ASSERT(runtime.devicePointer == (void *)(uintptr_t)alias_ptr && !runtime.hostPointer);
     CUDA_CHECK(cuMemGetAccess(&access, &prop.location, base + page));
     ASSERT(access == CU_MEM_ACCESS_FLAGS_PROT_READWRITE);
     CUDA_CHECK(cuMemRelease(left));
@@ -103,6 +135,12 @@ int main(int argc, char **argv)
 
     desc.flags = CU_MEM_ACCESS_FLAGS_PROT_NONE;
     CUDA_CHECK(cuMemSetAccess(base, page, &desc, 1));
+    QUERY(base + 4);
+    ASSERT(mapped && block == left_block && !alias_ptr && !permission);
+    DRIVER_CHECK(cuPointerGetAttribute(&alias_ptr, CU_POINTER_ATTRIBUTE_DEVICE_POINTER,
+                                       base + 4), CUDA_ERROR_INVALID_VALUE);
+    ASSERT(cudaPointerGetAttributes(&runtime, (void *)(uintptr_t)(base + 4)) == cudaSuccess);
+    ASSERT(runtime.type == cudaMemoryTypeDevice && !runtime.devicePointer);
     DRIVER_CHECK(cuMemcpyDtoH(actual, input_a, sizeof(actual)), CUDA_ERROR_INVALID_VALUE);
     CUDA_CHECK(cuMemcpyDtoH(actual, output, sizeof(actual)));
     ASSERT(actual[0] == 32 && actual[1] == 34);
@@ -127,6 +165,12 @@ int main(int argc, char **argv)
         CUDA_CHECK(cuMemMap(base + 2 * page, page, 0, retained, 0));
     CUDA_CHECK(cuMemRelease(retained));
     CUDA_CHECK(cuMemSetAccess(base + 2 * page, page, &desc, 1));
+    QUERY(base + 4);
+    ASSERT(!mapped && !mapping && !block && !alias_ptr && !mapped_size && !permission);
+    QUERY(base + 2 * page + 4);
+    ASSERT(block == left_block && mapping == base + 2 * page &&
+           alias_ptr == mapping + 4 && mapped_size == page && start == base);
+    puts("PASS VMM reservation, mapping, access, revocation and physical ID on remap");
     CUDA_CHECK(cuMemcpyDtoH(actual, base + 3 * page - 4, sizeof(uint32_t)));
     ASSERT(actual[0] == a[0]);
     CUDA_CHECK(cuMemUnmap(base + page, page));

@@ -240,20 +240,20 @@ cudaError_t nvkRuntimeClassifyCopyPointer(const void *pointer,
     if (!pointer || !info)
         return cudaErrorInvalidValue;
 
-    result = cuPointerGetAttribute(&memory_type,
-                                   CU_POINTER_ATTRIBUTE_MEMORY_TYPE,
-                                   device_pointer);
-    if (result == CUDA_ERROR_INVALID_VALUE) {
-        /* CUDA's Driver API reports pageable host pointers as invalid CUDA
-         * pointers. Runtime callers may still use them as host endpoints. */
+    CUpointer_attribute attrs[] = {
+        CU_POINTER_ATTRIBUTE_MEMORY_TYPE,
+        CU_POINTER_ATTRIBUTE_RANGE_START_ADDR, CU_POINTER_ATTRIBUTE_RANGE_SIZE,
+    };
+    void *out[] = {&memory_type, &range_start, &range_size};
+    result = cuPointerGetAttributes(3, attrs, out, device_pointer);
+    if (result != CUDA_SUCCESS)
+        return from_driver(result);
+    if (!memory_type) {
         info->type = RUNTIME_COPY_HOST_PAGEABLE;
         info->range_start = 0;
         info->range_size = 0;
         return cudaSuccess;
     }
-    if (result != CUDA_SUCCESS)
-        return from_driver(result);
-
     if (memory_type == CU_MEMORYTYPE_DEVICE) {
         info->type = RUNTIME_COPY_DEVICE;
         info->range_start = 0;
@@ -262,17 +262,6 @@ cudaError_t nvkRuntimeClassifyCopyPointer(const void *pointer,
     }
     if (memory_type != CU_MEMORYTYPE_HOST)
         return cudaErrorInvalidValue;
-
-    result = cuPointerGetAttribute(&range_start,
-                                   CU_POINTER_ATTRIBUTE_RANGE_START_ADDR,
-                                   device_pointer);
-    if (result != CUDA_SUCCESS)
-        return from_driver(result);
-    result = cuPointerGetAttribute(&range_size,
-                                   CU_POINTER_ATTRIBUTE_RANGE_SIZE,
-                                   device_pointer);
-    if (result != CUDA_SUCCESS)
-        return from_driver(result);
 
     uintptr_t address = (uintptr_t)pointer;
     if (range_start > UINTPTR_MAX || range_size == 0 ||
@@ -1341,20 +1330,25 @@ cudaError_t CUDARTAPI cudaPointerGetAttributes(struct cudaPointerAttributes *att
     cudaError_t error = cuda_runtime_ensure_context();
     if (error != cudaSuccess)
         return error;
-    RuntimeCopyPointerInfo info;
-    error = nvkRuntimeClassifyCopyPointer(pointer, &info);
-    if (error != cudaSuccess)
-        return remember_error(error);
     struct cudaPointerAttributes result = {0};
-    if (info.type == RUNTIME_COPY_DEVICE) {
-        result.type = cudaMemoryTypeDevice;
-        result.device = g_current_device;
-        result.devicePointer = (void *)pointer;
-    } else {
-        result.type = info.type == RUNTIME_COPY_HOST_PINNED
-                          ? cudaMemoryTypeHost : cudaMemoryTypeUnregistered;
-        result.device = info.type == RUNTIME_COPY_HOST_PINNED ? g_current_device : -1;
+    unsigned int type = 0;
+    CUdeviceptr device_alias = 0;
+    CUpointer_attribute attrs[] = {
+        CU_POINTER_ATTRIBUTE_MEMORY_TYPE, CU_POINTER_ATTRIBUTE_DEVICE_ORDINAL,
+        CU_POINTER_ATTRIBUTE_DEVICE_POINTER, CU_POINTER_ATTRIBUTE_HOST_POINTER,
+    };
+    void *out[] = {&type, &result.device, &device_alias, &result.hostPointer};
+    CUresult status = cuPointerGetAttributes(4, attrs, out, (CUdeviceptr)(uintptr_t)pointer);
+    if (status != CUDA_SUCCESS)
+        return remember_error(from_driver(status));
+    result.devicePointer = (void *)(uintptr_t)device_alias;
+    if (!type) {
+        result.type = cudaMemoryTypeUnregistered;
+        result.device = -1;
         result.hostPointer = (void *)pointer;
+    } else {
+        /* Runtime reports the physical storage even when queried by BDA. */
+        result.type = result.hostPointer ? cudaMemoryTypeHost : cudaMemoryTypeDevice;
     }
     *attributes = result;
     return cudaSuccess;

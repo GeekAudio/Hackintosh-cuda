@@ -108,6 +108,19 @@ python3 tests/verify_jit_lto_sample.py /path/to/jitLto.cpp
 
 应用程序可以通过 `cuGetProcAddress`、 `cuGetProcAddress_v2` 或 `cudaGetDriverEntryPointByVersion` 的基名、 API 版本和默认流标请求 Driver 函数。 Driver ABI 的四条参数从 CUDA 11.3. 开始。 五个参数表格在初始化前添加了 CUDA 12.0. 查找工程中的查询状态。 普通环境创建根据请求版本选择 3-, 5- 或 4-argument 函数。SM 的亲和和图形共享环境是没有支持的。 单线流标记会选择匹配的启动、 传输和事件入口。 GPU 工作仍然使用一个命令的计算队列。 从 SDK 运行 `bin/driver_proc_address cuda/kernels/vector_add.sm_86.cubin` 来进行查看和加固内核启动。
 
+<a id="pointer-queries-and-synchronous-copies"></a>
+### 指针查询与同步复制
+
+`cuCtxGetApiVersion` 可查询有效上下文，传入 NULL 时查询当前上下文。支持的宽指针上下文使用 3020 版 ABI。驱动接口版本由独立的版本查询函数返回。
+
+`cuPointerGetAttributes` 在一次驱动加锁期间批量读取属性。对于 CUDA 未登记的指针，批量查询会把输出清零，单项查询 `cuPointerGetAttribute` 则会报错。锁页内存的主机地址和设备地址可能不同。Driver 将 GPU 别名视为设备复制端点，`cudaPointerGetAttributes` 则报告主机存储并返回两个别名。当前实现不会为外部注册的主机内存提供 GPU 别名。
+
+使用 `RANGE_START_ADDR` 和 `RANGE_SIZE` 查询预留的虚拟地址范围，再通过 `MAPPED`、`MAPPING_BASE_ADDR`、`MAPPING_SIZE` 和 `ACCESS_FLAGS` 检查物理映射与访问权限。存在物理映射时，GPU 仍可能没有访问权限。内存池重新分配同一内存块时，分配标识 `BUFFER_ID` 会变化，底层物理块标识 `MEMORY_BLOCK_ID` 保持不变。
+
+通过 `cuPointerSetAttribute` 将 `CU_POINTER_ATTRIBUTE_SYNC_MEMOPS` 设置为无符号整数 1 或 0。启用时会等待该分配上尚未完成的同步复制。显式异步操作仍遵循各自的流语义。暂不支持 Linux P2P 令牌查询。
+
+[Driver 指针接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__UNIFIED.html) · [上下文接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__CTX.html) · [Runtime 指针接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__UNIFIED.html)
+
 <a id="cuda-runtime-launch-configuration-and-function-attributes"></a>
 ### CUDA Runtime 启动配置和功能属性
 

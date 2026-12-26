@@ -965,6 +965,15 @@ RTX 3080 检查覆盖置放、 保护线性传输和投放传输、 记录复制
 
 Driver 保留 GPU 虚拟地址，单独分配 64 KiB- granulal 设备- 本地物理存储，并通过 Vulkan 稀疏缓冲连接到兼容的 NVK 铸造器上。 设定区域开始无法访问。 Read/write 访问将物理页面捆绑起来，取消它们。RTX 3080 测试覆盖了两个映射的复制，使用这些设备指针运行一个 Cubain, 拒绝提交前的空白，异常的映射、 重新映射和处理寿命。 此设定将一个保留限制在 4 GIB。 仅读访问、 可分享控控控以及部分映射权限仍然打开。 额外的 GPU 测试将同时验证投影者暴露稀有别名的位置。 [硬件测试](../tests/driver_vmm.c)
 
+<a id="allocation-metadata-and-synchronization"></a>
+### 分配信息与内存同步
+
+在 Intel macOS 26.7.6、RTX 3080 和系统 NVK（`5734f5e73e2623a8`）上，分别使用 SDK 与 NVIDIA CUDA 12.9 头文件编译、链接并运行了[指针测试](../tests/pointer_attributes.c)、[虚拟内存测试](../tests/driver_vmm.c)和[图内存测试](../tests/graph_memory.c)。Driver 与 Runtime 按版本查询 `cuCtxGetApiVersion`（3020）、`cuPointerSetAttribute`（6000）及 `cuPointerGetAttributes`（7000）时，两条路径返回了相同的函数入口。
+
+指针测试覆盖批量查询默认值、无效请求不写入部分结果、主机和设备别名，以及按流顺序复用内存池时的分配标识。启用分配级和上下文级同步后，在每线程默认流上传输 1 MiB 数据，立即检查流完成状态并逐字节比对，均通过。虚拟内存测试区分地址预留、物理映射和访问权限，验证重新映射后的物理块标识不变，并在跨页数据上运行向量内核。图内存测试检查分配前、启动后、释放后和可执行图销毁后的指针状态。上述结果覆盖单个 CUDA 设备。暂不支持 P2P 令牌和托管内存分配。
+
+在 SDK 解压目录中运行 `bin/pointer_attributes`、`bin/driver_vmm cuda/kernels/vector_add.sm_86.cubin` 和 `bin/graph_memory`。独立复核 ABI 时，使用 NVIDIA CUDA 12.9 Runtime、NVCC、CCCL 的头文件目录编译对应的 C 源文件，再链接 SDK 的 `libcudart_nvk` 和 `libcuda_nvk`。
+
 <a id="driver-graph-dependencies"></a>
 ### Driver 图表依赖性
 

@@ -124,6 +124,18 @@ python3 tests/verify_jit_lto_sample.py /path/to/jitLto.cpp
 
 Applications can request a Driver function by its base name, API version and default-stream flags through `cuGetProcAddress`, `cuGetProcAddress_v2` or `cudaGetDriverEntryPointByVersion`. The four-argument Driver ABI starts at CUDA 11.3. The five-argument form adds a query status in CUDA 12.0. Lookup works before initialization. Ordinary context creation selects the 3-, 5- or 4-argument function according to the requested version. SM affinity and graphics-shared contexts are unsupported. The per-thread stream flag selects matching launch, transfer and event entry points where available. GPU work still uses one ordered compute queue. Run `bin/driver_proc_address cuda/kernels/vector_add.sm_86.cubin` from the SDK to exercise lookup and a guarded kernel launch.
 
+### Pointer queries and synchronous copies
+
+Use `cuCtxGetApiVersion` to query a live context or pass NULL for the current context. The context ABI is 3020 for the supported wide-pointer contexts. The separate driver version query reports the interface level.
+
+Use `cuPointerGetAttributes` to read a batch under one driver lock. A pointer outside the CUDA registry returns zeroed outputs in this call. For the same pointer, `cuPointerGetAttribute` returns an error. A pinned allocation can have distinct host and device addresses. The Driver classifies the GPU alias as a device copy endpoint. `cudaPointerGetAttributes` reports host storage with both aliases. Externally registered host memory has no GPU alias in this implementation.
+
+For virtual memory, check the reservation with `RANGE_START_ADDR` and `RANGE_SIZE`, then inspect `MAPPED`, `MAPPING_BASE_ADDR`, `MAPPING_SIZE` and `ACCESS_FLAGS`. A physical mapping can exist without GPU access. Memory pool reuse changes the allocation's `BUFFER_ID` even when the underlying `MEMORY_BLOCK_ID` stays the same.
+
+Set `CU_POINTER_ATTRIBUTE_SYNC_MEMOPS` to an unsigned 1 or 0 through `cuPointerSetAttribute`. Enabling it retires pending synchronous copies on the allocation. Explicit asynchronous operations retain their stream semantics. The Linux P2P token query remains unsupported.
+
+[Driver pointer API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__UNIFIED.html) · [Context API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__CTX.html) · [Runtime pointer API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__UNIFIED.html)
+
 ### CUDA Runtime launch configuration and function attributes
 
 `cudaLaunchKernelExC` launches a registered kernel through the ordinary Runtime stream path. It accepts a configuration with no attributes or `cudaLaunchAttributeIgnore`. Known CUDA launch attributes outside that no-op value return `cudaErrorNotSupported`; unknown IDs and malformed configurations return errors. Cluster launches, programmatic dependent launch, and CUDA Graph launches are not implemented.

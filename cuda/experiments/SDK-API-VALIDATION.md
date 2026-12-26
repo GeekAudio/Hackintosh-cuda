@@ -2101,6 +2101,14 @@ and partial mapping permissions remain open. An additional GPU test
 verifies simultaneous aliases where the renderer exposes sparse aliasing.
 [Hardware test](../tests/driver_vmm.c)
 
+### Allocation metadata and synchronization
+
+On Intel macOS 26.7.6 with an RTX 3080 and system NVK (`5734f5e73e2623a8`), the SDK and NVIDIA CUDA 12.9 headers both compiled and linked the [pointer](../tests/pointer_attributes.c), [VMM](../tests/driver_vmm.c) and [graph memory](../tests/graph_memory.c) clients. The versioned Driver and Runtime resolvers returned the same entry points for `cuCtxGetApiVersion` (3020), `cuPointerSetAttribute` (6000) and `cuPointerGetAttributes` (7000).
+
+The pointer test checks batched defaults, rejection without partial writes, device and host aliases, and allocation identity on stream-ordered pool reuse. A 1 MiB transfer through the per-thread default stream passed immediate completion queries and byte comparisons with allocation and context synchronization enabled. The VMM test distinguishes reserved, mapped and accessible memory, checks a stable physical block ID after remapping, and runs a vector kernel across pages. The graph test checks pointer visibility before allocation, after launch, after free and after executable destruction. These checks cover a single CUDA device. P2P tokens and managed allocation remain unsupported.
+
+Run `bin/pointer_attributes`, `bin/driver_vmm cuda/kernels/vector_add.sm_86.cubin` and `bin/graph_memory` from an extracted SDK. For an independent ABI check, compile the corresponding C sources with NVIDIA CUDA 12.9 Runtime, NVCC and CCCL include directories, then link against the SDK's `libcudart_nvk` and `libcuda_nvk`.
+
 ### Driver graph dependencies
 
 The Driver supports querying incoming and outgoing dependencies, adding and
