@@ -903,6 +903,12 @@ bool nvk_graph_trace_enabled(void)
     return false;
 }
 
+int cuda_vk_finish_prepared(CudaVkPreparedKernel *prepared)
+{
+    (void)prepared;
+    return -1;
+}
+
 void cuda_vk_release_prepared(CudaVkPreparedKernel *prepared)
 {
     (void)prepared;

@@ -278,6 +278,29 @@ static void test_kernels(const char *path, CUstream stream, CUstream other)
     DR(cuGraphAddKernelNode(&node,graph,NULL,0,&kernel));
     DR(cuMemsetD32(right,3,Words));
     captured_chain(fn,stream,other,base,right);
+    /* Exercise the 64-command boundary and invalidate an interior kernel
+     * while the previous launch still holds the prepared commands. */
+    CUgraph chain;
+    CUgraphNode links[65];
+    CUgraphExec long_exec;
+    DR(cuGraphCreate(&chain,0));
+    for (size_t i=0;i<65;++i)
+        DR(cuGraphAddKernelNode(&links[i],chain,i ? &links[i-1] : NULL,i ? 1 : 0,&kernel));
+    DR(cuGraphInstantiateWithFlags(&long_exec,chain,0));
+    DR(cuMemsetD32(base,777,Words));
+    DR(cuGraphUpload(long_exec,stream));
+    DR(cuGraphLaunch(long_exec,stream));
+    DR(cuGraphNodeSetEnabled(long_exec,links[17],0));
+    DR(cuGraphUpload(long_exec,stream));
+    DR(cuGraphLaunch(long_exec,stream));
+    DR(cuGraphNodeSetEnabled(long_exec,links[17],1));
+    DR(cuGraphUpload(long_exec,stream));
+    DR(cuGraphLaunch(long_exec,stream));
+    DR(cuGraphExecDestroy(long_exec));
+    DR(cuGraphDestroy(chain));
+    DR(cuStreamSynchronize(stream));
+    read_result(base,777 + (65+64+65)*3);
+    puts("PASS 65 dependent kernels, group boundary, in-flight invalidation and re-enable");
     DR(cuMemsetD32(base,777,Words));
 
     struct Gate gate = {0};

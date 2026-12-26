@@ -165,7 +165,7 @@ if (status == cudaSuccess) {
 
 Check `result_out` and `errNode_out` (Driver `hErrNode_out`) on failure. The upload flag is a one-time action and is omitted by `cudaGraphExecGetFlags` and `cuGraphExecGetFlags`. Auto-free and node-priority flags persist. The current queue has only priority zero. Device-side graph launch is unsupported.
 
-For host launches, NVK pre-records reusable kernel commands, including kernels in child graphs. Host nodes and copies are still dispatched during replay. Updating a kernel invalidates its prepared command. A whole-graph update discards the previous preparation. Replay still works after either update, and another upload prepares the changed commands. Kernel tracing uses fresh commands for per-launch timestamps.
+For host launches, NVK records up to 64 consecutive kernels per reusable command buffer, preserving barriers between kernels. Each child graph is prepared separately. Host nodes and copies are dispatched during replay. Editing or disabling a kernel invalidates its group. A whole-graph update discards the previous preparation. Replay still works after either update, and another upload prepares the changed commands. Kernel tracing uses fresh commands for per-launch timestamps.
 
 [Driver graph API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__GRAPH.html) · [Runtime graph API](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__GRAPH.html) · [GPU test](../tests/graph_upload.c)
 

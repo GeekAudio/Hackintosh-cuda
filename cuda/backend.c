@@ -195,7 +195,8 @@ struct CudaVkFenceRef {
 /* The executable and every pending submission each own a reference. NVK
  * encodes the launch parameters into command-buffer-owned upload memory. */
 struct CudaVkPreparedKernel {
-    CudaVkFunction *function;
+    CudaVkFunction *functions[64];
+    unsigned count;
     VkCommandBuffer command;
     size_t references;
 };
@@ -4053,28 +4054,45 @@ cuda_vk_release_prepared(CudaVkPreparedKernel *prepared)
 {
     if (!prepared || --prepared->references)
         return;
-    CudaVkFunction *function = prepared->function;
-    CudaVkContext *context = function->module->context;
+    CudaVkContext *context = prepared->functions[0]->module->context;
     if (!context->poisoned)
         context->vk.FreeCommandBuffers(context->device, context->command_pool,
                                        1, &prepared->command);
+    for (unsigned i = 0; i < prepared->count; ++i) {
+        CudaVkFunction *function = prepared->functions[i];
+        if (--function->live_submissions == 0 && function->destroy_requested)
+            function_finalize(function);
+    }
     free(prepared);
-    if (--function->live_submissions == 0 && function->destroy_requested)
-        function_finalize(function);
+}
+
+int
+cuda_vk_finish_prepared(CudaVkPreparedKernel *prepared)
+{
+    if (!prepared || !prepared->count)
+        return -1;
+    CudaVkContext *context = prepared->functions[0]->module->context;
+    if (context->vk.EndCommandBuffer(prepared->command) != VK_SUCCESS)
+        return -1;
+    if (getenv("NVK_CUDA_TRACE_GRAPH_UPLOAD"))
+        fprintf(stderr, "nvk-cuda graph ready: %u kernels\n", prepared->count);
+    return 0;
 }
 
 int
 cuda_vk_submit_prepared(CudaVkPreparedKernel *prepared, uint64_t *serial,
                         char *error, size_t error_capacity)
 {
-    CudaVkFunction *function = prepared->function;
-    CudaVkContext *context = function->module->context;
-    if (function->destroy_requested || function->module->destroy_requested)
-        return set_error(error, error_capacity, "graph kernel module is closing");
+    CudaVkContext *context = prepared->functions[0]->module->context;
+    for (unsigned i = 0; i < prepared->count; ++i) {
+        CudaVkFunction *function = prepared->functions[i];
+        if (function->destroy_requested || function->module->destroy_requested)
+            return set_error(error, error_capacity, "graph kernel module is closing");
+    }
     if (prepare_submission_slot(context, error, error_capacity) != 0)
         return -1;
     if (getenv("NVK_CUDA_TRACE_GRAPH_UPLOAD"))
-        fprintf(stderr, "nvk-cuda graph submit: %s\n", function->name);
+        fprintf(stderr, "nvk-cuda graph submit: %u kernels\n", prepared->count);
     return submit_recorded_command(context, prepared->command, prepared,
                                    NULL, NULL, NULL, NULL, serial, error, error_capacity);
 }
@@ -4174,9 +4192,25 @@ cuda_vk_launch_async(CudaVkFunction *function,
         return -1;
     }
     VkCommandBuffer command_buffer = context->open_command_buffer;
-    if (prepare && begin_command_buffer_flags(context, &command_buffer,
-            VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT, error, error_capacity) != 0)
-        return -1;
+    if (prepare) {
+        CudaVkPreparedKernel *record = *prepare;
+        if (!record) {
+            record = calloc(1, sizeof(*record));
+            if (!record)
+                return set_error(error, error_capacity, "out of memory preparing graph kernel");
+            if (begin_command_buffer_flags(context, &record->command,
+                    VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT, error, error_capacity) != 0) {
+                free(record);
+                return -1;
+            }
+            record->references = 1;
+            *prepare = record;
+        } else if (record->count >= sizeof(record->functions) / sizeof(record->functions[0]) ||
+                   record->functions[0]->module->context != context) {
+            return set_error(error, error_capacity, "invalid prepared kernel group");
+        }
+        command_buffer = record->command;
+    }
 
     const int host_barriers = kernel_host_barriers();
     VkMemoryBarrier host_to_device = {
@@ -4262,18 +4296,9 @@ cuda_vk_launch_async(CudaVkFunction *function,
                 &kernel_trace->before_submit) == NVK_CALIBRATED_CLOCK_READY;
     }
     if (prepare) {
-        VkResult result = context->vk.EndCommandBuffer(command_buffer);
-        CudaVkPreparedKernel *record = result == VK_SUCCESS ? malloc(sizeof(*record)) : NULL;
-        if (!record) {
-            context->vk.FreeCommandBuffers(context->device, context->command_pool,
-                                           1, &command_buffer);
-            return result != VK_SUCCESS
-                ? vk_error(error, error_capacity, "end prepared graph kernel", result)
-                : set_error(error, error_capacity, "out of memory preparing graph kernel");
-        }
-        *record = (CudaVkPreparedKernel){function, command_buffer, 1};
+        CudaVkPreparedKernel *record = *prepare;
+        record->functions[record->count++] = function;
         ++function->live_submissions;
-        *prepare = record;
         if (getenv("NVK_CUDA_TRACE_GRAPH_UPLOAD"))
             fprintf(stderr, "nvk-cuda graph prepare: %s\n", function->name);
         return 0;

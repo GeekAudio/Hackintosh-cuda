@@ -184,6 +184,7 @@ int cuda_vk_wait_ticket_finish(CudaVkWaitTicket **ticket,
                                 size_t error_capacity);
 
 void cuda_vk_release_prepared(CudaVkPreparedKernel *prepared);
+int cuda_vk_finish_prepared(CudaVkPreparedKernel *prepared);
 int cuda_vk_submit_prepared(CudaVkPreparedKernel *prepared, uint64_t *serial,
                             char *error, size_t error_capacity);
 int cuda_vk_graph_upload_barrier(CudaVkContext *context, uint64_t *serial,

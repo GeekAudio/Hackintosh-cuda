@@ -152,7 +152,7 @@ if (status == cudaSuccess) {
 
 失败时检查 `result_out` 和 `errNode_out`（Driver 中为 `hErrNode_out`）。上传只执行一次，`cudaGraphExecGetFlags` 与 `cuGraphExecGetFlags` 不会返回该标志。自动释放和节点优先级标志会保留。当前队列只有优先级零，暂不支持从设备端启动图。
 
-对于主机启动的图，NVK 会预录可复用的内核命令，包括子图中的内核。主机节点和复制操作在重放时调度。修改某个内核后，对应的预录命令会失效。更新整张图后，旧的预录命令全部失效。两种更新后都可直接重放，也可以再次上传以预录新命令。开启内核跟踪时，每次启动都会重新录制命令，以便分别记录时间戳。
+对于主机启动的图，NVK 在每个可复用的命令缓冲区中最多预录 64 个连续内核，保留内核之间的同步屏障。每个子图单独预录。主机节点和复制操作在重放时调度。修改或禁用某个内核后，对应组的预录命令会失效。更新整张图后，旧的预录命令全部失效。两种更新后都可直接重放，也可以再次上传以预录新命令。开启内核跟踪时，每次启动都会重新录制命令，以便分别记录时间戳。
 
 [Driver 图接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__GRAPH.html) · [Runtime 图接口](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-runtime-api/group__CUDART__GRAPH.html) · [GPU 测试](../tests/graph_upload.c)
 

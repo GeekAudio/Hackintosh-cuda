@@ -95,6 +95,11 @@ struct CUgraph_st {
     CUgraph next;
 };
 
+typedef struct {
+    CudaVkPreparedKernel *command;
+    size_t count;
+} PreparedGroup;
+
 struct CUgraphExec_st {
     CUgraphExec handle;
     CUcontext context;
@@ -107,7 +112,7 @@ struct CUgraphExec_st {
     size_t edge_count;
     size_t *order;
     CUgraphExec *children; /* Recursive, immutable snapshots for child nodes. */
-    CudaVkPreparedKernel **prepared;
+    PreparedGroup *prepared; /* Indexed by topological position, not node ID. */
     cuuint64_t flags;
     uint64_t last_submission;
     CudaGraphUserObjectRef *user_objects;
@@ -519,7 +524,7 @@ static void delete_exec_object(CUgraphExec exec)
             delete_exec_object(exec->children[i]);
     if (exec->prepared) {
         for (size_t i = 0; i < exec->count; ++i)
-            cuda_vk_release_prepared(exec->prepared[i]);
+            cuda_vk_release_prepared(exec->prepared[i].command);
         free(exec->prepared);
     }
     for (size_t i = 0; i < exec->count; ++i)
@@ -3728,17 +3733,36 @@ CUresult cuGraphInstantiateWithFlags(CUgraphExec *out, CUgraph handle, unsigned 
  * Keep staged commands private until every child and the stream barrier
  * succeed. A failed refresh leaves all previously uploaded commands intact. */
 typedef struct PendingKernel {
-    CudaVkPreparedKernel **slot;
-    CudaVkPreparedKernel *command;
+    PreparedGroup *slot;
+    PreparedGroup group;
     struct PendingKernel *next;
 } PendingKernel;
+
+static void invalidate_prepared_group(CUgraphExec exec, size_t index)
+{
+    if (!exec->prepared)
+        return;
+    for (size_t i = 0; i < exec->count; ++i) {
+        PreparedGroup *group = &exec->prepared[i];
+        for (size_t j = 0; j < group->count; ++j) {
+            if (exec->order[i + j] == index) {
+                cuda_vk_release_prepared(group->command);
+                *group = (PreparedGroup){0};
+                return;
+            }
+        }
+    }
+}
 
 static CUresult prepare_exec(CUgraphExec exec, CUstream stream, PendingKernel **pending)
 {
     for (size_t i = 0; i < exec->count; ++i) {
-        const GraphNode *node = exec->nodes[i];
-        if (exec->children[i]) {
-            CUresult result = prepare_exec(exec->children[i], stream, pending);
+        const size_t index = exec->order[i];
+        const GraphNode *node = exec->nodes[index];
+        if (!exec->node_enabled[index])
+            continue;
+        if (exec->children[index]) {
+            CUresult result = prepare_exec(exec->children[index], stream, pending);
             if (result != CUDA_SUCCESS)
                 return result;
             continue;
@@ -3750,8 +3774,17 @@ static CUresult prepare_exec(CUgraphExec exec, CUstream stream, PendingKernel **
         const CudaGraphKernel *kernel = &node->command.kernel;
         if (!nvk_graph_kernel_live(kernel->function, kernel->identity))
             return CUDA_ERROR_INVALID_HANDLE;
-        if (nvk_graph_trace_enabled() || (exec->prepared && exec->prepared[i]))
+        if (nvk_graph_trace_enabled())
             continue;
+        if (exec->prepared && exec->prepared[i].command) {
+            for (size_t j = 1; j < exec->prepared[i].count; ++j) {
+                kernel = &exec->nodes[exec->order[i + j]]->command.kernel;
+                if (!nvk_graph_kernel_live(kernel->function, kernel->identity))
+                    return CUDA_ERROR_INVALID_HANDLE;
+            }
+            i += exec->prepared[i].count - 1;
+            continue;
+        }
         if (!exec->prepared) {
             exec->prepared = calloc(exec->count, sizeof(*exec->prepared));
             if (!exec->prepared)
@@ -3763,10 +3796,24 @@ static CUresult prepare_exec(CUgraphExec exec, CUstream stream, PendingKernel **
         entry->slot = &exec->prepared[i];
         entry->next = *pending;
         *pending = entry;
-        CUresult result = nvk_graph_prepare_kernel(kernel, node->arguments, stream,
-                                                    &entry->command);
-        if (result != CUDA_SUCCESS)
-            return result;
+        /* Preserve every kernel barrier. Do not cross copies, callbacks,
+         * disabled nodes, child graphs or already prepared commands. */
+        while (entry->group.count < 64 && i + entry->group.count < exec->count) {
+            size_t position = i + entry->group.count;
+            size_t next = exec->order[position];
+            node = exec->nodes[next];
+            if (exec->prepared[position].command || !exec->node_enabled[next] ||
+                node->type != CU_GRAPH_NODE_TYPE_KERNEL)
+                break;
+            CUresult result = nvk_graph_prepare_kernel(&node->command.kernel, node->arguments,
+                                                        stream, &entry->group.command);
+            if (result != CUDA_SUCCESS)
+                return result;
+            ++entry->group.count;
+        }
+        if (cuda_vk_finish_prepared(entry->group.command) != 0)
+            return CUDA_ERROR_UNKNOWN;
+        i += entry->group.count - 1;
     }
     return CUDA_SUCCESS;
 }
@@ -3794,9 +3841,9 @@ CUresult cuGraphUpload(CUgraphExec handle, CUstream stream)
         PendingKernel *entry = pending;
         pending = entry->next;
         if (result == CUDA_SUCCESS)
-            *entry->slot = entry->command;
+            *entry->slot = entry->group;
         else
-            cuda_vk_release_prepared(entry->command);
+            cuda_vk_release_prepared(entry->group.command);
         free(entry);
     }
     if (result == CUDA_SUCCESS && exec->last_submission < serial)
@@ -4047,6 +4094,8 @@ CUresult cuGraphNodeSetEnabled(CUgraphExec exec_handle, CUgraphNode node_handle,
     const size_t index = exec_source_node_index(exec, node_handle);
     if (index == SIZE_MAX || !graph_node_enable_supported(exec->nodes[index]->type))
         return CUDA_ERROR_INVALID_VALUE;
+    if (exec->node_enabled[index] != (is_enabled != 0))
+        invalidate_prepared_group(exec, index);
     exec->node_enabled[index] = is_enabled != 0;
     return CUDA_SUCCESS;
 }
@@ -4151,9 +4200,10 @@ static CUresult replay_exec_snapshot(CUgraphExec exec, CUstream stream)
         if (exec->children && exec->children[index])
             result = replay_exec_snapshot(exec->children[index], stream);
         else if (replay_phase == GRAPH_REPLAY_ENQUEUE && exec->prepared &&
-                 exec->prepared[index] && !nvk_graph_trace_enabled())
-            result = nvk_graph_submit_kernel(exec->prepared[index], stream);
-        else
+                 exec->prepared[i].command && !nvk_graph_trace_enabled()) {
+            result = nvk_graph_submit_kernel(exec->prepared[i].command, stream);
+            i += exec->prepared[i].count - 1;
+        } else
             result = replay_node(exec->nodes[index], stream,
                                  (exec->flags & CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH) != 0);
         if (result != CUDA_SUCCESS)
@@ -4704,10 +4754,7 @@ static CUresult graph_exec_kernel_node_set_params(
      * it copies each value into command-buffer-owned upload memory before the
      * launch call returns. Graph replays therefore do not retain this host
      * parameter arena after cuGraphLaunch has recorded/submitted the nodes. */
-    if (exec->prepared) {
-        cuda_vk_release_prepared(exec->prepared[exec_index]);
-        exec->prepared[exec_index] = NULL;
-    }
+    invalidate_prepared_group(exec, exec_index);
     exec->nodes[exec_index] = replacement;
     free_node(old);
     return CUDA_SUCCESS;

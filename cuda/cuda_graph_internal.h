@@ -95,6 +95,7 @@ CUresult nvk_graph_prepare_kernel(const CudaGraphKernel *kernel, void **argument
 CUresult nvk_graph_submit_kernel(CudaVkPreparedKernel *prepared, CUstream stream);
 bool nvk_graph_trace_enabled(void);
 void cuda_vk_release_prepared(CudaVkPreparedKernel *prepared);
+int cuda_vk_finish_prepared(CudaVkPreparedKernel *prepared);
 CUresult nvk_graph_upload_barrier(CUstream stream, uint64_t *serial);
 
 typedef enum {
