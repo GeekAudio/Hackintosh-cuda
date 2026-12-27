@@ -1,6 +1,6 @@
-# Local LLM inference on Intel macOS
+# Hackintosh-cuda v0.2.13 · Intel macOS inference preview
 
-[简体中文](#简体中文)
+[Install and run](#install-and-run) · [RTX 3080 test](#q4_k_l-decode-on-sm_86) · [简体中文](#简体中文)
 
 This package runs local GGUF models through the llama.cpp CUDA backend and
 NVK on Intel x86-64 macOS. The installer and launcher select a backend and
@@ -8,7 +8,7 @@ kernel set for the detected GPU. RTX 3080, RTX 5080, and both RTX 5060 IDs
 use the author’s CUDA patch for NullMoth v3.2 NVK. RTX 5080 and RTX 5060
 (`10de:2d05` and `10de:2f06`) share the Blackwell `sm_120` preview.
 [NullMoth driver](https://github.com/nullmoth/nvidia-macos-driver) ·
-[GPU and workload compatibility](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md)
+[GPU and workload compatibility](https://github.com/GeekAudio/Hackintosh-cuda/blob/v0.2.13/cuda/INFERENCE-COMPATIBILITY.md)
 
 Use this release for local GGUF inference. Model training, fine-tuning and
 training frameworks are outside its support scope.
@@ -17,7 +17,7 @@ training frameworks are outside its support scope.
 
 ### Strict VRAM placement
 
-With a matching build of the client and driver, add `--require-vram` to
+On the bundled `sm_86` profile, add `--require-vram` to
 `./qwen3-8b` to place the input embedding and all other weights on CUDA0.
 The driver reserves the 288 MiB FP16 KV buffer before weight loading and
 hands it to the matching allocation during context creation. Strict mode
@@ -27,10 +27,10 @@ other applications. Pinned CPU I/O buffers remain separate.
 For Q4_K_L check the placement log for 399 tensor overrides, a 5,229.68 MiB
 CUDA0 model buffer, 2,048 KV cells, one graph split and `Qwen3 KV: bound`.
 Every device allocation should report `placement=local`. A 37/37 offload
-message alone does not verify residency. This option requires a newer build
-than the published v0.2.12 ZIP.
+message alone does not verify residency. For `sm_89` and `sm_120`, use the regular
+commands below without `--require-vram`. Those profiles retain their v0.2.12 components.
 
-All three profiles use the same launch commands. The CUDA driver prepares
+The regular Qwen3-8B command works across all three profiles. The CUDA driver prepares
 reusable command groups for large flat graphs at first use and can upload
 weights directly to mapped memory when idle. Kernel ordering and checks
 remain enabled. With host fallback enabled, allocations of 32 MiB or more
@@ -58,10 +58,8 @@ and `llama-infer-fast`, set `NVK_CUDA_GRAPH_PREPARE_ON_LAUNCH=0` and
 
 ### Q4_K_L decode on sm_86
 
-For a development build, pair the updated driver, GGUF client and launcher with
-both `q4k_mmv.sm_86.cubin` and `qwen3_projection.sm_86.cubin` from
-`cuda/kernels/inference/`. Copy them into `targets/sm_86/cuda/kernels/inference/`
-under the package root. The launcher uses them for optimized Q4_K_L runs
+The ZIP includes `q4k_mmv.sm_86.cubin` and `qwen3_projection.sm_86.cubin`
+under `targets/sm_86/cuda/kernels/inference/`. The launcher uses them for optimized Q4_K_L runs
 in strict VRAM mode. The driver checks
 the image digest, original b12921 module identities and launch layouts.
 Unmatched matrix shapes use the original kernel. Other profiles and baseline
@@ -71,8 +69,11 @@ runs use the standard path.
 ./qwen3-8b --require-vram --models "$MODEL_DIR" --quant Q4_K_L --prompt 'Explain the phases of the Moon.' --new-tokens 192 --runs 10 --compare
 ```
 
-Build the b12921 backend with the current host adapter and
-`GGML_CUDA_GRAPHS=ON`, `GGML_CUDA_FA=ON` and `NVK_CUDA_FA_COMPAT_TILE=ON`.
+For a speed test, omit `--compare` and use `--runs 20`. The client clears KV
+for every request. Check for `sm_86 projections and GPU greedy selection enabled`.
+If the local allocation fails, free VRAM before retrying. Omitting `--require-vram`
+allows the standard path to use host memory and changes the test conditions.
+
 The launcher separates prefill and decode graphs and defaults to submitting
 up to 16 queued operations at a time. An explicit `NVK_CUDA_SUBMIT_BATCH`
 takes precedence. The strict sm_86 Q4_K_L launcher defaults to
@@ -111,6 +112,7 @@ Copies, disabled nodes and child graphs still end a group. Each executed
 kernel retains its synchronization barrier. The reported rate includes
 prefill. Measure decode alone as `(generated tokens - 1) / (duration - TTFT)`.
 
+The following developer checks use the [v0.2.13 source tree](https://github.com/GeekAudio/Hackintosh-cuda/tree/v0.2.13/cuda/tests/ggml-graph).
 For a differential test, set `CUDA_VK_ICD_LIBRARY` to the profile renderer
 and run `cuda/tests/ggml-graph/test-q4k-mmv.sh "$CUDA_LIBRARY_DIR" "$FA_PLUGIN"`
 from the repository root. Supply the new driver library directory and the
@@ -122,9 +124,9 @@ for the additional GPU projections, selection and fusion checks. This also
 compares the original and fused Q8_1 buffers byte for byte, including the
 attention scratch reuse case. The optional file is specific to sm_86.
 
-## CUDA startup in v0.2.12
+## CUDA startup in v0.2.13
 
-Use the full release ZIP; no overlay or external retry wrapper is needed.
+The full release ZIP includes the startup checks and retry logic.
 On all three profiles, the regular `./llama-infer` completion entry and
 `./qwen3-8b` reserve the full 64 GiB of virtual address space at the 8 GiB base before
 model or backend initialization. This does not allocate 64 GiB of VRAM.
@@ -141,13 +143,11 @@ the startup summary and whether an actual generation completed.
 
 ## Install and run
 
-Download the `Hackintosh-cuda-vX.Y.Z.zip` shown on the GitHub release page.
-Compare its SHA-256 with the value in the release notes. In the download
-directory, use the actual version in the following commands.
+Download the ZIP and its `.sha256` file from the [v0.2.13 prerelease](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.13). Run these commands from the download directory.
 
 ```sh
-release='Hackintosh-cuda-vX.Y.Z'
-shasum -a 256 "$release.zip"
+release='Hackintosh-cuda-v0.2.13'
+shasum -a 256 -c "$release.zip.sha256"
 unzip "$release.zip"
 cd "$release"
 bash ./install.sh
@@ -227,7 +227,7 @@ Each profile includes a Flash Attention-enabled DSpark backend with the
 same kernel fallback for the supported 128-wide FP16 attention path.
 See the compatibility list for GPU test results and use a matching draft for
 the target model.
-[GPU and workload compatibility](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md)
+[GPU and workload compatibility](https://github.com/GeekAudio/Hackintosh-cuda/blob/v0.2.13/cuda/INFERENCE-COMPATIBILITY.md)
 
 ## Ampere and Blackwell options
 
@@ -276,23 +276,25 @@ CUDA_VK_ICD_LIBRARY="$renderer" "$runner" -m "/path/to/Qwen3-8B-Q4_K_M.gguf" \
 ```
 
 See the RTX 3080 comparison using the official NullMoth v3.2 renderer.
-[Compatibility results](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-renderer)
+[Compatibility results](https://github.com/GeekAudio/Hackintosh-cuda/blob/v0.2.13/cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-renderer)
 
 ## 简体中文
+
+[安装与运行](#安装与运行) · [RTX 3080 复测](#sm_86-上的-q4_k_l-解码)
 
 本包在 Intel x86-64 macOS 上通过 llama.cpp CUDA 后端和 NVK 运行本地 GGUF
 模型。安装器和启动器会按 GPU 选择后端与内核。RTX 3080、RTX 5080 和 RTX 5060
 使用带作者 CUDA 补丁的 NullMoth v3.2 NVK。RTX 5080 与两种 RTX 5060
 （`10de:2d05` 和 `10de:2f06`）共用 Blackwell `sm_120` 预览配置。
 [NullMoth 驱动](https://github.com/nullmoth/nvidia-macos-driver) ·
-[显卡与工作负载兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md#简体中文)
+[显卡与工作负载兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/v0.2.13/cuda/INFERENCE-COMPATIBILITY.md#简体中文)
 模型训练、微调和训练框架不在支持范围内。
 
 ### Qwen3-8B GGUF 预发布
 
 #### 严格显存模式
 
-配套的新客户端和驱动支持为 `./qwen3-8b` 添加 `--require-vram`，把输入词嵌入和
+在随包提供的 `sm_86` 配置上，可为 `./qwen3-8b` 添加 `--require-vram`，把输入词嵌入和
 其他全部权重都放在 CUDA0。驱动在加载权重前预留 288 MiB FP16 KV 缓存，并在
 创建上下文时将其交给对应的分配请求。严格模式禁止设备缓冲区回退至主机内存，
 无法释放其他应用占用的显存。固定页 CPU 输入输出缓冲区仍独立存在。
@@ -300,9 +302,9 @@ See the RTX 3080 comparison using the official NullMoth v3.2 renderer.
 Q4_K_L 的日志应显示 399 个张量放入 CUDA0、5,229.68 MiB 的 CUDA0 模型缓冲区、
 2,048 个 KV 位置、单段计算图和 `Qwen3 KV: bound`。每个设备分配均应显示
 `placement=local`。仅看到 37/37 层卸载无法证明实际驻留位置。
-已发布的 v0.2.12 ZIP 尚不包含这个选项。
+`sm_89` 和 `sm_120` 沿用 v0.2.12 的组件，请使用下方常规命令并省略 `--require-vram`。
 
-三个显卡配置使用相同命令。运行库在大型无子图计算图首次执行时录制可复用的
+三个显卡配置均支持常规 Qwen3-8B 命令。运行库在大型无子图计算图首次执行时录制可复用的
 命令组，并在队列空闲时直接向可映射显存上传权重。保留内核执行顺序和校验。
 启用主机内存回退时，为不小于 32 MiB 的设备缓冲区选择存放位置时会临时留出
 128 MiB 显存，以便后续提交 GPU 命令和加载着色器。
@@ -325,10 +327,8 @@ Q4_K_L 的日志应显示 399 个张量放入 CUDA0、5,229.68 MiB 的 CUDA0 模
 
 #### sm_86 上的 Q4_K_L 解码
 
-开发版需要配套的新驱动、GGUF 客户端和启动器。把仓库中的
-`cuda/kernels/inference/` 目录下的 `q4k_mmv.sm_86.cubin` 和
-`qwen3_projection.sm_86.cubin` 复制到软件包根目录下的
-`targets/sm_86/cuda/kernels/inference/`。严格显存模式下，启动器会在
+ZIP 中的 `targets/sm_86/cuda/kernels/inference/` 已包含 `q4k_mmv.sm_86.cubin`
+和 `qwen3_projection.sm_86.cubin`。严格显存模式下，启动器会在
 Q4_K_L 优化推理时选择这些文件。驱动会校验文件摘要、原始 b12921 模块和启动参数布局。
 不匹配的矩阵形状沿用原内核。其他显卡配置和基线测试沿用标准路径。
 
@@ -336,8 +336,12 @@ Q4_K_L 优化推理时选择这些文件。驱动会校验文件摘要、原始 
 ./qwen3-8b --require-vram --models "$MODEL_DIR" --quant Q4_K_L --prompt '请解释月相变化的原因。' --new-tokens 192 --runs 10 --compare
 ```
 
-构建 b12921 后端时请使用新版主机适配器并开启 `GGML_CUDA_GRAPHS=ON`、
-`GGML_CUDA_FA=ON` 和 `NVK_CUDA_FA_COMPAT_TILE=ON`。启动器为预填充和解码分别
+测试速度时省略 `--compare` 并设置 `--runs 20`。每次请求都清空 KV。
+检查日志中是否显示 `sm_86 projections and GPU greedy selection enabled`。
+本地分配失败时请释放显存后再试。省略 `--require-vram` 会切换到允许使用主机内存的
+常规路径，测试条件也会改变。
+
+启动器为预填充和解码分别
 保存计算图，默认每次最多提交 16 项排队操作。用户设置的 `NVK_CUDA_SUBMIT_BATCH`
 优先。sm_86 的 Q4_K_L 严格显存模式默认设置 `GGML_CUDA_GRAPH_CHUNK_SIZE=0`，
 让 ggml 一次捕获完整计算图。设为 `512` 可以对照原来的分块方式。驱动仍按大小
@@ -364,6 +368,7 @@ K/V 投影、RMS 归一化与量化、注意力分块合并与量化各自合并
 禁用节点或子图仍会分组。每个实际执行的内核保留同步屏障。启动器显示的速度包含
 预填充。纯解码速度按 `（生成 token 数 − 1）/（总秒数 − 首 token 秒数）` 计算。
 
+以下开发者测试需要 [v0.2.13 源码](https://github.com/GeekAudio/Hackintosh-cuda/tree/v0.2.13/cuda/tests/ggml-graph)。
 做差分测试时，将 `CUDA_VK_ICD_LIBRARY` 指向该配置的渲染库，在仓库根目录运行
 `cuda/tests/ggml-graph/test-q4k-mmv.sh "$CUDA_LIBRARY_DIR" "$FA_PLUGIN"`。
 两个参数分别是新驱动库目录和匹配的 sm_86 `libggml-cuda-fa.so` 文件。
@@ -373,7 +378,7 @@ K/V 投影、RMS 归一化与量化、注意力分块合并与量化各自合并
 可进一步验证 GPU 投影、采样和融合路径。测试会逐字节比对原始和融合后的 Q8_1
 缓冲区，包含注意力计算复用临时缓冲区的情况。新增的可选内核文件仅适用于 sm_86。
 
-### v0.2.12 的 CUDA 启动
+### v0.2.13 的 CUDA 启动
 
 下载完整预发布 ZIP，无需额外覆盖包或外部重试脚本。三个配置的普通
 `./llama-infer` 入口（包括 `-fa on`）和 `./qwen3-8b` 都在模型和后端初始化前完整保留从
@@ -388,12 +393,11 @@ K/V 投影、RMS 归一化与量化、注意力分块合并与量化各自合并
 
 ### 安装与运行
 
-从 GitHub Release 下载 `Hackintosh-cuda-vX.Y.Z.zip`，将文件的 SHA-256 与发布说明中
-的值核对。在下载目录运行下面的命令，并将 `vX.Y.Z` 替换为实际版本。
+在 [v0.2.13 预发布页](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.13) 下载 ZIP 和对应的 `.sha256` 校验文件，在下载目录中运行以下命令。
 
 ```sh
-release='Hackintosh-cuda-vX.Y.Z'
-shasum -a 256 "$release.zip"
+release='Hackintosh-cuda-v0.2.13'
+shasum -a 256 -c "$release.zip.sha256"
 unzip "$release.zip"
 cd "$release"
 bash ./install.sh
@@ -461,7 +465,7 @@ bash ./get-models.sh "$models"
 
 各配置随包提供启用 Flash Attention 的 DSpark 后端，对支持的 128 宽 FP16 注意力
 使用同一套内核回退逻辑。请为主模型选用匹配的草稿文件，并参考各卡的验证记录。
-[显卡与工作负载兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md#简体中文)
+[显卡与工作负载兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/v0.2.13/cuda/INFERENCE-COMPATIBILITY.md#简体中文)
 
 ### Ampere 和 Blackwell 运行选项
 
@@ -495,4 +499,4 @@ Ampere 和 Blackwell 配置会合批提交 CUDA 操作，使用可缓存主机�
 推理使用同一套 NVK。填写系统已安装的渲染库绝对路径，或填写从官方发布包解压出的
 dylib 绝对路径。使用[上方命令](#use-the-original-nullmoth-nvk)执行设备检查和推理。
 RTX 3080 上的 NullMoth v3.2 原版 NVK 对照结果见
-[兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/main/cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-原版渲染库)。
+[兼容列表](https://github.com/GeekAudio/Hackintosh-cuda/blob/v0.2.13/cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-原版渲染库)。

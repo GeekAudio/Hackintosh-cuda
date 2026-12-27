@@ -41,6 +41,9 @@ export NVK_CUDA_VA_GUARD_RANGE="${NVK_CUDA_VA_GUARD_RANGE:-0x200000000:0x1000000
 source "$root/select-target.sh"
 select_inference_target "$root" "${CUDA_VK_ICD_LIBRARY:-}"
 echo "CUDA selected profile: $INFERENCE_SM" >&2
+if [[ ${NVK_CUDA_REQUIRE_DEVICE_LOCAL:-0} == 1 && $INFERENCE_SM != sm_86 ]]; then
+    fail "This package supports --require-vram on sm_86 only. Use the standard command on $INFERENCE_SM."
+fi
 export CUDA_VK_ICD_LIBRARY="$INFERENCE_RENDERER" GGML_CUDA_PDL=0
 export DYLD_LIBRARY_PATH="$INFERENCE_PROFILE/bin:$root/bin"
 export NVK_INFERENCE_ENTRY_DRIVER="$INFERENCE_PROFILE/bin/libcuda_nvk.dylib"

@@ -5,7 +5,7 @@
 <h1 align="center">Hackintosh-cuda</h1>
 
 <p align="center">
-  <a href="https://github.com/GeekAudio/Hackintosh-cuda/releases/latest">Latest release</a> · <a href="#install-and-run">Install</a> · <a href="#gpu-support">GPU support</a> · <a href="#cuda-version-in-system-information">CUDA version display</a> · <a href="#training-and-fine-tuning">Training</a> · <a href="#简体中文">简体中文</a>
+  <a href="https://github.com/GeekAudio/Hackintosh-cuda/releases/latest">Stable release</a> · <a href="https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.13">v0.2.13 preview</a> · <a href="#install-and-run">Install</a> · <a href="#gpu-support">GPU support</a> · <a href="#cuda-version-in-system-information">CUDA version display</a> · <a href="#training-and-fine-tuning">Training</a> · <a href="#简体中文">简体中文</a>
 </p>
 
 Hackintosh-cuda runs local large language models on NVIDIA GPUs under Intel
@@ -18,7 +18,7 @@ inference, GPU compatibility, and performance.
 | GPU | PCI ID | CUDA target | Inference support |
 | --- | --- | --- | --- |
 | GeForce RTX 2080 8 GB (TU104) | `10de:1e87` | `sm_75` | Community source build. Vector, matrix and address-space checks passed, and Qwen3-8B Q4_K_M ran with all 37 layers on the GPU at a 512-token context. It needs a renderer with the [Turing patch](cuda/renderer/nvk-tu104-generic-windows.patch) and is not in the release ZIP. Other Turing boards are untested. [Build and test guide](cuda/GPU-PORTING.md#example-rtx-2080-sm_75-10de1e87) |
-| GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | Supported in the release. On x86-64 macOS 26.7.4, llama.cpp b12921 ran Qwen3-8B IQ4_XS and Q4_K_L with all 37 layers and FP16 Flash Attention on the GPU. [NullMoth v3.2 NVK comparison](cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-renderer) |
+| GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | Supported. The v0.2.13 Qwen3-8B Q4_K_L preview was tested on Intel macOS 26.7.6 with 37/37 layers and FP16 KV in VRAM. IQ4_XS retains its existing path. [NullMoth v3.2 NVK comparison](cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-renderer) |
 | GeForce RTX 4060 Ti 8 GB | `10de:2803` | `sm_89` | Supported with bundled NVK. An earlier community build passed 97 diagnostics and ran all 37 Qwen3-8B Q4_K_M layers on the GPU at `-ub 1/2/8/64`. The updated v0.2.8 Ada libraries await a hardware rerun. [Hardware results](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) · [Address-space validation](https://github.com/GeekAudio/Hackintosh-cuda/issues/3#issuecomment-7430003506) |
 | GeForce RTX 4060 Laptop 8 GB (AD107) | `10de:28a0` | `sm_89` | Inference preview in v0.2.8. A community build passed vector checks and Qwen3-8B inference. The packaged build awaits a hardware rerun. [Build and test guide](cuda/GPU-PORTING.md#example-rtx-4060-laptop-sm_89-10de28a0) |
 | GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | Blackwell preview with the CUDA renderer patch for NullMoth v3.2. The community reported vector, matrix and model inference passes on earlier builds. [Compatibility details](cuda/INFERENCE-COMPATIBILITY.md) |
@@ -30,10 +30,41 @@ separate CUDA backend validation. See the [compatibility details](cuda/INFERENCE
 
 ## Install and run
 
-The [v0.2.12 inference preview](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.12)
-adds first-use graph preparation, mapped weight uploads and a native Qwen3-8B
-comparison command for `sm_86`, `sm_89` and `sm_120`.
-[GGUF instructions](cuda/inference/README.md#qwen3-8b-gguf-preview)
+### Qwen3-8B on RTX 3080 · v0.2.13 prerelease
+
+[Download the preview ZIP](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.13/Hackintosh-cuda-v0.2.13.zip) · [SHA-256](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.13/Hackintosh-cuda-v0.2.13.zip.sha256) · [Release notes](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.13)
+
+On `sm_86`, use `--require-vram` with Qwen3-8B Q4_K_L to keep every weight
+and the FP16 KV cache in VRAM. The new CUDA kernels run Q6_K down projection,
+Q8_0 output projection and greedy token selection on the GPU. The ZIP retains
+the v0.2.12 Ada and Blackwell profiles. Use their regular commands without
+`--require-vram`. Hardware results below apply to the RTX 3080 only.
+
+Install a working NVIDIA macOS driver first. Download both files to one
+directory, then run the following commands. Set `MODEL_DIR` to the directory
+containing your own `Qwen_Qwen3-8B-Q4_K_L.gguf`.
+
+```sh
+shasum -a 256 -c Hackintosh-cuda-v0.2.13.zip.sha256
+unzip Hackintosh-cuda-v0.2.13.zip
+cd Hackintosh-cuda-v0.2.13
+bash ./install.sh
+bash ./install.sh --check
+MODEL_DIR="$HOME/Library/Caches/llama.cpp/models"
+./qwen3-8b --require-vram --models "$MODEL_DIR" --quant Q4_K_L \
+  --prompt 'Explain the phases of the Moon.' --new-tokens 192 --runs 20
+```
+
+**RTX 3080 10 GB results.** Two independent starts with the same 69-token
+prompt and 192 generated tokens per request matched all 8,064 reference
+token IDs. At a 2,048-token context with 37/37 layers on the GPU, the median
+across 40 warm requests was **85.90 tokens/s**. The range was 76.08–94.18,
+with 37/40 reaching 80. Timing includes prefill and excludes model load.
+Free VRAM and desktop activity affect speed. Strict mode stops if it cannot
+keep device buffers local. To return to a previously installed v0.2.12, run
+`bash ./install.sh --rollback v0.2.12`. [Test settings and troubleshooting](cuda/inference/README.md#q4_k_l-decode-on-sm_86)
+
+### Stable release · v0.2.11
 
 With the [NVIDIA macOS driver](https://github.com/GeekAudio/nvidia-macos-driver)
 working, download [Hackintosh-cuda v0.2.11](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.11/Hackintosh-cuda-v0.2.11.zip).
@@ -97,7 +128,7 @@ GGUF 模型推理、显卡兼容和推理性能。
 | 显卡 | PCI ID | CUDA 目标 | 推理支持 |
 | --- | --- | --- | --- |
 | GeForce RTX 2080 8 GB（TU104） | `10de:1e87` | `sm_75` | 社区源码构建。向量、矩阵和地址空间检查通过，Qwen3-8B Q4_K_M 在 512 token 上下文中运行，37 层全部在 GPU 上。需要带 [Turing 补丁](cuda/renderer/nvk-tu104-generic-windows.patch)的渲染器，发布 ZIP 尚未包含。其他 Turing 显卡未测试。[构建与测试](cuda/GPU-PORTING.md#示例rtx-2080sm_7510de1e87) |
-| GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | 正式支持。x86-64 macOS 26.7.4 上，llama.cpp b12921 运行 Qwen3-8B IQ4_XS 和 Q4_K_L，37 层与 FP16 Flash Attention 均在 GPU 上。[NullMoth v3.2 原版 NVK 对照](cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-原版渲染库) |
+| GeForce RTX 3080 10 GB | `10de:2206` | `sm_86` | 正式支持。v0.2.13 已在 Intel macOS 26.7.6 上验证 Qwen3-8B Q4_K_L，37/37 层与 FP16 KV 全部驻留显存。IQ4_XS 沿用已有路径。[NullMoth v3.2 原版 NVK 对照](cuda/INFERENCE-COMPATIBILITY.md#nullmoth-v32-原版渲染库) |
 | GeForce RTX 4060 Ti 8 GB | `10de:2803` | `sm_89` | 使用随包 NVK。社区早期构建通过 97 项真机检查，在 `-ub 1/2/8/64` 下完成 Qwen3-8B Q4_K_M 推理，37 层全部在 GPU 上。v0.2.8 更新后的 Ada 库待真机复测。[真机结果](https://github.com/GeekAudio/Hackintosh-cuda/issues/1#issuecomment-7429598307) · [地址空间实测](https://github.com/GeekAudio/Hackintosh-cuda/issues/3#issuecomment-7430003506) |
 | GeForce RTX 4060 Laptop 8 GB（AD107） | `10de:28a0` | `sm_89` | v0.2.8 推理预览。社区源码构建通过向量检查和 Qwen3-8B 推理，发布整包待真机复测。[构建与测试](cuda/GPU-PORTING.md#示例rtx-4060-laptopsm_8910de28a0) |
 | GeForce RTX 5080 16 GB | `10de:2c02` | `sm_120` | Blackwell 预览，随包提供带 CUDA 补丁的 NullMoth v3.2 NVK。社区报告早期构建通过向量、矩阵和模型推理测试。[兼容详情](cuda/INFERENCE-COMPATIBILITY.md#简体中文) |
@@ -108,9 +139,37 @@ Ollama 需要单独验证 CUDA 后端。详见[兼容性说明](cuda/INFERENCE-C
 
 ### 安装与运行
 
-[v0.2.12 推理预发布](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.12)
-为 `sm_86`、`sm_89` 和 `sm_120` 提供首次图执行预录制、映射权重上传及原生
-Qwen3-8B 对照命令。[GGUF 使用说明](cuda/inference/README.md#qwen3-8b-gguf-预发布)
+#### RTX 3080 上的 Qwen3-8B · v0.2.13 预发布
+
+[下载预发布 ZIP](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.13/Hackintosh-cuda-v0.2.13.zip) · [SHA-256 校验文件](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.13/Hackintosh-cuda-v0.2.13.zip.sha256) · [发布说明](https://github.com/GeekAudio/Hackintosh-cuda/releases/tag/v0.2.13)
+
+在 `sm_86` 上运行 Qwen3-8B Q4_K_L 时，添加 `--require-vram` 可让全部权重和 FP16 KV
+缓存驻留显存。新版 CUDA 内核在 GPU 上完成 Q6_K 下投影、Q8_0 输出投影和贪心采样。
+ZIP 保留 v0.2.12 的 Ada 和 Blackwell 配置，这两种架构请使用常规命令，省略
+`--require-vram`。以下实测结果仅适用于 RTX 3080。
+
+请先安装可用的 NVIDIA macOS 驱动。将 ZIP 和校验文件放到同一目录，执行以下命令。
+将 `MODEL_DIR` 设为你存放 `Qwen_Qwen3-8B-Q4_K_L.gguf` 的目录。
+
+```sh
+shasum -a 256 -c Hackintosh-cuda-v0.2.13.zip.sha256
+unzip Hackintosh-cuda-v0.2.13.zip
+cd Hackintosh-cuda-v0.2.13
+bash ./install.sh
+bash ./install.sh --check
+MODEL_DIR="$HOME/Library/Caches/llama.cpp/models"
+./qwen3-8b --require-vram --models "$MODEL_DIR" --quant Q4_K_L \
+  --prompt '请解释月相变化的原因。' --new-tokens 192 --runs 20
+```
+
+**RTX 3080 10 GB 实测。** 两次独立启动均使用相同的 69 token 提示词，每次请求生成
+192 个 token，全部 8,064 个输出 ID 与参考序列一致。上下文为 2048，37/37 层由 GPU
+执行。40 次热请求的完整速度中位数为 **85.90 token/s**，范围为 76.08–94.18，
+其中 37 次达到 80。计时包含预填充，模型加载单列。可用显存和桌面负载会影响速度，
+严格模式下显存不足会停止运行。若已安装 v0.2.12，可用
+`bash ./install.sh --rollback v0.2.12` 回滚。[测试参数与排查方法](cuda/inference/README.md#sm_86-上的-q4_k_l-解码)
+
+#### 稳定版 · v0.2.11
 
 确认已有工作的 [NVIDIA macOS 驱动](https://github.com/GeekAudio/nvidia-macos-driver)，
 并按[显卡支持表](#显卡支持)核对显卡。下载 [Hackintosh-cuda v0.2.11](https://github.com/GeekAudio/Hackintosh-cuda/releases/download/v0.2.11/Hackintosh-cuda-v0.2.11.zip)，
