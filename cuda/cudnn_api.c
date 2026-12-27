@@ -3799,7 +3799,8 @@ cudnnStatus_t nvk_cudnn_graph_rope_prepare(cudnnHandle_t candidate) {
   return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t nvk_cudnn_graph_rope_launch(cudnnHandle_t candidate, const nvk_rope_params *params) {
+cudnnStatus_t nvk_cudnn_graph_rope_launch(cudnnHandle_t candidate, uint32_t grid,
+                                            const nvk_rope_params *params) {
   cudnnHandle_t handle;
   cudnnStatus_t status = validate_handle(candidate, &handle);
   if (status != CUDNN_STATUS_SUCCESS)
@@ -3807,7 +3808,6 @@ cudnnStatus_t nvk_cudnn_graph_rope_launch(cudnnHandle_t candidate, const nvk_rop
   if (!handle->rope_function)
     return CUDNN_STATUS_NOT_INITIALIZED;
   void *args[] = {(void *)params};
-  const unsigned grid = params->rows < 65535 ? params->rows : 65535;
   return map_driver_error(cuLaunchKernel(handle->rope_function, grid, 1, 1,
       NVK_ROPE_THREADS, 1, 1, 0, (CUstream)handle->stream, args, NULL));
 }

@@ -494,6 +494,7 @@ required_build_files=(
     cudnn_reorder_filter_gpu
     cudnn_graph_cuda
     cudnn_rope
+    cudnn_rope_dynamic
     cudnn_spatial_transformer_gpu
     cudnn_runtime_error
     cudnn_gnn_agg_simple_cuda
@@ -833,6 +834,8 @@ copy_source cuda/tests/cudnn_metadata.c tests/cudnn_metadata.c
 copy_source cuda/tests/cudnn_rnn_descriptor.c tests/cudnn_rnn_descriptor.c
 copy_source cuda/tests/cudnn_graph_cuda.c tests/cudnn_graph_cuda.c
 copy_source cuda/tests/cudnn_rope.c tests/cudnn_rope.c
+copy_source cuda/tests/cudnn_rope_test.h tests/cudnn_rope_test.h
+copy_source cuda/tests/cudnn_rope_dynamic.cpp tests/cudnn_rope_dynamic.cpp
 copy_source cuda/cudnn_api_lock.h cuda/cudnn_api_lock.h
 copy_source cuda/cudnn_rnn_descriptor.c cuda/cudnn_rnn_descriptor.c
 copy_source cuda/cudnn_rnn_execute.c cuda/cudnn_rnn_execute.c
@@ -4332,6 +4335,7 @@ for relative_file in \
     bin/cudnn_reorder_filter_gpu \
     bin/cudnn_graph_cuda \
     bin/cudnn_rope \
+    bin/cudnn_rope_dynamic \
     bin/cudnn_spatial_transformer_gpu \
     bin/cudnn_runtime_error \
     bin/cudnn_gnn_agg_simple_cuda \
@@ -4547,6 +4551,8 @@ for relative_file in \
     cuda/kernels/cudnn/rnn_lstm_backward_f32.sm_86.cubin \
     tests/cudnn_graph_cuda.c \
     tests/cudnn_rope.c \
+    tests/cudnn_rope_dynamic.cpp \
+    tests/cudnn_rope_test.h \
     tests/cudnn_spatial_transformer_gpu.c \
     tests/cudnn_runtime_error.c \
     tests/cudnn_gnn_agg_simple_cuda.c \

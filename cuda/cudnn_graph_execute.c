@@ -2484,7 +2484,7 @@ static cudnnStatus_t execute_node(cudnnHandle_t handle,
       p.xs[i] = (uint64_t)node->x.strides[i];
       p.ys[i] = (uint64_t)node->y.strides[i];
     }
-    return nvk_cudnn_graph_rope_launch(handle, &p);
+    return nvk_cudnn_graph_rope_launch(handle, node->rope.grid, &p);
   }
   case NVK_CUDNN_GRAPH_SOFTMAX_FORWARD:
     return execute_graph_softmax(handle, node, bindings, binding_count);

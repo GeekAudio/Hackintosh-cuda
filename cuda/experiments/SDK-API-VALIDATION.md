@@ -1662,6 +1662,21 @@ It compares against double-precision CPU trigonometry, verifies source
 preservation and destination guards, and checks invalid descriptors and
 overlapping bindings.
 
+For variable-length requests, enable shape overrides in the operation graph.
+Bind the active input and output shapes, angle count and corresponding
+strides together. Offset the FP32 angle pointer by the first position times
+the angle row stride, in elements. Keep the entire window inside the device
+allocation. The kernel keeps the base plan's grid and walks the active rows,
+so windows can shrink or grow without changing the graph node.
+
+The [dynamic example](../tests/cudnn_rope_dynamic.cpp) uses an event to
+order input copies and execution on two streams. After changing a window,
+call `cudnnBackendUpdateCudaGraph` on the source graph, then
+`cudaGraphExecUpdate` on the executable. The first call alone leaves the
+executable unchanged. Eight windows include the last row of a 4,096-position
+table. Mismatched angle counts and out-of-range windows must leave the last
+valid graph intact.
+
 ### cuDNN Backend Softmax and composite attention forward
 
 The standalone Backend Softmax descriptor normalizes along the last axis

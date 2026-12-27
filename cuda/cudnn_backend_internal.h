@@ -144,7 +144,8 @@ cudnnStatus_t nvk_cudnn_graph_sdpa_backward_launch(
     cudnnHandle_t handle, const nvk_cudnn_sdpa_backward_sink_params *params);
 
 cudnnStatus_t nvk_cudnn_graph_rope_prepare(cudnnHandle_t handle);
-cudnnStatus_t nvk_cudnn_graph_rope_launch(cudnnHandle_t handle, const nvk_rope_params *p);
+cudnnStatus_t nvk_cudnn_graph_rope_launch(cudnnHandle_t handle, uint32_t grid,
+                                            const nvk_rope_params *p);
 cudnnStatus_t nvk_cudnn_graph_softmax_prepare(cudnnHandle_t candidate, bool sink);
 cudnnStatus_t nvk_cudnn_graph_softmax_launch(
     cudnnHandle_t handle, const nvk_cudnn_graph_softmax_sink_params *params);

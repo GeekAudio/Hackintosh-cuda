@@ -2693,6 +2693,7 @@ static cudnnStatus_t validate_rope(nvk_cudnn_graph_node_view *node)
             rows *= dim;
         }
     }
+    node->rope.grid = (uint32_t)(rows < 65535 ? rows : 65535);
     const int64_t width = x->dimensions[3];
     if (!node->rope.width)
         node->rope.width = (int32_t)width;
@@ -6581,6 +6582,24 @@ static cudnnStatus_t specialize_graph(
     if (status != CUDNN_STATUS_SUCCESS) {
         free_compiled_graph(graph);
         return status;
+    }
+    /* A cuDNN graph parameter update preserves launch geometry. Keep
+     * the base grid for RoPE, whose grid-stride loop uses the active row
+     * count in the argument block. Output UIDs are unique producers. */
+    for (size_t i = 0; i < graph->node_count; ++i) {
+        nvk_cudnn_graph_node_view *node = &graph->nodes[i];
+        if (node->op_kind != NVK_CUDNN_GRAPH_ROPE_FORWARD)
+            continue;
+        size_t j = 0;
+        while (j < base->node_count &&
+               (base->nodes[j].op_kind != node->op_kind ||
+                base->nodes[j].y.uid != node->y.uid))
+            ++j;
+        if (j == base->node_count) {
+            free_compiled_graph(graph);
+            return CUDNN_STATUS_NOT_SUPPORTED_INVALID_DYNAMIC_SHAPE;
+        }
+        node->rope.grid = base->nodes[j].rope.grid;
     }
     *specialization = graph;
     return CUDNN_STATUS_SUCCESS;

@@ -181,6 +181,7 @@ typedef struct nvk_cudnn_graph_node_view {
         struct {
             int32_t width;
             float scale;
+            uint32_t grid;
         } rope;
     };
     nvk_cudnn_feature_norm_view normalization;

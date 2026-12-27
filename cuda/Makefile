@@ -258,7 +258,7 @@ all: $(OUT)/cufft_xt_size_many
 all: $(DNN_LEGACY_TESTS) $(OUT)/cudnn_divnorm_cpu_oracle $(OUT)/cudnn_divnorm_gpu
 all: $(OUT)/cudnn_folded_conv_backward_data_probe $(OUT)/cudnn_conv2d_backward_fft_gpu
 all: $(OUT)/cusparse_legacy_gpu $(OUT)/cusparse_sddmm_gpu $(OUT)/cusparse_legacy_sort_gpu
-all: $(OUT)/cudnn_graph_cuda
+all: $(OUT)/cudnn_graph_cuda $(OUT)/cudnn_rope_dynamic
 all: $(OUT)/cuda_graph_clone $(OUT)/cuda_graph_child $(OUT)/cuda_graph_mutation $(OUT)/cuda_graph_node_enabled $(OUT)/cudnn_rnn_lstm_f32_cuda $(OUT)/cublas_dgemm_double_gpu
 all: $(OUT)/cublas_gemm_grouped_gpu $(OUT)/cublas_gemm_batched_wide_gpu
 all: $(OUT)/cublas_gemm_vector_gpu $(OUT)/cublas_vector_timing $(OUT)/device_local_transfers
@@ -1275,10 +1275,15 @@ $(OUT)/cudnn_forward $(OUT)/cudnn_backward $(OUT)/cudnn_rope $(OUT)/cudnn_softma
 $(OUT)/cudnn_graph_cuda: CUDNN_TEST_LIBS = -lcuda
 $(OUT)/cudnn_graph_cuda: $(OUT)/libcuda.dylib include/cuda.h
 
-$(OUT)/cudnn_rope: tests/cudnn_test_float16.h
+$(OUT)/cudnn_rope_dynamic: tests/cudnn_rope_dynamic.cpp tests/cudnn_rope_test.h tests/cudnn_test_float16.h $(DNN_HEADERS) include/cuda_runtime_api.h $(OUT)/libcudnn.dylib $(OUT)/libcudart.dylib
+	$(CXX) $(CPPFLAGS) $(CFLAGS) -std=c++17 $(WARNINGS) -Iinclude "$<" \
+	    $(LOCAL_LINK) -lcudart -lcudnn $(LDFLAGS) -o "$@"
+
+$(OUT)/cudnn_rope: tests/cudnn_test_float16.h tests/cudnn_rope_test.h
 .PHONY: test-cudnn-rope
-test-cudnn-rope: $(OUT)/cudnn_rope $(DNN_KERNEL) kernels/cudnn/rope.sm_86.cubin
+test-cudnn-rope: $(OUT)/cudnn_rope $(OUT)/cudnn_rope_dynamic $(DNN_KERNEL) kernels/cudnn/rope.sm_86.cubin
 	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_ROPE_CUBIN="$(abspath kernels/cudnn/rope.sm_86.cubin)" "$(OUT)/cudnn_rope"
+	NVK_CUDNN_CUBIN="$(abspath $(DNN_KERNEL))" NVK_CUDNN_ROPE_CUBIN="$(abspath kernels/cudnn/rope.sm_86.cubin)" "$(OUT)/cudnn_rope_dynamic"
 
 $(OUT)/cudnn_softmax: tests/cudnn_test_float16.h $(DNN_KERNEL) $(DNN_SOFTMAX_KERNEL)
 .PHONY: test-cudnn-softmax

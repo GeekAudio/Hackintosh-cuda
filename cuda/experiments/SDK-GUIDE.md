@@ -285,6 +285,10 @@ of E5M2×E5M2 BIAS and row-major D with BIAS. See the
 
 Rank 4 and 5 allow independent positive strides, including row and depth padding. For ranks 6–8, non-singleton spatial axes must form a packed run from axis 2 to the last axis. Channels may be interleaved. Exact aliases (`x == y` or `dy == dx`) require identical descriptors. A partially overlapping output or an output with overlapping elements is rejected.
 
+Run `./bin/cudnn_rope_dynamic` to verify variable sequence lengths, angle
+table offsets, event ordering and native graph updates in the unpacked SDK.
+The source target below includes both static and dynamic checks.
+
 Run `make -C cuda test-cudnn-rope` in the checkout or `./bin/cudnn_rope`
 in the unpacked sm_86 SDK. This tests the public cuDNN Backend operation
 with FP32 angles and FP16 or BF16 inputs, independently of the Qwen3
