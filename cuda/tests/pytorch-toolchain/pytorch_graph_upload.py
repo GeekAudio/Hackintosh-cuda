@@ -47,7 +47,9 @@ class UploadedGraph:
         check(status, f"instantiate with upload (result={params.result_out})")
 
     def close(self):
-        check(self.destroy(self.handle), "destroy executable")
+        if self.handle.value:
+            check(self.destroy(self.handle), "destroy executable")
+            self.handle.value = None
 
 
 def sample(shape, dtype, rng):

@@ -31,6 +31,68 @@ def equal(reference, replay):
             torch.testing.assert_close(x.cpu(), y.cpu(), atol=0, rtol=0)
 
 
+def check_rebinding(decoder, inputs, pad):
+    """Exercise actual captured weights and RoPE views, then restore both."""
+    model = decoder.model
+    norm = model.model.norm.weight
+    rotary = model.model.rotary_emb
+    original = norm.data
+    freq = rotary.inv_freq
+    require(decoder.capture_count == 1 and decoder.rebuild_count == 0,
+            "prompt or generation length caused a rebuild")
+
+    def check(rebuild):
+        before = decoder.executable
+        count = decoder.capture_count
+        result = decoder.generate(inputs, 4, pad, details=True)
+        reference = model.generate(**inputs, do_sample=False, use_cache=True,
+                                   max_new_tokens=4, pad_token_id=pad,
+                                   return_dict_in_generate=True,
+                                   output_scores=True, output_logits=True)
+        equal(reference, result)
+        require(decoder.replays == 3, "probe did not exercise three replay steps")
+        require((decoder.executable is not before) == rebuild and
+                decoder.capture_count == count + int(rebuild), "incorrect capture decision")
+        if rebuild:
+            require(not before.handle.value, "old executable survived replacement")
+        return result
+
+    initial = check(False)
+    try:
+        # A .data replacement keeps the Parameter object and changes its address.
+        norm.data = original.mul(0.75)
+        require(norm.data_ptr() != original.data_ptr(), "weight address did not change")
+        decoder.generate(inputs, 1, pad)
+        require(decoder.capture_count == 1, "single token unnecessarily rebuilt the graph")
+        moved = check(True)
+        require(not torch.equal(moved.logits[1].cpu(), initial.logits[1].cpu()),
+                "weight perturbation did not affect replay")
+        norm.data.copy_(original)
+        equal(initial, check(False))  # Values changed at the same address.
+        norm.data = original
+        equal(initial, check(True))
+
+        # Both RoPE views start at the same address and have the same shape.
+        # Only the element stride changes between the two captures.
+        storage = torch.cat((freq, freq))
+        rotary.inv_freq = storage[:freq.numel()]
+        equal(initial, check(True))
+        rotary.inv_freq = storage[::2]
+        require(rotary.inv_freq.data_ptr() == storage.data_ptr()
+                and rotary.inv_freq.stride() != freq.stride(), "missing stride change")
+        changed = check(True)
+        require(not torch.equal(changed.logits[1].cpu(), initial.logits[1].cpu()),
+                "RoPE layout perturbation did not affect replay")
+        equal(changed, check(False))
+    finally:
+        norm.data = original
+        rotary.inv_freq = freq
+    equal(initial, check(True))
+    require(decoder.rebuild_count == 5, "incorrect total rebuild count")
+    print(f"PASS weight and RoPE rebinding, captures={decoder.capture_count} "
+          f"rebuilds={decoder.rebuild_count}, exact results after restoration")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, required=True)
@@ -131,6 +193,9 @@ def main():
                 except ValueError:
                     continue
                 raise AssertionError("invalid input was accepted")
+            check_rebinding(decoder, inputs, pad)
+        require(decoder.closed and decoder.executable is None and decoder.graph is None,
+                "decoder kept an executable after closing")
         require("forward" not in model.__dict__, "decoder cleanup failed")
         print("PASS fresh cache after prompt changes, retained snapshots, padding and capacity checks")
 

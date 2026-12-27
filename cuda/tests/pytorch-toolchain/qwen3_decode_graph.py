@@ -69,6 +69,8 @@ class _Decode:
         self.executable = None
         self.replays = 0
         self.capture_seconds = 0.0
+        self.capture_count = 0
+        self._bindings = None
         self.closed = False
 
     def _forward(self):
@@ -80,6 +82,20 @@ class _Decode:
                           past_key_values=self.cache, attention_mask={"full_attention": self.mask},
                           cache_position=self.slot, use_cache=True, logits_to_keep=1,
                           return_dict=True).logits
+
+    @property
+    def rebuild_count(self):
+        return max(self.capture_count - 1, 0)
+
+    def _model_bindings(self):
+        # A captured kernel stores device addresses, not torch Parameters.
+        # A .data swap can retain a Parameter's Python identity. Track views
+        # as well as addresses. Prompt length is handled by the fixed slots.
+        return tuple((name, tensor.data_ptr(), tensor.shape, tensor.stride(),
+                      tensor.dtype, tensor.device)
+                     for entries in (self.model.named_parameters(remove_duplicate=False),
+                                     self.model.named_buffers(remove_duplicate=False))
+                     for name, tensor in entries)
 
     def prepare(self):
         # The real prompt has initialized the model. Capture on our existing
@@ -97,10 +113,11 @@ class _Decode:
         runtime = ct.CDLL(str(Path(os.environ["NVK_CUDA_SDK"]) / "bin/libcudart_nvk.dylib"))
         self.executable = UploadedGraph(runtime, self.graph, self.stream)
         self.stream.synchronize()
+        self._bindings = self._model_bindings()
+        self.capture_count += 1
         self.capture_seconds = time.perf_counter() - start
 
-    def close(self):
-        self.closed = True
+    def _release_graph(self):
         self.stream.synchronize()
         try:
             if self.executable:
@@ -109,6 +126,11 @@ class _Decode:
             self.executable = None
             if self.graph is not None:
                 self.graph.reset()
+            self.graph = self.logits = self._bindings = None
+
+    def close(self):
+        self.closed = True
+        self._release_graph()
 
     def generate(self, inputs, limit, pad, *, details=False):
         """Batch-one greedy search with no score transforms or padding after EOS."""
@@ -153,6 +175,10 @@ class _Decode:
             if step + 1 == limit or prediction.item() in stop:
                 break
             if step == 0:
+                # Check once before the first replay, after prefill has updated
+                # any position buffers. A one-token request never needs a graph.
+                if self.executable is not None and self._bindings != self._model_bindings():
+                    self._release_graph()
                 self.cache.seed(prefill.past_key_values, length)
                 if self.mask is None:
                     self.mask = torch.empty((1, 1, 1, self.capacity), dtype=torch.float16,

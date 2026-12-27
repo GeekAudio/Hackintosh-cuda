@@ -264,6 +264,16 @@ The graph accepts one unpadded prompt and up to 4,096 KV positions (prompt lengt
 the generation limit minus one). Larger requests and one-token limits keep
 the fused eager path. Use `--no-graph` to select it explicitly.
 
+Within one decoder session, prompt lengths can change within the reserved
+capacity. Before the first replay of a request, the decoder checks the device
+addresses, shapes, strides, types and devices of named parameters and buffers.
+A changed binding triggers stream synchronization, disposal of the old graph
+and a new capture. Updating values in place with unchanged bindings reuses the
+graph. `capture_count` includes the initial capture and `rebuild_count` counts
+only replacements. Finish updates on the decoder stream or order them with an
+event before the request. Recreate the session for model topology or
+configuration changes. Do not modify model storage during a request.
+
 `--compare-graph` runs the graph path first, before any eager warmup. The
 `FIRST graph` rate includes adapter and cache setup, prefill, graph capture
 and upload, all decode steps and GPU synchronization. `capture_seconds` is
@@ -290,6 +300,12 @@ cuDNN 注意力，复用 GPU 掩码排除未写入位置。单条贪心解码按
 图路径接受单条无填充提示词，最多使用 4,096 个 KV 位置（输入长度加生成
 上限再减一）。超出容量或只要求生成一个 token 时沿用融合内核直接执行路径，
 也可用 `--no-graph` 手动选择该路径。
+
+同一解码会话内可在预留容量范围内切换提示长度。每个请求首次重放前，解码器核对模型参数和
+缓冲区的设备地址、形状、步幅、数据类型及所属设备。若其中一项发生变化，会同步解码流、
+释放旧图并重新捕获。仅在原地址原布局上更新数值时复用原图。`capture_count` 包含首次捕获，
+`rebuild_count` 只统计重建次数。请在解码流上完成更新，或在发起请求前通过事件建立依赖。
+模型结构或配置改变后应重新创建会话。请求执行期间请勿改动模型存储。
 
 `--compare-graph` 先执行图路径，此前不做预热。`FIRST graph` 速度包含适配器和
 缓存初始化、预填充、建图、上传、全部解码及 GPU 同步。`capture_seconds` 已计入
