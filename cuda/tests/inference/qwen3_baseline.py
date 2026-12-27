@@ -17,7 +17,7 @@ CASES = {
 TRACE = ("NVK_CUDA_TRACE_GRAPH_UPLOAD", "NVK_CUDA_TRACE_LAUNCH")
 
 
-def worker(model_dir, case):
+def worker(model_dir, case, process_start):
     sdk = Path(os.environ["NVK_CUDA_SDK"]).resolve()
     sys.path.insert(0, str(sdk / "tests/pytorch-toolchain"))
     import torch
@@ -78,6 +78,11 @@ def worker(model_dir, case):
                                      after_first_tps=(len(ids)-1)/(end - first[0]),
                                      capture_ms=1000*graph.capture_seconds if phase == "cold" else 0,
                                      replays=graph.replays)
+                if phase == "cold":
+                    # Parent and child use the same system monotonic clock.
+                    result[phase].update(setup_ms=(start - process_start)*1000,
+                                         process_ttft_ms=(first[0] - process_start)*1000,
+                                         process_total_ms=(end - process_start)*1000)
                 require(result.setdefault("ids", ids) == ids, "warm IDs differ")
         # Outside both timed sections. No fusion adapter and no graph.
         eager = model.generate(**inputs, do_sample=False, use_cache=True,
@@ -110,6 +115,7 @@ def measure(args):
             log = args.out / f"{case}-{index}.log"
             child = [sys.executable, __file__, "--model", str(args.model), "--worker", case]
             with log.open("w") as err:
+                child.extend(("--process-start", str(time.perf_counter())))
                 run = subprocess.run(child, env={**env, **(dict.fromkeys(TRACE, "1") if trace else {})},
                                      stdout=subprocess.PIPE, stderr=err, text=True, timeout=180)
             if run.returncode:
@@ -138,9 +144,12 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--worker", choices=CASES, help=argparse.SUPPRESS)
+    parser.add_argument("--process-start", type=float, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.worker:
-        worker(args.model, args.worker)
+        if args.process_start is None:
+            parser.error("worker needs the parent start timestamp")
+        worker(args.model, args.worker, args.process_start)
     elif args.runs < 1 or args.out is None:
         parser.error("provide --out and a positive run count")
     else:

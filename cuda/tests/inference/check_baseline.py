@@ -30,6 +30,17 @@ def summarize(report, reference, minimum):
                         and 0 <= row["capture_ms"] < row["total_ms"]
                         and (row["capture_ms"] > 0) == (phase == "cold")):
                     raise ValueError(f"{case}/{phase}: inconsistent sample")
+            if phase == "cold" and any("setup_ms" in row for row in rows):
+                for row in rows:
+                    if not (row["setup_ms"] > 0 and
+                            math.isclose(row["process_ttft_ms"], row["setup_ms"] + row["ttft_ms"]) and
+                            math.isclose(row["process_total_ms"], row["setup_ms"] + row["total_ms"])):
+                        raise ValueError(f"{case}: inconsistent process and request timings")
+                print(case, "fresh process",
+                      f"setup {median(r['setup_ms'] for r in rows):.2f} ms,",
+                      f"first token {median(r['process_ttft_ms'] for r in rows):.2f} ms,",
+                      f"full {median(r['process_total_ms'] for r in rows):.2f} ms,",
+                      f"capture {median(r['capture_ms'] for r in rows):.2f} ms")
             trace = result["trace"][phase]
             if (trace["kernel_count"] != trace["direct"] + trace["graph_kernels"]
                     or trace["direct"] <= 0 or trace["graph_submits"] <= 0

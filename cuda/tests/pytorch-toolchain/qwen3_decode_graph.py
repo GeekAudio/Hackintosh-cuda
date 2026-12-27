@@ -29,11 +29,9 @@ class _Slots(DynamicCache):
 
     def __init__(self, config, capacity):
         super().__init__()
-        self.data = torch.zeros(
-            (2, config.num_hidden_layers, 1, config.num_key_value_heads, capacity, config.head_dim),
-            device="cuda:0", dtype=torch.float16)
-        self.key_cache = list(self.data[0].unbind())
-        self.value_cache = list(self.data[1].unbind())
+        self.shape = (2, config.num_hidden_layers, 1, config.num_key_value_heads,
+                      capacity, config.head_dim)
+        self.data = None
 
     def update(self, key_states, value_states, layer_idx, cache_kwargs):
         position = cache_kwargs["cache_position"]
@@ -45,10 +43,16 @@ class _Slots(DynamicCache):
         return k, v
 
     def seed(self, past, length):
-        if len(past) != len(self) or past.get_seq_length() != length:
+        if len(past) != self.shape[1] or past.get_seq_length() != length:
             raise RuntimeError("unexpected prefill cache")
         # Padding values must be finite even at zero attention probability.
-        self.data.zero_()
+        if self.data is None:
+            data = torch.zeros(self.shape, device="cuda:0", dtype=torch.float16)
+            self.key_cache = list(data[0].unbind())
+            self.value_cache = list(data[1].unbind())
+            self.data = data
+        else:
+            self.data.zero_()
         for (dst_k, dst_v), (k, v) in zip(self, past):
             dst_k[:, :, :length].copy_(k)
             dst_v[:, :, :length].copy_(v)
@@ -60,11 +64,8 @@ class _Decode:
         self.stream = stream
         self.capacity = capacity
         self.cache = _Slots(model.config, capacity)
-        self.token = torch.zeros((1, 1), dtype=torch.long, device="cuda:0")
-        self.slot = torch.zeros(1, dtype=torch.long, device="cuda:0")
         self.positions = torch.arange(capacity, device="cuda:0")
-        self.mask = torch.empty((1, 1, 1, capacity), dtype=torch.float16, device="cuda:0")
-        self.graph = torch.cuda.CUDAGraph(keep_graph=True)
+        self.token = self.slot = self.mask = self.graph = None
         self.executable = None
         self.replays = 0
         self.capture_seconds = 0.0
@@ -84,6 +85,9 @@ class _Decode:
         # The real prompt has initialized the model. Capture on our existing
         # stream without a dummy forward, process-wide GC or allocator purge.
         start = time.perf_counter()
+        self.token = torch.zeros((1, 1), dtype=torch.long, device="cuda:0")
+        self.slot = torch.zeros(1, dtype=torch.long, device="cuda:0")
+        self.graph = torch.cuda.CUDAGraph(keep_graph=True)
         torch.cuda.synchronize(0)
         self.graph.capture_begin()
         try:
@@ -103,13 +107,14 @@ class _Decode:
                 self.executable.close()
         finally:
             self.executable = None
-            self.graph.reset()
+            if self.graph is not None:
+                self.graph.reset()
 
     def generate(self, inputs, limit, pad, *, details=False):
         """Batch-one greedy search with no score transforms or padding after EOS."""
         ids = inputs["input_ids"]
         if (ids.ndim != 2 or ids.shape[0] != 1 or ids.shape[1] < 1 or ids.dtype != torch.long
-                or ids.device != self.token.device or limit < 1
+                or ids.device != self.positions.device or limit < 1
                 or ids.shape[1] + limit - 1 > self.capacity):
             raise ValueError("expected a single CUDA prompt and a positive limit within graph capacity")
         if (self.closed or torch.cuda.current_stream() != self.stream or
@@ -149,6 +154,9 @@ class _Decode:
                 break
             if step == 0:
                 self.cache.seed(prefill.past_key_values, length)
+                if self.mask is None:
+                    self.mask = torch.empty((1, 1, 1, self.capacity), dtype=torch.float16,
+                                            device="cuda:0")
                 self.mask.fill_(float("-inf"))
                 self.mask[..., :length].zero_()
                 if self.executable is None:

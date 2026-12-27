@@ -10,7 +10,7 @@ from pytorch_qwen3_pretrained import (
     CUDNN_SDPA_OPERATOR, DEFAULT_PROMPT, SDPA_BACKEND_OPERATORS, check_model_state_device,
     encode_prompt, native_gqa_attention, require,
 )
-from qwen3_decode_graph import decode_graph
+from qwen3_decode_graph import MAX_KEYS, decode_graph
 from qwen3_fused import fused_qwen3
 
 
@@ -56,12 +56,25 @@ def main():
     capacity = max(x["input_ids"].shape[1] + limit - 1 for x, limit, _ in cases)
     with torch.inference_mode(), sdpa_kernel([SDPBackend.CUDNN_ATTENTION]), \
             fused_qwen3(model, native_gqa_attention):
+        # A session may close before the first replay. Even a large capacity
+        # should only allocate the position vector and prefill outputs.
+        with decode_graph(model, MAX_KEYS) as single_only:
+            single, _, _ = cases[3]
+            one = single_only.generate(single, 1, pad)
+            require(single_only.cache.data is None and single_only.graph is None,
+                    "one-token session allocated the decode cache")
+        require(single_only.closed and single_only.executable is None,
+                "unprepared decoder did not close cleanly")
         with decode_graph(model, capacity) as decoder:
             require(decoder.executable is None, "unnecessary initial capture")
             single, _, _ = cases[3]
             first_token = decoder.generate(single, 1, pad)
+            require(torch.equal(one.cpu(), first_token.cpu()), "capacity changed first token")
             require(decoder.executable is None and decoder.replays == 0,
                     "a one-token request should not prepare a graph")
+            require(decoder.cache.data is None and decoder.graph is None
+                    and decoder.token is None and decoder.mask is None and decoder.slot is None,
+                    "single token allocated decode-only resources")
             config = model.generation_config
             original_eos = config.eos_token_id
             try:
@@ -71,6 +84,8 @@ def main():
                         "first-step EOS must not prepare a graph")
             finally:
                 config.eos_token_id = original_eos
+            require(decoder.graph is None and decoder.cache.data is None,
+                    "first token EOS created graph state")
             first = None
             executable = None
             for index in (0, 1, 2, 3, 0):

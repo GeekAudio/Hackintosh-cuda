@@ -37,6 +37,10 @@ English uses 35 and 64. The first-token marker follows the host EOS read,
 immediately before KV seeding. First-request timing includes adapter and cache
 setup, capture, upload and final synchronization. Input tokenization, model
 loading, output text conversion and the separate eager comparison are excluded.
+The separate process measurements start just before spawning Python. They
+include imports, tokenizer and model loading, input transfer and the request.
+The filesystem cache may be warm. The timer stops at the first token or at
+synchronized completion, before the eager reference and process teardown.
 The after-first rate divides the remaining token count by the remaining time,
 including capture on the first request.
 
@@ -53,7 +57,9 @@ revisions or GPUs separately.
 重新处理完整提示词。批量为 1，采用 FP16 cuDNN GQA、种子 107、贪心解码、关闭思考和自然结束。
 中文输入 28 个 token，最多生成 32 个。英文输入 35 个，最多生成 64 个。首 token 在主机读取结束标志后、
 写入 KV 缓存前计时。首请求包含适配器和缓存初始化、建图、上传和最终同步，排除分词、模型加载、
-文本转换及单独的直接执行对照。首 token 后的速度按剩余 token 数和剩余耗时计算，首请求这部分包含建图。
+文本转换及单独的直接执行对照。独立的进程计时从启动 Python 前开始，
+包含导入、分词器和模型加载、输入传输及推理，文件系统缓存可能已预热。分别在首 token 和请求同步完成时
+计时，不含后续直接执行对照和进程退出。首 token 后的速度按剩余 token 数和剩余耗时计算，首请求这部分包含建图。
 
 每对输出都要与未融合的直接执行逐 token 一致，包括结束符。另起进程分别统计直接启动的内核和图重放
 命令缓冲区中的内核，不计建图记录。命令缓冲区数量与 Vulkan 队列提交次数分开统计。追踪耗时不参与
