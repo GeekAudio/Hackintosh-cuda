@@ -1638,6 +1638,30 @@ bytes of workspace. In each mode, a numerical driver checked all 2,048 BF16
 outputs and 16 FP32 log-sum-exp values for three page maps using an independent
 CPU calculation. [MATMUL test](../tests/cudnn_matmul_overrides.cpp) · [Diagonal-band test](../tests/cudnn_diagonal_band.cpp) · [NVIDIA sample](https://github.com/NVIDIA/cudnn-frontend/blob/4b6fdac8282a3481fc9481983fa7163e6317b943/samples/cpp/sdpa/fp16_fwd_with_paged_caches.cpp)
 
+### cuDNN Backend rotary position embedding
+
+The standalone `CUDNN_BACKEND_OPERATION_ROPE_FWD_DESCRIPTOR` follows the
+[NVIDIA forward convention](https://docs.nvidia.com/cudnn/latest/operations/RoPE/).
+Bind matching FP16 or BF16 input and output tensors in logical [B,H,S,D]
+order. Supply raw FP32 angles in [S,1,1,R] order, using positive,
+non-overlapping strides. Input, angles and output must have separate
+storage. An omitted or zero rotation width selects the entire head (R = D). Setting
+`CUDNN_ATTR_OPERATION_ROPE_FWD_ROPE_DIM` selects the trailing R channels
+of the even head width D. Each half pairs with the other half. The optional
+FP32 `CUDNN_ATTR_OPERATION_ROPE_FWD_OUTPUT_SCALE` multiplies the entire
+result, including the leading D minus R channels, and defaults to one.
+
+The C++ Frontend probe calls `Graph::rope` with the default width and with
+an explicit trailing width. It checks FP16 and BF16 against CPU rotation.
+
+The sm_86 kernel uses a 136-byte argument block and a zero-workspace plan.
+The [Backend test](../tests/cudnn_rope.c) checks widths 64, 128, 192 and
+256, full and partial rotation, padded and strided storage, large angles,
+signed scaling and two uploaded graph replays with changed inputs per case.
+It compares against double-precision CPU trigonometry, verifies source
+preservation and destination guards, and checks invalid descriptors and
+overlapping bindings.
+
 ### cuDNN Backend Softmax and composite attention forward
 
 The standalone Backend Softmax descriptor normalizes along the last axis

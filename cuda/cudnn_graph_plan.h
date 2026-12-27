@@ -33,7 +33,8 @@ typedef enum nvk_cudnn_graph_op_kind {
     NVK_CUDNN_GRAPH_RNG = 16,
     NVK_CUDNN_GRAPH_SOFTMAX_FORWARD = 17,
     NVK_CUDNN_GRAPH_PAGED_CACHE_LOAD = 18,
-    NVK_CUDNN_GRAPH_DIAGONAL_BAND_MASK = 19
+    NVK_CUDNN_GRAPH_DIAGONAL_BAND_MASK = 19,
+    NVK_CUDNN_GRAPH_ROPE_FORWARD = 20
 } nvk_cudnn_graph_op_kind;
 
 typedef struct nvk_cudnn_tensor_view {
@@ -173,7 +174,15 @@ typedef struct nvk_cudnn_graph_node_view {
     nvk_cudnn_convolution_view convolution;
     nvk_cudnn_matmul_view matmul;
     cudnnReduceTensorOp_t reduction_operation;
-    nvk_cudnn_resample_view resample;
+    /* Only one operation is active per node. Keep the existing record
+     * size and field offsets for graphs that never use RoPE. */
+    union {
+        nvk_cudnn_resample_view resample;
+        struct {
+            int32_t width;
+            float scale;
+        } rope;
+    };
     nvk_cudnn_feature_norm_view normalization;
     float alpha;
     float beta;

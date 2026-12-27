@@ -1664,9 +1664,74 @@ void verify_reduction_descriptor_validation() {
     std::puts("PASS cuDNN Backend reduction descriptor rejects AMAX and finalizes MUL after correction");
 }
 
+#if CUDNN_VERSION >= 92400 && CUDNN_FRONTEND_VERSION >= 13300
+void run_rotary(Handle &handle, bool partial) {
+    namespace fe = cudnn_frontend;
+    fe::graph::Graph graph;
+    const auto dtype = partial ? fe::DataType_t::BFLOAT16 : fe::DataType_t::HALF;
+    const auto storage = partial ? CUDNN_DATA_BFLOAT16 : CUDNN_DATA_HALF;
+    graph.set_io_data_type(dtype).set_intermediate_data_type(fe::DataType_t::FLOAT)
+         .set_compute_data_type(fe::DataType_t::FLOAT);
+    constexpr int64_t width = 128, positions = 5;
+    const int64_t rotation = partial ? 64 : width;
+    const float scale = partial ? 0.75f : 1.f;
+    auto x = graph.tensor(fe::graph::Tensor_attributes().set_name("x")
+                              .set_dim({1, 2, positions, width})
+                              .set_stride({2*positions*width, positions*width, width, 1}));
+    auto f = graph.tensor(fe::graph::Tensor_attributes().set_name("radians")
+                              .set_data_type(fe::DataType_t::FLOAT)
+                              .set_dim({positions, 1, 1, rotation})
+                              .set_stride({rotation, rotation, rotation, 1}));
+    fe::graph::RoPE_attributes attributes;
+    attributes.set_name("rotation");
+    if (partial) attributes.set_rope_dim(rotation).set_output_scale(scale);
+    auto y = graph.rope(x, f, attributes);
+    y->set_output(true);
+    check(graph.validate());
+    check(graph.build_operation_graph(handle.value));
+    check(graph.create_execution_plans({fe::HeurMode_t::A}));
+    check(graph.build_plans(fe::BuildPlanPolicy_t::HEURISTICS_CHOICE));
+    int64_t bytes = -1;
+    check(graph.get_workspace_size(bytes));
+    if (bytes != 0) throw std::runtime_error("unexpected RoPE workspace");
+    std::vector<uint16_t> input(2*positions*width), output(input.size());
+    std::vector<float> freqs(positions*rotation);
+    for (size_t i = 0; i < input.size(); ++i)
+        input[i] = cudnn_test_encode16(storage, (static_cast<int>(i%37)-17) / 31.f);
+    for (int64_t p = 0; p < positions; ++p)
+        for (int64_t j = 0; j < rotation; ++j)
+            freqs[p*rotation+j] = (p+7) * (j%(rotation/2)+1) / 11.f;
+    Buffer dx(input.size()*2), df(freqs.size()*4), dy(output.size()*2);
+    check(cudaMemcpy(dx.ptr, input.data(), input.size()*2, cudaMemcpyHostToDevice));
+    check(cudaMemcpy(df.ptr, freqs.data(), freqs.size()*4, cudaMemcpyHostToDevice));
+    std::unordered_map<std::shared_ptr<fe::graph::Tensor_attributes>, void *> bindings{
+        {x, dx.ptr}, {f, df.ptr}, {y, dy.ptr}};
+    check(graph.execute(handle.value, bindings, nullptr));
+    check(cudaMemcpy(output.data(), dy.ptr, output.size()*2, cudaMemcpyDeviceToHost));
+    for (int64_t i = 0; i < 2*positions*width; ++i) {
+        const int64_t j = i%width - (width-rotation);
+        double ref = cudnn_test_decode16(storage, input[i]);
+        if (j >= 0) {
+            const double a = freqs[(i/width%positions)*rotation+j];
+            const bool lo = j < rotation/2;
+            const double pair = cudnn_test_decode16(storage, input[i+(lo ? rotation/2 : -rotation/2)]);
+            ref = ref*std::cos(a) + (lo ? -pair : pair)*std::sin(a);
+        }
+        double diff = std::abs(cudnn_test_decode16(storage, output[i])-scale*ref);
+        if (!(diff <= (partial ? 0.0041 : 0.0006)*std::abs(scale*ref)+2e-6))
+            throw std::runtime_error("RoPE output mismatch");
+    }
+    std::puts(partial ? "PASS Frontend BF16 trailing RoPE" : "PASS Frontend FP16 default RoPE");
+}
+#endif
+
 void run() {
     open_libraries();
     Handle handle;
+#if CUDNN_VERSION >= 92400 && CUDNN_FRONTEND_VERSION >= 13300
+    run_rotary(handle, false);
+    run_rotary(handle, true);
+#endif
     verify_reduction_descriptor_validation();
     run_convolution(handle);
     run_pointwise_arithmetic(handle);

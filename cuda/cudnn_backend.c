@@ -128,6 +128,9 @@ static bool descriptor_has_attribute(cudnnBackendDescriptorType_t type,
   case CUDNN_BACKEND_OPERATION_DIAGONAL_BAND_MASK_DESCRIPTOR:
     return name >= CUDNN_ATTR_OPERATION_DIAGONAL_BAND_MASK_XDESC &&
            name <= CUDNN_ATTR_OPERATION_DIAGONAL_BAND_MASK_COMPARISON_MODE;
+  case CUDNN_BACKEND_OPERATION_ROPE_FWD_DESCRIPTOR:
+    return name >= CUDNN_ATTR_OPERATION_ROPE_FWD_XDESC &&
+           name <= CUDNN_ATTR_OPERATION_ROPE_FWD_ROPE_DIM;
   case CUDNN_BACKEND_OPERATION_SOFTMAX_DESCRIPTOR:
     return name >= CUDNN_ATTR_OPERATION_SOFTMAX_XDESC &&
            name <= CUDNN_ATTR_OPERATION_SOFTMAX_STATS_LOG2;
@@ -232,6 +235,7 @@ static bool get_attribute_schema(cudnnBackendAttributeName_t name,
   case CUDNN_ATTR_POINTWISE_NAN_PROPAGATION:
     schema->type = CUDNN_TYPE_NAN_PROPOGATION;
     break;
+  case CUDNN_ATTR_OPERATION_ROPE_FWD_OUTPUT_SCALE:
   case CUDNN_ATTR_POINTWISE_RELU_LOWER_CLIP:
   case CUDNN_ATTR_POINTWISE_RELU_UPPER_CLIP:
   case CUDNN_ATTR_POINTWISE_RELU_LOWER_CLIP_SLOPE:
@@ -376,6 +380,9 @@ static bool get_attribute_schema(cudnnBackendAttributeName_t name,
   case CUDNN_ATTR_OPERATION_SDPA_BWD_DROPOUT_SEED_DESC:
   case CUDNN_ATTR_OPERATION_SDPA_BWD_DROPOUT_OFFSET_DESC:
   case CUDNN_ATTR_OPERATION_SDPA_FWD_SOFTMAX_DESC:
+  case CUDNN_ATTR_OPERATION_ROPE_FWD_XDESC:
+  case CUDNN_ATTR_OPERATION_ROPE_FWD_YDESC:
+  case CUDNN_ATTR_OPERATION_ROPE_FWD_FREQSDESC:
   case CUDNN_ATTR_OPERATION_SOFTMAX_XDESC:
   case CUDNN_ATTR_OPERATION_SOFTMAX_YDESC:
   case CUDNN_ATTR_OPERATION_SOFTMAX_STATS_DESC:
@@ -424,6 +431,7 @@ static bool get_attribute_schema(cudnnBackendAttributeName_t name,
   case CUDNN_ATTR_OPERATION_SDPA_FWD_SUBGRAPH_OUTPUT_UID:
   case CUDNN_ATTR_OPERATION_SDPA_BWD_SUBGRAPH_INPUT_UID:
   case CUDNN_ATTR_OPERATION_SDPA_BWD_SUBGRAPH_OUTPUT_UID:
+  case CUDNN_ATTR_OPERATION_ROPE_FWD_ROPE_DIM:
   case CUDNN_ATTR_TENSOR_UNIQUE_ID:
   case CUDNN_ATTR_CONVOLUTION_DILATIONS:
   case CUDNN_ATTR_CONVOLUTION_FILTER_STRIDES:
@@ -1607,6 +1615,20 @@ static cudnnStatus_t validate_required_attributes(
       return CUDNN_STATUS_NOT_SUPPORTED;
     if (left != (mode == CUDNN_POINTWISE_CMP_GT) || (left && shift) || seq_q != seq_kv)
       return CUDNN_STATUS_BAD_PARAM;
+    break;
+  }
+  case CUDNN_BACKEND_OPERATION_ROPE_FWD_DESCRIPTOR: {
+    REQUIRE_ATTR(CUDNN_ATTR_OPERATION_ROPE_FWD_XDESC);
+    REQUIRE_ATTR(CUDNN_ATTR_OPERATION_ROPE_FWD_YDESC);
+    REQUIRE_ATTR(CUDNN_ATTR_OPERATION_ROPE_FWD_FREQSDESC);
+    const nvk_cudnn_backend_attribute *width =
+        find_attribute(entry, CUDNN_ATTR_OPERATION_ROPE_FWD_ROPE_DIM);
+    if (width) {
+      int64_t rotation = *(const int64_t *)width->values;
+      /* Frontend encodes the default full head width as zero. */
+      if (rotation < 0 || rotation % 2 != 0)
+        return CUDNN_STATUS_BAD_PARAM;
+    }
     break;
   }
   case CUDNN_BACKEND_OPERATION_SOFTMAX_DESCRIPTOR: {

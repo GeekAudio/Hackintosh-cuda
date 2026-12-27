@@ -493,6 +493,7 @@ required_build_files=(
     cudnn_rnn_lstm_training_f32_cuda
     cudnn_reorder_filter_gpu
     cudnn_graph_cuda
+    cudnn_rope
     cudnn_spatial_transformer_gpu
     cudnn_runtime_error
     cudnn_gnn_agg_simple_cuda
@@ -831,6 +832,7 @@ copy_source cuda/tests/cudnn_activation.c tests/cudnn_activation.c
 copy_source cuda/tests/cudnn_metadata.c tests/cudnn_metadata.c
 copy_source cuda/tests/cudnn_rnn_descriptor.c tests/cudnn_rnn_descriptor.c
 copy_source cuda/tests/cudnn_graph_cuda.c tests/cudnn_graph_cuda.c
+copy_source cuda/tests/cudnn_rope.c tests/cudnn_rope.c
 copy_source cuda/cudnn_api_lock.h cuda/cudnn_api_lock.h
 copy_source cuda/cudnn_rnn_descriptor.c cuda/cudnn_rnn_descriptor.c
 copy_source cuda/cudnn_rnn_execute.c cuda/cudnn_rnn_execute.c
@@ -1612,6 +1614,10 @@ for conv_file in conv3d.cu conv3d.ptx conv3d.sm_86.cubin conv3d_abi.h \
                  conv_bias.cu conv_bias.ptx conv_bias.sm_86.cubin conv_bias_abi.h; do
     copy_source "cuda/kernels/cudnn/$conv_file" "cuda/kernels/cudnn/$conv_file"
 done
+for rope_file in rope.cu rope.ptx rope.sm_86.cubin rope_abi.h; do
+    copy_source "cuda/kernels/cudnn/$rope_file" "cuda/kernels/cudnn/$rope_file"
+done
+copy_source cuda/kernels/cudnn/build_rope.sh cuda/kernels/cudnn/build_rope.sh 755
 for softmax_file in softmax_f32.cu softmax_f32.ptx softmax_f32.sm_86.cubin softmax_f32_abi.h; do
     copy_source "cuda/kernels/cudnn/$softmax_file" "cuda/kernels/cudnn/$softmax_file"
 done
@@ -2537,6 +2543,15 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cudnn_conv_bias_backward --parameter-size 72 \
     --ptx "$conv_bias_fixture.ptx" --cubin "$conv_bias_fixture.sm_86.cubin" ||
     fail 'cuDNN bias gradient PTX/cubin ABI verification failed'
+rope_fixture="$REPO_ROOT/cuda/kernels/cudnn/rope"
+verify_nvptx_fixture "$rope_fixture.ptx" nvk_cudnn_rope_fwd_v1 8
+verify_sha256 "$rope_fixture.ptx" e4ecb28a65b136314bc925870829aae2eec675b92503383d71b9f481821a7e79
+verify_sha256 "$rope_fixture.sm_86.cubin" 850fbfad3ef0c2ebad37e54230234efcf4129fd72bd6f98fcc6cef9314fc4db9
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cudnn_rope_fwd_v1 --parameter-size 136 \
+    --ptx "$rope_fixture.ptx" --cubin "$rope_fixture.sm_86.cubin" ||
+    fail 'cuDNN RoPE PTX/cubin ABI verification failed'
+
 softmax_fixture="$REPO_ROOT/cuda/kernels/cudnn/softmax_f32"
 verify_nvptx_fixture "$softmax_fixture.ptx" nvk_cudnn_softmax_v2
 verify_nvptx_fixture "$softmax_fixture.ptx" nvk_cudnn_graph_softmax_fwd_v1
@@ -4316,6 +4331,7 @@ for relative_file in \
     bin/cudnn_rnn_lstm_training_f32_cuda \
     bin/cudnn_reorder_filter_gpu \
     bin/cudnn_graph_cuda \
+    bin/cudnn_rope \
     bin/cudnn_spatial_transformer_gpu \
     bin/cudnn_runtime_error \
     bin/cudnn_gnn_agg_simple_cuda \
@@ -4530,6 +4546,7 @@ for relative_file in \
     cuda/kernels/cudnn/rnn_lstm_f32.sm_86.cubin \
     cuda/kernels/cudnn/rnn_lstm_backward_f32.sm_86.cubin \
     tests/cudnn_graph_cuda.c \
+    tests/cudnn_rope.c \
     tests/cudnn_spatial_transformer_gpu.c \
     tests/cudnn_runtime_error.c \
     tests/cudnn_gnn_agg_simple_cuda.c \
@@ -5001,6 +5018,11 @@ for relative_file in \
     cuda/kernels/cudnn/conv2d_backward_fft_f32.ptx \
     cuda/kernels/cudnn/conv2d_backward_fft_f32.sm_86.cubin \
     cuda/kernels/cudnn/rebuild-conv2d-backward-fft-f32.sh \
+    cuda/kernels/cudnn/rope.cu \
+    cuda/kernels/cudnn/rope.ptx \
+    cuda/kernels/cudnn/rope.sm_86.cubin \
+    cuda/kernels/cudnn/rope_abi.h \
+    cuda/kernels/cudnn/build_rope.sh \
     cuda/kernels/cudnn/softmax_f32.cu \
     cuda/kernels/cudnn/softmax_f32.ptx \
     cuda/kernels/cudnn/softmax_f32.sm_86.cubin \

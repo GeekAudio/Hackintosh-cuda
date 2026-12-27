@@ -2189,6 +2189,25 @@ static cudnnStatus_t read_operation(cudnnBackendDescriptor_t descriptor,
             return status;
         break;
     }
+    case CUDNN_BACKEND_OPERATION_ROPE_FWD_DESCRIPTOR: {
+        int64_t rotation = 0;
+        node->view.op_kind = NVK_CUDNN_GRAPH_ROPE_FORWARD;
+        if ((status = get_one_descriptor(descriptor, CUDNN_ATTR_OPERATION_ROPE_FWD_XDESC,
+                &tensor_descriptors[NVK_CUDNN_GRAPH_X])) != CUDNN_STATUS_SUCCESS ||
+            (status = get_one_descriptor(descriptor, CUDNN_ATTR_OPERATION_ROPE_FWD_YDESC,
+                &tensor_descriptors[NVK_CUDNN_GRAPH_Y])) != CUDNN_STATUS_SUCCESS ||
+            (status = get_one_descriptor(descriptor, CUDNN_ATTR_OPERATION_ROPE_FWD_FREQSDESC,
+                &tensor_descriptors[NVK_CUDNN_GRAPH_B])) != CUDNN_STATUS_SUCCESS ||
+            (status = get_optional_float(descriptor, CUDNN_ATTR_OPERATION_ROPE_FWD_OUTPUT_SCALE,
+                1.0f, &node->view.rope.scale)) != CUDNN_STATUS_SUCCESS ||
+            (status = get_optional_int64(descriptor, CUDNN_ATTR_OPERATION_ROPE_FWD_ROPE_DIM,
+                0, &rotation)) != CUDNN_STATUS_SUCCESS)
+            return status;
+        if (rotation < 0 || rotation > INT32_MAX)
+            return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
+        node->view.rope.width = (int32_t)rotation;
+        break;
+    }
     case CUDNN_BACKEND_OPERATION_SOFTMAX_DESCRIPTOR: {
         const cudnnBackendAttributeName_t optional_outputs[] = {
             CUDNN_ATTR_OPERATION_SOFTMAX_STATS_DESC,
@@ -2338,6 +2357,7 @@ static cudnnStatus_t read_operation(cudnnBackendDescriptor_t descriptor,
             resample || convolution_descriptor != NULL ||
                 node->view.op_kind == NVK_CUDNN_GRAPH_MATMUL ||
                 node->view.op_kind == NVK_CUDNN_GRAPH_POINTWISE ||
+                node->view.op_kind == NVK_CUDNN_GRAPH_ROPE_FORWARD ||
                 feature_norm || sdpa || paged_load || softmax || reduction ||
                 diagonal_band_mask,
             allow_fp8_storage,
@@ -2649,6 +2669,39 @@ static bool softmax_storage_supported(const nvk_cudnn_tensor_view *tensor)
         (tensor->data_type == CUDNN_DATA_FLOAT ||
          tensor->data_type == CUDNN_DATA_HALF ||
          tensor->data_type == CUDNN_DATA_BFLOAT16);
+}
+
+static cudnnStatus_t validate_rope(nvk_cudnn_graph_node_view *node)
+{
+    const nvk_cudnn_tensor_view *x = &node->x, *y = &node->y, *freqs = &node->b;
+    if ((x->data_type != CUDNN_DATA_HALF && x->data_type != CUDNN_DATA_BFLOAT16) ||
+        y->data_type != x->data_type || freqs->data_type != CUDNN_DATA_FLOAT)
+        return CUDNN_STATUS_NOT_SUPPORTED_DATA_TYPE;
+    if (x->rank != 4 || freqs->rank != 4 || y->rank != 4 ||
+        !tensor_has_nonoverlapping_positive_strides(x) ||
+        !tensor_has_nonoverlapping_positive_strides(y) ||
+        !tensor_has_nonoverlapping_positive_strides(freqs))
+        return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
+    int64_t rows = 1;
+    for (unsigned axis = 0; axis < 4; ++axis) {
+        const int64_t dim = x->dimensions[axis];
+        if (dim < 1 || dim > INT32_MAX || dim != y->dimensions[axis])
+            return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
+        if (axis < 3) {
+            if (rows > INT32_MAX / dim)
+                return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
+            rows *= dim;
+        }
+    }
+    const int64_t width = x->dimensions[3];
+    if (!node->rope.width)
+        node->rope.width = (int32_t)width;
+    if (width % 2 || node->rope.width < 2 || node->rope.width > width ||
+        node->rope.width % 2 || freqs->dimensions[0] != x->dimensions[2] ||
+        freqs->dimensions[1] != 1 || freqs->dimensions[2] != 1 ||
+        freqs->dimensions[3] != node->rope.width)
+        return CUDNN_STATUS_NOT_SUPPORTED_SHAPE;
+    return CUDNN_STATUS_SUCCESS;
 }
 
 static cudnnStatus_t validate_softmax_forward_node(
@@ -5027,6 +5080,7 @@ static cudnnStatus_t build_graph(cudnnBackendDescriptor_t descriptor,
             node->view.op_kind == NVK_CUDNN_GRAPH_PAGED_CACHE_LOAD ||
             node->view.op_kind == NVK_CUDNN_GRAPH_DIAGONAL_BAND_MASK ||
             node->view.op_kind == NVK_CUDNN_GRAPH_RNG ||
+            node->view.op_kind == NVK_CUDNN_GRAPH_ROPE_FORWARD ||
             node->view.op_kind == NVK_CUDNN_GRAPH_MATMUL ||
             node->view.op_kind == NVK_CUDNN_GRAPH_REDUCTION ||
             node->view.op_kind == NVK_CUDNN_GRAPH_BATCHNORM_INFERENCE)
@@ -5097,6 +5151,10 @@ static cudnnStatus_t build_graph(cudnnBackendDescriptor_t descriptor,
             break;
         case NVK_CUDNN_GRAPH_REDUCTION:
             input_roles[input_count++] = 0;
+            break;
+        case NVK_CUDNN_GRAPH_ROPE_FORWARD:
+            input_roles[input_count++] = NVK_CUDNN_GRAPH_X;
+            input_roles[input_count++] = NVK_CUDNN_GRAPH_B;
             break;
         case NVK_CUDNN_GRAPH_SOFTMAX_FORWARD:
             input_roles[input_count++] = NVK_CUDNN_GRAPH_X;
@@ -5341,6 +5399,8 @@ static cudnnStatus_t build_graph(cudnnBackendDescriptor_t descriptor,
             status = validate_diagonal_band_mask_node(&node->view);
         else if (node->view.op_kind == NVK_CUDNN_GRAPH_RNG)
             status = validate_rng_node(&node->view);
+        else if (node->view.op_kind == NVK_CUDNN_GRAPH_ROPE_FORWARD)
+            status = validate_rope(&node->view);
         else if (node->view.op_kind == NVK_CUDNN_GRAPH_SOFTMAX_FORWARD)
             status = validate_softmax_forward_node(&node->view);
         else if (node->view.op_kind == NVK_CUDNN_GRAPH_MATMUL)

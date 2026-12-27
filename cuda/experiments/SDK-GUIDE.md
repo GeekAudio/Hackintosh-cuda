@@ -285,6 +285,11 @@ of E5M2×E5M2 BIAS and row-major D with BIAS. See the
 
 Rank 4 and 5 allow independent positive strides, including row and depth padding. For ranks 6–8, non-singleton spatial axes must form a packed run from axis 2 to the last axis. Channels may be interleaved. Exact aliases (`x == y` or `dy == dx`) require identical descriptors. A partially overlapping output or an output with overlapping elements is rejected.
 
+Run `make -C cuda test-cudnn-rope` in the checkout or `./bin/cudnn_rope`
+in the unpacked sm_86 SDK. This tests the public cuDNN Backend operation
+with FP32 angles and FP16 or BF16 inputs, independently of the Qwen3
+inference adapter. See [RoPE tensor layouts and validation](SDK-API-VALIDATION.md#cudnn-backend-rotary-position-embedding).
+
 Run `make -C cuda test-cudnn-softmax` in the source checkout or `./bin/cudnn_softmax` in the extracted SDK. The test checks CPU references, destination bounds, in-place gradients, cross-stream events and CUDA Graph replay. [cuDNN Softmax API](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.28.1/api/cudnn-ops-library.html#cudnnsoftmaxforward)
 
 ### cuDNN Activation

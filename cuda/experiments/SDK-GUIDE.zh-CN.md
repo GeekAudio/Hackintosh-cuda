@@ -281,6 +281,10 @@ RTX 3080 上，使用 SDK 自带头文件和 NVIDIA CUDA 12.9 官方头文件的
 
 4 维和 5 维张量可使用独立的正步幅，也可在行或深度切片之间留出填充。6 至 8 维张量从第 2 轴到最后一轴的空间维度须紧密排列，长度为 1 的轴除外，通道可以交错存储。原位前向（`x == y`）和原位梯度（`dy == dx`）要求相应描述符相同。输出与输入部分重叠或输出元素之间重叠时，调用会返回错误。
 
+在源码仓库运行 `make -C cuda test-cudnn-rope`，或在解包后的 sm_86 SDK 根目录运行
+`./bin/cudnn_rope`。测试直接调用 cuDNN Backend，使用 FP32 角度和 FP16 或 BF16 输入，
+无需加载 Qwen3 模型。详见[旋转位置编码的张量布局和验证方法](SDK-API-VALIDATION.zh-CN.md#cudnn-backend-旋转位置编码)。
+
 在源码仓库运行 `make -C cuda test-cudnn-softmax`，或在解压后的 SDK 根目录运行 `./bin/cudnn_softmax`。测试会比对 CPU 参考值，检查输出边界、原位梯度、跨流事件和 CUDA Graph 重放。[cuDNN Softmax 接口](https://docs.nvidia.com/deeplearning/cudnn/backend/v9.28.1/api/cudnn-ops-library.html#cudnnsoftmaxforward)
 
 <a id="cudnn-activation"></a>

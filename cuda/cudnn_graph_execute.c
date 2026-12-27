@@ -2118,6 +2118,9 @@ static cudnnStatus_t prepare_node(cudnnHandle_t handle,
   case NVK_CUDNN_GRAPH_REDUCTION:
     return node->workspace_size == 0 ? CUDNN_STATUS_SUCCESS
                                      : CUDNN_STATUS_NOT_SUPPORTED;
+  case NVK_CUDNN_GRAPH_ROPE_FORWARD:
+    return node->workspace_size == 0 ? nvk_cudnn_graph_rope_prepare(handle)
+                                     : CUDNN_STATUS_NOT_SUPPORTED;
   case NVK_CUDNN_GRAPH_SOFTMAX_FORWARD:
     return node->workspace_size == 0 ? nvk_cudnn_graph_softmax_prepare(handle, node->sdpa_sink.present)
                                      : CUDNN_STATUS_NOT_SUPPORTED;
@@ -2464,6 +2467,24 @@ static cudnnStatus_t execute_node(cudnnHandle_t handle,
     p.offset = (uintptr_t)resolve_tensor(bindings, binding_count, &node->sdpa_dropout_offset);
     p.y = (uintptr_t)resolve_tensor(bindings, binding_count, &node->y);
     return nvk_cudnn_rng_bernoulli_execute(&p, stream, &prepared->kernel);
+  }
+  case NVK_CUDNN_GRAPH_ROPE_FORWARD: {
+    const int64_t *dims = node->x.dimensions;
+    nvk_rope_params p = {
+        .x = (uintptr_t)resolve_tensor(bindings, binding_count, &node->x),
+        .angles = (uintptr_t)resolve_tensor(bindings, binding_count, &node->b),
+        .y = (uintptr_t)resolve_tensor(bindings, binding_count, &node->y),
+        .rows = (uint32_t)(dims[0] * dims[1] * dims[2]),
+        .heads = (uint32_t)dims[1], .sequence = (uint32_t)dims[2],
+        .width = (uint32_t)dims[3], .rotation = (uint32_t)node->rope.width,
+        .scale = node->rope.scale, .storage = pointwise_storage(node->x.data_type),
+        .position_stride = (uint64_t)node->b.strides[0],
+        .angle_stride = (uint64_t)node->b.strides[3]};
+    for (int i = 0; i < 4; ++i) {
+      p.xs[i] = (uint64_t)node->x.strides[i];
+      p.ys[i] = (uint64_t)node->y.strides[i];
+    }
+    return nvk_cudnn_graph_rope_launch(handle, &p);
   }
   case NVK_CUDNN_GRAPH_SOFTMAX_FORWARD:
     return execute_graph_softmax(handle, node, bindings, binding_count);

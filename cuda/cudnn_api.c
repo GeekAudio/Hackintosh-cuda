@@ -247,6 +247,8 @@ struct cudnnContext {
   cudnnRuntimeErrorStream *runtime_error_streams;
   bool runtime_error_poisoned;
   struct cudnnContext *next;
+  CUmodule rope_module;
+  CUfunction rope_function;
 };
 
 static cudnnHandle_t g_handles;
@@ -1457,6 +1459,8 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnDestroy(cudnnHandle_t candidate) {
       ? cuModuleUnload(handle->sdpa_backward_module) : CUDA_SUCCESS;
   CUresult sdpa_forward_cleanup = handle->sdpa_forward_module
       ? cuModuleUnload(handle->sdpa_forward_module) : CUDA_SUCCESS;
+  CUresult rope_cleanup = handle->rope_module
+      ? cuModuleUnload(handle->rope_module) : CUDA_SUCCESS;
   CUresult norm_forward_cleanup = handle->norm_forward_module
       ? cuModuleUnload(handle->norm_forward_module) : CUDA_SUCCESS;
   CUresult norm_backward_cleanup = handle->norm_backward_module
@@ -1501,6 +1505,8 @@ CUDNNAPI cudnnStatus_t CUDNNWINAPI cudnnDestroy(cudnnHandle_t candidate) {
     return map_driver_error(sdpa_backward_cleanup);
   if (sdpa_forward_cleanup != CUDA_SUCCESS)
     return map_driver_error(sdpa_forward_cleanup);
+  if (rope_cleanup != CUDA_SUCCESS)
+    return map_driver_error(rope_cleanup);
   if (norm_forward_cleanup != CUDA_SUCCESS)
     return map_driver_error(norm_forward_cleanup);
   if (norm_backward_cleanup != CUDA_SUCCESS)
@@ -3763,6 +3769,47 @@ static cudnnStatus_t ensure_backward_state(cudnnHandle_t handle) {
   handle->backward_module = module;
   handle->backward_function = function;
   return CUDNN_STATUS_SUCCESS;
+}
+
+cudnnStatus_t nvk_cudnn_graph_rope_prepare(cudnnHandle_t candidate) {
+  cudnnHandle_t handle;
+  cudnnStatus_t status = validate_handle(candidate, &handle);
+  if (status != CUDNN_STATUS_SUCCESS || handle->rope_function)
+    return status;
+  static const char *const candidates[] = {
+      "../kernels/cudnn/rope.sm_86.cubin",
+      "../cuda/kernels/cudnn/rope.sm_86.cubin",
+      "kernels/cudnn/rope.sm_86.cubin",
+      "../share/nvk-cuda/kernels/cudnn/rope.sm_86.cubin"};
+  char path[PATH_MAX];
+  if (!find_library_kernel_path(path, sizeof(path), "NVK_CUDNN_ROPE_CUBIN",
+          candidates, sizeof(candidates) / sizeof(candidates[0]), true))
+    return CUDNN_STATUS_NOT_SUPPORTED;
+  CUmodule module = NULL;
+  CUresult result = cuModuleLoad(&module, path);
+  if (result != CUDA_SUCCESS)
+    return map_driver_error(result);
+  status = prepare_graph_kernel(module, "nvk_cudnn_rope_fwd_v1",
+                                sizeof(nvk_rope_params), &handle->rope_function);
+  if (status != CUDNN_STATUS_SUCCESS) {
+    (void)cuModuleUnload(module);
+    return status;
+  }
+  handle->rope_module = module;
+  return CUDNN_STATUS_SUCCESS;
+}
+
+cudnnStatus_t nvk_cudnn_graph_rope_launch(cudnnHandle_t candidate, const nvk_rope_params *params) {
+  cudnnHandle_t handle;
+  cudnnStatus_t status = validate_handle(candidate, &handle);
+  if (status != CUDNN_STATUS_SUCCESS)
+    return status;
+  if (!handle->rope_function)
+    return CUDNN_STATUS_NOT_INITIALIZED;
+  void *args[] = {(void *)params};
+  const unsigned grid = params->rows < 65535 ? params->rows : 65535;
+  return map_driver_error(cuLaunchKernel(handle->rope_function, grid, 1, 1,
+      NVK_ROPE_THREADS, 1, 1, 0, (CUstream)handle->stream, args, NULL));
 }
 
 static cudnnStatus_t ensure_softmax_state(cudnnHandle_t handle) {

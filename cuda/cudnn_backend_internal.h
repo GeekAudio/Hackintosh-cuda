@@ -9,6 +9,7 @@
 #include "kernels/cudnn/sdpa_forward_abi.h"
 #include "kernels/cudnn/sdpa_backward_abi.h"
 #include "kernels/cudnn/softmax_f32_abi.h"
+#include "kernels/cudnn/rope_abi.h"
 
 #include <pthread.h>
 #include <stddef.h>
@@ -142,6 +143,8 @@ cudnnStatus_t nvk_cudnn_graph_sdpa_backward_prepare(cudnnHandle_t candidate,
 cudnnStatus_t nvk_cudnn_graph_sdpa_backward_launch(
     cudnnHandle_t handle, const nvk_cudnn_sdpa_backward_sink_params *params);
 
+cudnnStatus_t nvk_cudnn_graph_rope_prepare(cudnnHandle_t handle);
+cudnnStatus_t nvk_cudnn_graph_rope_launch(cudnnHandle_t handle, const nvk_rope_params *p);
 cudnnStatus_t nvk_cudnn_graph_softmax_prepare(cudnnHandle_t candidate, bool sink);
 cudnnStatus_t nvk_cudnn_graph_softmax_launch(
     cudnnHandle_t handle, const nvk_cudnn_graph_softmax_sink_params *params);

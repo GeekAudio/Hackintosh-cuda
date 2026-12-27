@@ -801,6 +801,26 @@ PyTorch 客户端将 CUDA 张量和非默认流绑定到 cuDNN Backend。在 32 
 在 RTX 3080 上，用 NVIDIA 样例原有的 BF16 建图函数进行单 token 解码。两条序列使用 8 个查询头，每个头 128 维，KV 容量为 1,024 token。默认模式捕获到 1 个内核，显式选择 `COMPOSITE` 时捕获到 12 个内核，工作区为 1,415,168 字节。在两种模式下，独立的 CPU 参考计算分别核对了三组页表对应的全部 2,048 个 BF16 输出和 16 个 FP32 log-sum-exp（LSE）统计值。 [矩阵乘法测试](../tests/cudnn_matmul_overrides.cpp) · [对角带测试](../tests/cudnn_diagonal_band.cpp) · [NVIDIA 样例](https://github.com/NVIDIA/cudnn-frontend/blob/4b6fdac8282a3481fc9481983fa7163e6317b943/samples/cpp/sdpa/fp16_fwd_with_paged_caches.cpp)
 
 <a id="cudnn-backend-softmax-and-composite-attention-forward"></a>
+### cuDNN Backend 旋转位置编码
+
+独立的 `CUDNN_BACKEND_OPERATION_ROPE_FWD_DESCRIPTOR` 按
+[NVIDIA 前向运算约定](https://docs.nvidia.com/cudnn/latest/operations/RoPE/) 实现。
+输入和输出均按 [B,H,S,D] 排列，使用相同的 FP16 或 BF16 类型。角度张量按
+[S,1,1,R] 排列，使用 FP32 原始弧度值。各张量采用正步幅且元素不重叠，输入、
+角度和输出分别使用独立存储。头宽 D 和旋转宽度 R 都是正偶数。省略旋转宽度或传入 0 时，R 取 D，
+可通过 `CUDNN_ATTR_OPERATION_ROPE_FWD_ROPE_DIM` 指定末尾参与旋转的 R 个通道。
+这部分按前后两半配对。`CUDNN_ATTR_OPERATION_ROPE_FWD_OUTPUT_SCALE` 是可选的
+FP32 缩放系数，默认为 1，作用于整个输出，包括前面不旋转的 D 减 R 个通道。
+
+C++ Frontend 测试通过 `Graph::rope` 分别调用默认全宽旋转和指定尾部宽度的旋转，
+并对照 CPU 参考结果验证 FP16、BF16 输出。
+
+sm_86 内核使用 136 字节参数块，执行计划不需要额外工作区。
+[Backend 测试](../tests/cudnn_rope.c) 覆盖 64、128、192、256 四种头宽，
+全宽和部分旋转、带填充及非连续步幅、极大角度与正负缩放。每种用例均在更换输入后
+重放两次已上传的图。测试采用双精度 CPU 三角函数作参考，并验证输入不被改写、
+输出保护区完好、错误描述符及重叠绑定被拒绝。
+
 ### cuDNN 后端Softmax和复合注意向前
 
 独立后端Softmax描述符沿斜面 rank-4 至 10 的最后一个轴进行常规化。 它接受独立的 FP32、 FP16 或 BF16 输入和输出存储，并使用 FP32 算术。 可选 FP32 行输出包括自然或 base-2 日志总和、 最大和移动指数总和。一排负无限产生零概率和指数总和，最大和日志总和为负无限。
