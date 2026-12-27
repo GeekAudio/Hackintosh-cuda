@@ -426,8 +426,11 @@ export NVK_CUDA_LIBNVVM=/path/to/libnvvm.so
 可恢复原来的分配策略。
 
 在 sm_86 上，符合条件的 FP16 和 BF16 向量 GEMM 由一个线程束计算一个输出。
-紧密排列的 FP16 短提示投影会复用共享内存中的分块。要仅关闭短提示优化，
-请设置 `NVK_CUBLAS_GEMM_PREFILL=0`。下面的开关同时关闭这两个内核。
+紧密排列的 FP16 短提示投影会复用共享内存中的分块，按[投影形状](SDK-API-VALIDATION.zh-CN.md)
+选择 128 或 256 线程。设置 `NVK_CUBLAS_GEMM_PREFILL_256=0` 保留 128 线程路径，
+设置 `NVK_CUBLAS_GEMM_PREFILL=0` 可关闭两种预填充优化。
+使用随包镜像和默认设置运行 `bin/cublas_vector_timing --compare-prefill`，
+即可在同一进程中交替测量每个形状的 7 组请求。CSV 对照 128 线程基线和自动选择结果。
 创建 cuBLAS 句柄前设置 `NVK_CUBLAS_GEMM_VECTOR=0` 可与原来的分块路径对比。
 FP32 归约顺序发生了变化，结果的低位可能不同。在解压后的 SDK 中分别运行
 `bin/device_local_transfers` 和 `bin/cublas_gemm_vector_gpu` 检查正确性。

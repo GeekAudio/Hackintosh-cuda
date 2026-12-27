@@ -2434,8 +2434,8 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     fail 'Qwen3 decode KV PTX/cubin ABI verification failed'
 
 vector_gemm_fixture="$REPO_ROOT/cuda/kernels/cublas/gemm_vector"
-verify_sha256 "$vector_gemm_fixture.ptx" 771809df793e6a3194e83c3ba0a1f742244c87c9b26dba6030eb5c3019525a01
-verify_sha256 "$vector_gemm_fixture.sm_86.cubin" 0b4f952160b7d6f7bc487431e3f837462a2fbdeb8d914564ca7ecf295da9188d
+verify_sha256 "$vector_gemm_fixture.ptx" b06bc45e86262f2c42b036eadedb62264bed7fc1ef52a0df6e8b70baf6a3dca4
+verify_sha256 "$vector_gemm_fixture.sm_86.cubin" c0612096d90257ed971f18eefee62aad42e43a25efc4d46d6ad19fe42c8cd23e
 verify_nvptx_fixture "$vector_gemm_fixture.ptx" nvk_cublas_gemm_vector_v1 8
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublas_gemm_vector_v1 --parameter-size 56 \
@@ -2446,6 +2446,11 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_cublas_gemm_prefill_v1 --parameter-size 40 \
     --ptx "$vector_gemm_fixture.ptx" --cubin "$vector_gemm_fixture.sm_86.cubin" ||
     fail 'cuBLAS prefill GEMM PTX/cubin ABI verification failed'
+verify_nvptx_fixture "$vector_gemm_fixture.ptx" nvk_cublas_gemm_prefill_256_v1 8
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_cublas_gemm_prefill_256_v1 --parameter-size 40 \
+    --ptx "$vector_gemm_fixture.ptx" --cubin "$vector_gemm_fixture.sm_86.cubin" ||
+    fail 'cuBLAS 256-thread prefill GEMM PTX/cubin ABI verification failed'
 
 complex_dot_fixture="$REPO_ROOT/cuda/kernels/cublas/reductions_complex"
 verify_sha256 "$complex_dot_fixture.ptx" fe60c01c0e3c9a8deb281077280beacad05b0d5fe6dea2b86081cd1ac844813b

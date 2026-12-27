@@ -103,6 +103,7 @@ struct cublasContext {
     CUmodule gemm_vector_module;
     CUfunction gemm_vector;
     CUfunction gemm_prefill;
+    CUfunction gemm_prefill_256;
     CUmodule gemm_i8_module;
     CUfunction gemm_i8;
     CUmodule gemm_double_module;
@@ -1781,6 +1782,11 @@ cublasCreate_v2(cublasHandle_t *handle_out)
             cuModuleGetFunction(&handle->gemm_prefill, handle->gemm_vector_module,
                                 "nvk_cublas_gemm_prefill_v1") != CUDA_SUCCESS)
             handle->gemm_prefill = NULL;
+        const char *wide = getenv("NVK_CUBLAS_GEMM_PREFILL_256");
+        if (handle->gemm_prefill && (!wide || strcmp(wide, "0") != 0) &&
+            cuModuleGetFunction(&handle->gemm_prefill_256, handle->gemm_vector_module,
+                                "nvk_cublas_gemm_prefill_256_v1") != CUDA_SUCCESS)
+            handle->gemm_prefill_256 = NULL;
     }
 
     handle->magic = CUBLAS_MAGIC;
@@ -1865,6 +1871,7 @@ cublasDestroy_v2(cublasHandle_t candidate)
         handle->gemm_vector_module = NULL;
         handle->gemm_vector = NULL;
         handle->gemm_prefill = NULL;
+        handle->gemm_prefill_256 = NULL;
     }
     if (handle->gemm_i8_module) {
         CUresult result = cuModuleUnload(handle->gemm_i8_module);
@@ -2338,9 +2345,16 @@ submit_gemm(const struct gemm_plan *plan,
             .m = (uint32_t)plan->m, .n = (uint32_t)plan->n, .k = (uint32_t)plan->k
         };
         void *args[] = {&params};
-        return map_driver_error(cuLaunchKernel(plan->handle->gemm_prefill,
+        /* Only the measured short projections benefit from eight warps.
+         * Keep the four-warp entry for longer prompts and older images. */
+        const bool wide = plan->handle->gemm_prefill_256 &&
+            ((params.m == 1024 && params.n <= 48 &&
+              (params.k == 1024 || params.k == 2048 || params.k == 3072)) ||
+             ((params.m == 2048 || params.m == 3072) && params.n <= 32 && params.k == 1024));
+        CUfunction kernel = wide ? plan->handle->gemm_prefill_256 : plan->handle->gemm_prefill;
+        return map_driver_error(cuLaunchKernel(kernel,
             params.m / NVK_GEMM_PREFILL_ROWS, 1 + (params.n - 1) / NVK_GEMM_PREFILL_COLS,
-            1, 128, 1, 1, 0, (CUstream)plan->handle->stream, args, NULL));
+            1, wide ? 256 : 128, 1, 1, 0, (CUstream)plan->handle->stream, args, NULL));
     }
 
     /* A^T x and x^T B both reduce contiguous columns. The caller has

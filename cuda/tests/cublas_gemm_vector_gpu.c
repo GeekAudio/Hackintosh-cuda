@@ -162,12 +162,15 @@ static void prefill(cublasHandle_t h, cudaStream_t stream, int m, int n, int k)
     const size_t ac = (size_t)m * k, bc = (size_t)n * k, cc = (size_t)m * n;
     _Float16 *a = malloc(ac * sizeof(*a)), *b = malloc(bc * sizeof(*b));
     _Float16 *c = malloc((cc + 2) * sizeof(*c)), *da, *db, *dc;
-    CHECK(a && b && c);
+    float *af = malloc(ac * sizeof(*af)), *bf = malloc(bc * sizeof(*bf));
+    CHECK(a && b && c && af && bf);
     OK(cudaMalloc((void **)&da, ac * sizeof(*a)));
     OK(cudaMalloc((void **)&db, bc * sizeof(*b)));
     OK(cudaMalloc((void **)&dc, (cc + 2) * sizeof(*c)));
     for (size_t i = 0; i < ac; ++i)
         a[i] = (_Float16)(((int)((i * 29 + i / 13) % 113) - 56) / 71.0f);
+    for (size_t i = 0; i < ac; ++i)
+        af[i] = (float)a[i];
     OK(cudaMemcpy(da, a, ac * sizeof(*a), cudaMemcpyHostToDevice));
     float alpha = 1, beta = 0;
     cudaGraph_t graph;
@@ -182,6 +185,8 @@ static void prefill(cublasHandle_t h, cudaStream_t stream, int m, int n, int k)
     for (int pass = 0; pass < 2; ++pass) {
         for (size_t i = 0; i < bc; ++i)
             b[i] = (_Float16)(((int)((i * 11 + i / 17 + pass * 31) % 103) - 51) / 59.0f);
+        for (size_t i = 0; i < bc; ++i)
+            bf[i] = (float)b[i];
         memset(c, 0xff, (cc + 2) * sizeof(*c));
         c[0] = -77;
         c[cc + 1] = 93;
@@ -195,7 +200,7 @@ static void prefill(cublasHandle_t h, cudaStream_t stream, int m, int n, int k)
             for (int row = 0; row < m; ++row) {
                 float sum = 0;
                 for (int j = 0; j < k; ++j)
-                    sum = __builtin_fmaf((float)a[row * k + j], (float)b[col * k + j], sum);
+                    sum = __builtin_fmaf(af[row * k + j], bf[col * k + j], sum);
                 CHECK(c[1 + col * m + row] == (_Float16)sum);
             }
     }
@@ -204,6 +209,8 @@ static void prefill(cublasHandle_t h, cudaStream_t stream, int m, int n, int k)
     OK(cudaFree(dc));
     OK(cudaFree(db));
     OK(cudaFree(da));
+    free(af);
+    free(bf);
     free(c);
     free(b);
     free(a);
@@ -232,7 +239,16 @@ int main(void)
         prefill(h, stream, 64, widths[i], widths[i] == 28 ? 1024 : 128);
     prefill(h, stream, 63, 28, 128);
     prefill(h, stream, 64, 28, 129);
-    puts("PASS: FP16 prompt GEMM, 22 exact graph replays, tails, guards and boundary fallbacks");
+    /* Exercise both block sizes and the shapes on either side of each cutoff. */
+    const int projections[][3] = {
+        {1024, 8, 1024}, {1024, 28, 2048}, {1024, 35, 3072},
+        {1024, 48, 1024}, {1024, 49, 1024}, {1024, 28, 1056},
+        {2048, 32, 1024}, {2048, 33, 1024}, {3072, 28, 1024},
+        {3072, 35, 1024}, {1024, 7, 1024}, {1024, 128, 1024},
+    };
+    for (size_t i = 0; i < sizeof(projections) / sizeof(projections[0]); ++i)
+        prefill(h, stream, projections[i][0], projections[i][1], projections[i][2]);
+    puts("PASS: FP16 prompt GEMM, 46 exact graph replays, tails, guards and boundary fallbacks");
     OK(cublasDestroy(h));
     OK(cudaStreamDestroy(stream));
     puts("PASS: FP16/BF16 vector GEMM, 48 graph replays, strided batches, guards and fallbacks");

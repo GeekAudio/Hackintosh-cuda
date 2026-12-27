@@ -158,7 +158,13 @@ A-transpose times B with host alpha 1 and beta 0. M and K must be multiples
 of 32, K at least 128 and N between 8 and 128. Each block computes 32 rows
 and up to 16 columns using shared tiles. It retains sequential FP32 FMA
 order across K. The 40-byte parameter block uses the narrow GEMM path's
-validated ranges. The vector test also checks 22 prefill graph replays
+validated ranges. The optional `nvk_cublas_gemm_prefill_256_v1` entry uses
+the same parameters with eight warps instead of four. With M = 1024, it
+covers K = 1024, 2048 or 3072 and N = 8–48. With M = 2048 or 3072, it
+covers K = 1024 and N = 8–32. Other eligible shapes and images without
+the new entry keep the 128-thread path. Both variants use identical K order.
+
+The vector test also checks 46 prefill graph replays
 against a CPU FMA reference, with changed inputs, column tails, output
 guards and shapes just outside the optimized range.
 

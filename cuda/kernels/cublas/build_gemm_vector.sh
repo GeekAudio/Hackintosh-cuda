@@ -37,6 +37,9 @@ fi
 "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
     --entry nvk_cublas_gemm_prefill_v1 --parameter-size 40 \
     --ptx "$TEMP_DIR/gemm_vector.ptx" --cubin "$TEMP_DIR/gemm_vector.sm_86.cubin"
+"$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
+    --entry nvk_cublas_gemm_prefill_256_v1 --parameter-size 40 \
+    --ptx "$TEMP_DIR/gemm_vector.ptx" --cubin "$TEMP_DIR/gemm_vector.sm_86.cubin"
 mkdir -p "$OUTPUT_DIR"
 cp "$TEMP_DIR/gemm_vector.ptx" "$TEMP_DIR/gemm_vector.sm_86.cubin" "$OUTPUT_DIR/"
 shasum -a 256 "$OUTPUT_DIR/gemm_vector.ptx" "$OUTPUT_DIR/gemm_vector.sm_86.cubin"
