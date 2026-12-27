@@ -2419,13 +2419,19 @@ python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     fail 'cuBLAS grouped GEMM PTX/cubin ABI verification failed'
 
 qwen_norm_fixture="$REPO_ROOT/cuda/kernels/inference/qwen3_norm"
-verify_sha256 "$qwen_norm_fixture.ptx" 26a69108e060b0694715c15a37e0db4fda2974ddd8c3583e90e4a57d82dcfac6
-verify_sha256 "$qwen_norm_fixture.sm_86.cubin" d361ca1c0d7243bc4f41a54f49528f634c0419e6f9869e6c8477b3479a6fe78e
+verify_sha256 "$qwen_norm_fixture.ptx" dd7122ee02198e463225d82b5fe701ad04aaa24fe8ca60bd9d433412a17d998e
+verify_sha256 "$qwen_norm_fixture.sm_86.cubin" 7e127ec2e7be48d2833bb7120a579fc2ae47a598b44a0ac5b7dee6847d9c62dd
 verify_nvptx_fixture "$qwen_norm_fixture.ptx" nvk_qwen3_norm_v1 8
 python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
     --entry nvk_qwen3_norm_v1 --parameter-size 88 \
     --ptx "$qwen_norm_fixture.ptx" --cubin "$qwen_norm_fixture.sm_86.cubin" ||
     fail 'Qwen3 inference PTX/cubin ABI verification failed'
+
+verify_nvptx_fixture "$qwen_norm_fixture.ptx" nvk_qwen3_decode_kv_v1 8
+python3 "$REPO_ROOT/cuda/kernels/cublaslt/verify_cubin.py" \
+    --entry nvk_qwen3_decode_kv_v1 --parameter-size 120 \
+    --ptx "$qwen_norm_fixture.ptx" --cubin "$qwen_norm_fixture.sm_86.cubin" ||
+    fail 'Qwen3 decode KV PTX/cubin ABI verification failed'
 
 vector_gemm_fixture="$REPO_ROOT/cuda/kernels/cublas/gemm_vector"
 verify_sha256 "$vector_gemm_fixture.ptx" 771809df793e6a3194e83c3ba0a1f742244c87c9b26dba6030eb5c3019525a01

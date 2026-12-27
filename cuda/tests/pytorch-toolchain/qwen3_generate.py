@@ -29,6 +29,8 @@ def main():
     mode.add_argument("--compare", action="store_true", help="compare original and fused eager generation")
     mode.add_argument("--compare-graph", action="store_true",
                       help="alternate fused eager and graph runs and verify every token")
+    mode.add_argument("--compare-kv", action="store_true",
+                      help="compare graph replay with separate and fused KV writes")
     mode.add_argument("--no-graph", action="store_true", help="use fused eager generation")
     mode.add_argument("--no-fusion", action="store_true", help="use the original FP16 GQA model")
     parser.add_argument("--runs", type=int, default=3, help="timed samples per path in comparisons")
@@ -53,7 +55,7 @@ def main():
     require(length + args.new_tokens <= config.max_position_embeddings, "context limit exceeded")
     capacity = length + args.new_tokens - 1
     graph_supported = args.new_tokens > 1 and capacity <= MAX_KEYS
-    if args.compare_graph and not graph_supported:
+    if (args.compare_graph or args.compare_kv) and not graph_supported:
         parser.error(f"graph comparison requires at least two requested tokens and at most {MAX_KEYS} KV positions")
     use_graph = graph_supported and not (args.compare or args.no_fusion or args.no_graph)
     AttentionInterface.register("nvk_qwen3_gqa", native_gqa_attention)
@@ -62,7 +64,7 @@ def main():
         args.model, torch_dtype=torch.float16, attn_implementation="nvk_qwen3_gqa", **local
     ).to(device).eval()
     if use_graph and not plain_greedy(model.generation_config):
-        if args.compare_graph:
+        if args.compare_graph or args.compare_kv:
             parser.error("the checkpoint has custom generation settings, use --no-graph")
         print("Using Transformers eager generation for custom generation settings", file=sys.stderr)
         use_graph = False
@@ -79,12 +81,17 @@ def main():
         nonlocal expected
         adapter = (fused_qwen3(model, native_gqa_attention)
                    if mode == "fused" and kernels is None else nullcontext(kernels))
+        replay = mode in ("graph", "scatter", "direct")
         with adapter as ops:
+            if replay:
+                captures = graph.capture_count
+                if args.compare_kv:
+                    ops.fuse_cache = mode == "direct"
             if ops:
-                before = ops.norm_count, ops.rotary_count
+                before = ops.norm_count, ops.rotary_count, ops.cache_count
             torch.cuda.synchronize(device)
             start = time.perf_counter()
-            if mode == "graph":
+            if replay:
                 result = graph.generate(inputs, args.new_tokens, pad)
             else:
                 result = model.generate(**inputs, use_cache=True, do_sample=False,
@@ -97,9 +104,11 @@ def main():
                 # The first graph request records a single extra forward
                 # after real prefill, without executing a synthetic step.
                 steps = len(ids)
-                if mode == "graph":
-                    steps = 1 + int(expected is None and graph.replays > 0)
+                if replay:
+                    steps = 1 + graph.capture_count - captures
                     require(graph.replays == len(ids) - 1, "incorrect graph replay count")
+                    writes = (steps - 1) * config.num_hidden_layers if ops.fuse_cache else 0
+                    require(ops.cache_count - before[2] == writes, "incorrect KV write path")
                 require(ops.norm_count - before[0] == steps * (2 * config.num_hidden_layers + 1)
                         and ops.rotary_count - before[1] == steps * config.num_hidden_layers,
                         "some layers bypassed fused inference")
@@ -120,12 +129,26 @@ def main():
                 print(f"RUN {mode} tokens={len(ids)} seconds={elapsed:.6f} token/s={rate:.3f}",
                       file=sys.stderr)
 
-    def compare(pair, kernels=None, graph=None):
+    def compare(pair, kernels=None, graph=None, kv_graphs=None):
+        def run(mode, measure):
+            if kv_graphs is None:
+                generate(mode, measure, kernels, graph)
+            else:
+                decoder = kv_graphs[mode]
+                with torch.cuda.stream(decoder.stream):
+                    generate(mode, measure, kernels, decoder)
+                require(decoder.replays > 0 and decoder.capture_count == 1,
+                        "KV comparison needs a replay and one capture per path")
+
         for mode in reversed(pair) if graph is not None else pair:
-            generate(mode, False, kernels, graph)
+            run(mode, False)
         for index in range(args.runs):
             for mode in (pair if index % 2 == 0 else pair[::-1]):
-                generate(mode, True, kernels, graph)
+                run(mode, True)
+        if kv_graphs is not None:
+            gains = [100 * (y / x - 1) for x, y in zip(rates["scatter"], rates["direct"])]
+            print(f"PAIRED direct vs scatter median={statistics.median(gains):+.2f}%",
+                  file=sys.stderr)
         for mode, values in rates.items():
             print(f"MEDIAN {mode} token/s={statistics.median(values):.3f} "
                   f"min={min(values):.3f} max={max(values):.3f}", file=sys.stderr)
@@ -136,7 +159,11 @@ def main():
             torch.cuda.synchronize(device)
             first_start = time.perf_counter()
             with fused_qwen3(model, native_gqa_attention) as kernels, decode_graph(model, capacity) as graph:
-                if args.compare_graph:
+                if args.compare_kv:
+                    with decode_graph(model, capacity) as direct:
+                        compare(("scatter", "direct"), kernels,
+                                kv_graphs={"scatter": graph, "direct": direct})
+                elif args.compare_graph:
                     compare(("fused", "graph"), kernels, graph)
                 else:
                     generate("graph", False, kernels, graph)

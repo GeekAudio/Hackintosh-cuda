@@ -274,6 +274,23 @@ only replacements. Finish updates on the decoder stream or order them with an
 event before the request. Recreate the session for model topology or
 configuration changes. Do not modify model storage during a request.
 
+For single-token replay on sm_86, the FP16 Q/K normalization and RoPE kernel
+writes the rotated key and the original value bits directly to the active
+cache slot. This removes two scatter launches per layer. Prefill and eager
+execution still use their regular cache updates. Set `NVK_QWEN3_FUSED_KV=0`
+before starting the client to use separate scatter operations.
+
+Run `--compare-kv` for a controlled comparison. It explicitly captures both
+paths, warms each once, alternates the timed order and checks every generated
+ID. Each sample processes the full prompt. The paired percentage is the
+median change in complete request throughput across the matched runs. A
+first-token EOS cannot exercise either replay path.
+
+```sh
+"$SDK_ROOT/bin/qwen3-infer" --model "$MODEL_DIR" --compare-kv --runs 20 --new-tokens 32 \
+  --prompt '请用中文写一句完整的话，说明为什么天空看起来是蓝色的。'
+```
+
 `--compare-graph` runs the graph path first, before any eager warmup. The
 `FIRST graph` rate includes adapter and cache setup, prefill, graph capture
 and upload, all decode steps and GPU synchronization. `capture_seconds` is
@@ -306,6 +323,14 @@ cuDNN 注意力，复用 GPU 掩码排除未写入位置。单条贪心解码按
 释放旧图并重新捕获。仅在原地址原布局上更新数值时复用原图。`capture_count` 包含首次捕获，
 `rebuild_count` 只统计重建次数。请在解码流上完成更新，或在发起请求前通过事件建立依赖。
 模型结构或配置改变后应重新创建会话。请求执行期间请勿改动模型存储。
+
+在 sm_86 的单 token 图重放中，FP16 查询和键的归一化及旋转位置编码内核会把旋转后的键与
+保持原始位模式的值直接写入当前缓存位置，每层减少两次分散写入内核启动。预填充和直接执行
+仍使用原有的缓存更新路径。启动前设置 `NVK_QWEN3_FUSED_KV=0` 可恢复分离写入。
+
+使用上方的 `--compare-kv` 命令可对照两条路径。它会分别捕获两张图，各预热一次，再交替执行，
+每次重新处理完整提示词并逐 token 核对输出。配对百分比为各对完整请求吞吐变化的中位数。
+首 token 就结束的提示无法用于此对照。
 
 `--compare-graph` 先执行图路径，此前不做预热。`FIRST graph` 速度包含适配器和
 缓存初始化、预填充、建图、上传、全部解码及 GPU 同步。`capture_seconds` 已计入

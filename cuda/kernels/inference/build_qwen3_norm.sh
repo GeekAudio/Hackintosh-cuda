@@ -34,6 +34,9 @@ fi
 "$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
     --entry nvk_qwen3_norm_v1 --parameter-size 88 \
     --ptx "$TEMP_DIR/qwen3_norm.ptx" --cubin "$TEMP_DIR/qwen3_norm.sm_86.cubin"
+"$PYTHON" "$SCRIPT_DIR/../cublaslt/verify_cubin.py" \
+    --entry nvk_qwen3_decode_kv_v1 --parameter-size 120 \
+    --ptx "$TEMP_DIR/qwen3_norm.ptx" --cubin "$TEMP_DIR/qwen3_norm.sm_86.cubin"
 mkdir -p "$OUTPUT_DIR"
 cp "$TEMP_DIR/qwen3_norm.ptx" "$TEMP_DIR/qwen3_norm.sm_86.cubin" "$OUTPUT_DIR/"
 shasum -a 256 "$OUTPUT_DIR/qwen3_norm.ptx" "$OUTPUT_DIR/qwen3_norm.sm_86.cubin"

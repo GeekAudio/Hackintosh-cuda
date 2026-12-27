@@ -30,15 +30,22 @@ NVK_DEVICE_INLINE float warp_sum(float v)
     return v;
 }
 
-extern "C" __attribute__((global)) void nvk_qwen3_norm_v1(Params p)
+struct Decode {
+    Params norm;
+    uint64_t value, value_out, slot;
+    uint32_t capacity, reserved;
+};
+static_assert(sizeof(Decode) == 120, "Qwen3 decode ABI");
+
+template<bool cache>
+NVK_DEVICE_INLINE void normalize(Params p, float *shared, const Decode *decode)
 {
-    __attribute__((shared)) float shared[128];
     const unsigned tid = threadIdx.x;
     const unsigned heads = p.heads + p.kv_heads;
-    const uint64_t rows = uint64_t(p.tokens) * heads;
+    const uint64_t rows = cache ? heads : uint64_t(p.tokens) * heads;
     for (uint64_t row = blockIdx.x; row < rows; row += gridDim.x) {
-        const unsigned token = row / heads;
-        const unsigned index = row % heads;
+        const unsigned token = cache ? 0 : row / heads;
+        const unsigned index = cache ? unsigned(row) : row % heads;
         const bool key = index >= p.heads;
         const unsigned count = key ? p.kv_heads : p.heads;
         const unsigned head = key ? index - p.heads : index;
@@ -78,7 +85,18 @@ extern "C" __attribute__((global)) void nvk_qwen3_norm_v1(Params p)
             const uint64_t angle = uint64_t(token) * 128 + tid;
             const float a = round_half(shared[tid] * nvk_gemm_load_f16(p.cos, angle));
             const float b = round_half(other * nvk_gemm_load_f16(p.sin, angle));
-            const uint64_t out = (uint64_t(token / p.seq) * count + head) * p.seq + token % p.seq;
+            uint64_t out = cache ? head
+                : (uint64_t(token / p.seq) * count + head) * p.seq + token % p.seq;
+            if (cache && key) {
+                // One token, one block per head. Keep the slot on-device so
+                // each graph replay can select a different destination.
+                const uint64_t pos = *(const uint64_t *)(uintptr_t)decode->slot;
+                if (pos >= decode->capacity)
+                    return;
+                out = uint64_t(head) * decode->capacity + pos;
+                ((uint16_t *)(uintptr_t)decode->value_out)[out * 128 + tid] =
+                    ((const uint16_t *)(uintptr_t)decode->value)[base + tid];
+            }
             nvk_gemm_store(key ? p.key_out : p.y, out * 128 + tid, NVK_GEMM_TYPE_F16, a + b);
         } else {
             for (unsigned i = tid; i < p.width; i += 128) {
@@ -88,4 +106,16 @@ extern "C" __attribute__((global)) void nvk_qwen3_norm_v1(Params p)
         }
         __syncthreads();
     }
+}
+
+extern "C" __attribute__((global)) void nvk_qwen3_norm_v1(Params p)
+{
+    __attribute__((shared)) float shared[128];
+    normalize<false>(p, shared, nullptr);
+}
+
+extern "C" __attribute__((global)) void nvk_qwen3_decode_kv_v1(Decode p)
+{
+    __attribute__((shared)) float shared[128];
+    normalize<true>(p.norm, shared, &p);
 }

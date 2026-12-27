@@ -17,6 +17,11 @@ class _Params(ct.Structure):
     _fields_ += [("epsilon", ct.c_float)]
 
 
+class _DecodeParams(ct.Structure):
+    _fields_ = [("norm", _Params), ("value", ct.c_uint64), ("value_out", ct.c_uint64),
+                ("slot", ct.c_uint64), ("capacity", ct.c_uint32), ("reserved", ct.c_uint32)]
+
+
 def _check(status, name):
     if status:
         raise RuntimeError(f"{name} failed with CUDA status {status}")
@@ -32,12 +37,14 @@ class Qwen3Kernels:
     """Keep the module loaded through the last use, including graph replay."""
 
     def __init__(self, sdk):
-        if ct.sizeof(_Params) != 88:
+        if ct.sizeof(_Params) != 88 or ct.sizeof(_DecodeParams) != 120:
             raise RuntimeError("unexpected CUDA launch ABI")
         self.sdk = Path(sdk)
         self.module = ct.c_void_p()
         self.kernel = ct.c_void_p()
-        self.norm_count = self.rotary_count = 0
+        self.decode_kernel = ct.c_void_p()
+        self.fuse_cache = os.getenv("NVK_QWEN3_FUSED_KV", "1") != "0"
+        self.norm_count = self.rotary_count = self.cache_count = 0
 
     def __enter__(self):
         if self.module:
@@ -55,6 +62,8 @@ class Qwen3Kernels:
         try:
             _check(self.driver.cuModuleGetFunction(ct.byref(self.kernel), self.module,
                                                   b"nvk_qwen3_norm_v1"), "cuModuleGetFunction")
+            _check(self.driver.cuModuleGetFunction(ct.byref(self.decode_kernel), self.module,
+                                                  b"nvk_qwen3_decode_kv_v1"), "cuModuleGetFunction")
         except BaseException:
             self.__exit__(None, None, None)
             raise
@@ -67,6 +76,7 @@ class Qwen3Kernels:
             _check(self.driver.cuModuleUnload(self.module), "cuModuleUnload")
             self.module = ct.c_void_p()
             self.kernel = ct.c_void_p()
+            self.decode_kernel = ct.c_void_p()
 
     @staticmethod
     def _validate(tensors, eps):
@@ -79,14 +89,16 @@ class Qwen3Kernels:
                     or not x.is_contiguous() or not x.numel() or x.numel() > 0xffffffff):
                 raise ValueError("expected contiguous nonempty CUDA FP16 storage on cuda:0")
 
-    def _submit(self, p):
+    def _submit(self, p, decode=None):
         if not self.kernel:
             raise RuntimeError("inference module is not active")
-        args = (ct.c_void_p * 1)(ct.addressof(p))
+        arg = p if decode is None else decode
+        kernel = self.kernel if decode is None else self.decode_kernel
+        args = (ct.c_void_p * 1)(ct.addressof(arg))
         blocks = min(65535, p.tokens * (p.heads + p.kv_heads))
         stream = torch.cuda.current_stream(0).cuda_stream
-        _check(self.launch(self.kernel, blocks, 1, 1, 128, 1, 1, 0, stream, args, None),
-               "cuLaunchKernel(nvk_qwen3_norm_v1)")
+        _check(self.launch(kernel, blocks, 1, 1, 128, 1, 1, 0, stream, args, None),
+               "cuLaunchKernel(Qwen3 normalization)")
 
     def norm(self, x, weight, eps):
         self._validate((x, weight), eps)
@@ -99,7 +111,7 @@ class Qwen3Kernels:
         self.norm_count += 1
         return y
 
-    def qk(self, q, k, qw, kw, cos, sin, eps):
+    def qk(self, q, k, qw, kw, cos, sin, eps, *, cache=None):
         self._validate((q, k, qw, kw, cos, sin), eps)
         if (q.ndim != 4 or k.ndim != 4 or q.shape[:2] != k.shape[:2]
                 or q.shape[-1] != 128 or k.shape[-1] != 128 or q.shape[2] % k.shape[2]
@@ -109,10 +121,33 @@ class Qwen3Kernels:
         batch, seq, heads, width = q.shape
         kv_heads = k.shape[2]
         out = q.new_empty((batch, heads, seq, width))
-        key = k.new_empty((batch, kv_heads, seq, width))
-        self._submit(_Params(q.data_ptr(), qw.data_ptr(), out.data_ptr(),
-                             k.data_ptr(), kw.data_ptr(), key.data_ptr(), cos.data_ptr(),
-                             sin.data_ptr(), batch * seq, seq, width, heads, kv_heads, eps))
+        if cache is None:
+            key = k.new_empty((batch, kv_heads, seq, width))
+        else:
+            value, key, value_out, slot = cache
+            self._validate((value, key, value_out), eps)
+            if (batch != 1 or seq != 1 or value.shape != k.shape or key.ndim != 4
+                    or key.shape != value_out.shape or key.shape[:2] != (1, kv_heads)
+                    or key.shape[-1] != width or slot.shape != (1,)
+                    or slot.device != q.device or slot.dtype != torch.long):
+                raise ValueError("expected a single position and packed FP16 KV slots")
+            # Read-only inputs can be views. Neither output may overlap any
+            # input or the other output, including at a nonzero offset.
+            for dst, others in ((key, (value_out,)), (value_out, ())):
+                a = dst.data_ptr()
+                for src in (q, k, value, qw, kw, cos, sin, slot, *others):
+                    b = src.data_ptr()
+                    if a < b + src.numel()*src.element_size() and b < a + dst.numel()*2:
+                        raise ValueError("overlapping decode cache")
+        params = _Params(q.data_ptr(), qw.data_ptr(), out.data_ptr(),
+                         k.data_ptr(), kw.data_ptr(), key.data_ptr(), cos.data_ptr(),
+                         sin.data_ptr(), batch * seq, seq, width, heads, kv_heads, eps)
+        if cache is None:
+            self._submit(params)
+        else:
+            self._submit(params, _DecodeParams(params, value.data_ptr(), value_out.data_ptr(),
+                                               slot.data_ptr(), key.shape[2], 0))
+            self.cache_count += 1
         self.rotary_count += 1
         return out, key
 
@@ -121,6 +156,7 @@ class Qwen3Kernels:
 def fused_qwen3(model, attention, sdk=None):
     """Adapt only this model for the duration of a single inference session."""
     import transformers
+    from qwen3_decode_graph import _Slots
     from transformers.models.qwen3.modeling_qwen3 import Qwen3ForCausalLM
     if (transformers.__version__ != "4.53.3" or not isinstance(model, Qwen3ForCausalLM)
             or model.training or model.config.hidden_size != 1024 or model.config.head_dim != 128
@@ -138,14 +174,20 @@ def fused_qwen3(model, attention, sdk=None):
         batch, seq, _ = hidden_states.shape
         shape = (batch, seq, -1, 128)
         cos, sin = position_embeddings
-        q, k = kernels.qk(layer.q_proj(hidden_states).view(shape),
-                          layer.k_proj(hidden_states).view(shape),
-                          layer.q_norm.weight, layer.k_norm.weight,
-                          cos, sin, layer.q_norm.variance_epsilon)
-        v = layer.v_proj(hidden_states).view(shape).transpose(1, 2)
-        if past_key_value is not None:
-            k, v = past_key_value.update(k, v, layer.layer_idx,
-                                         dict(sin=sin, cos=cos, cache_position=cache_position))
+        q = layer.q_proj(hidden_states).view(shape)
+        k = layer.k_proj(hidden_states).view(shape)
+        args = (q, k, layer.q_norm.weight, layer.k_norm.weight,
+                cos, sin, layer.q_norm.variance_epsilon)
+        if kernels.fuse_cache and isinstance(past_key_value, _Slots):
+            value = layer.v_proj(hidden_states).view(shape)
+            key, v = past_key_value[layer.layer_idx]
+            q, k = kernels.qk(*args, cache=(value, key, v, cache_position))
+        else:
+            q, k = kernels.qk(*args)
+            v = layer.v_proj(hidden_states).view(shape).transpose(1, 2)
+            if past_key_value is not None:
+                k, v = past_key_value.update(k, v, layer.layer_idx,
+                                             dict(sin=sin, cos=cos, cache_position=cache_position))
         output, weights = attention(layer, q, k, v, attention_mask,
                                     scaling=layer.scaling, dropout=0.0, **kwargs)
         return layer.o_proj(output.reshape(batch, seq, -1)), weights

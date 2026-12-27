@@ -93,6 +93,66 @@ def check_case(kernels, runtime, batch, seq, heads, kv_heads):
           f"4 event-ordered graph replays equal eager, CPU max_abs={max_error:.8g}")
 
 
+def check_decode_cache(kernels, runtime):
+    rng = torch.Generator().manual_seed(421)
+    def inputs(shape):
+        return torch.randn(shape, generator=rng).half().cuda()
+
+    q = inputs((1, 1, 16, 128))
+    k = inputs((1, 1, 8, 128))
+    v = inputs(k.shape)
+    qw, kw = inputs((128,)), inputs((128,))
+    angles = torch.randn((1, 1, 128), generator=rng)
+    args = (q, k, qw, kw, angles.cos().half().cuda(), angles.sin().half().cuda(), 1.e-6)
+    capacity = 32
+    # Offset by one full head and check the surrounding storage after replay.
+    buffers = torch.full((2, 8 * capacity + 2, 128), -23.0, dtype=q.dtype, device=q.device)
+    key, value = [b[1:-1].view(1, 8, capacity, 128) for b in buffers]
+    slot = torch.zeros(1, device=q.device, dtype=torch.long)
+
+    def launch():
+        return kernels.qk(*args, cache=(v, key, value, slot))[0]
+
+    expected = buffers.cpu()
+    graph = torch.cuda.CUDAGraph(keep_graph=True)
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        launch()
+        buffers.fill_(-23.0)
+        stream.synchronize()
+        with torch.cuda.graph(graph, stream=stream):
+            query = launch()
+        executable = UploadedGraph(runtime, graph, stream)
+        try:
+            for pos in (0, capacity - 1, 7, 7, -1, capacity, 1 << 32):
+                q.copy_(inputs(q.shape))
+                k.copy_(inputs(k.shape))
+                v.copy_(inputs(v.shape))
+                slot.fill_(pos)
+                ref_query, ref_key = kernels.qk(*args)
+                check(executable.launch(executable.handle, stream.cuda_stream), "cache replay")
+                stream.synchronize()
+                if 0 <= pos < capacity:
+                    expected[0, 1 + pos:-1:capacity].copy_(ref_key.cpu()[0, :, 0])
+                    expected[1, 1 + pos:-1:capacity].copy_(v.cpu()[0, 0])
+                torch.testing.assert_close(query.cpu(), ref_query.cpu(), rtol=0, atol=0)
+                torch.testing.assert_close(buffers.cpu(), expected, rtol=0, atol=0)
+        finally:
+            stream.synchronize()
+            executable.close()
+            graph.reset()
+
+    for invalid in ((v, key, key, slot), (v, key, value, slot.int()),
+                    (v, key[:, :, :1], value, slot), (v, key, value, slot.cpu())):
+        try:
+            kernels.qk(*args, cache=invalid)
+        except ValueError:
+            continue
+        raise AssertionError("invalid cache arguments accepted")
+    print("PASS direct KV writes: 7 exact graph replays, guards, bounds and alias rejection")
+
+
 def main():
     sdk = Path(os.environ["NVK_CUDA_SDK"])
     runtime = ct.CDLL(str(sdk / "bin/libcudart_nvk.dylib"))
@@ -100,6 +160,7 @@ def main():
         check_case(kernels, runtime, 1, 1, 16, 8)
         check_case(kernels, runtime, 2, 7, 4, 2)
         check_case(kernels, runtime, 1, 28, 16, 8)
+        check_decode_cache(kernels, runtime)
 
 
 if __name__ == "__main__":
