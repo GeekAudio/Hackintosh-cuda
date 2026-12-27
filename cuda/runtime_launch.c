@@ -510,6 +510,36 @@ static cudaError_t resolve_registration_module_locked(CudaRegistration *registra
     return map_driver_error(cuLibraryGetModule(module, registration->library));
 }
 
+/* The strict GGUF client may populate the ordinary module cache while
+ * reading its model. No kernels are launched here. Nonmatching registrations
+ * and failed hints retain the normal lazy resolution path. */
+unsigned nvkCudaPreloadRegisteredModule(const char *prefix, size_t bytes)
+{
+    CUcontext current = NULL;
+    if (!prefix || !*prefix || !bytes ||
+        cuCtxGetCurrent(&current) != CUDA_SUCCESS || !current)
+        return 0;
+
+    unsigned loaded = 0;
+    const size_t length = strlen(prefix);
+    pthread_mutex_lock(&g_registration_lock);
+    for (CudaRegistration *r = g_registrations; r; r = r->next) {
+        if (r->unregister_pending || r->image.kind != NVK_FATBIN_MODULE_CUBIN ||
+            r->image.size != bytes)
+            continue;
+        for (CudaKernelRegistration *k = r->kernels; k; k = k->next) {
+            if (strncmp(k->device_function, prefix, length) != 0)
+                continue;
+            CUmodule module;
+            if (resolve_registration_module_locked(r, current, &module) == cudaSuccess)
+                ++loaded;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_registration_lock);
+    return loaded;
+}
+
 static cudaError_t resolve_kernel_function_locked(CudaRegistration *registration,
                                                   CudaKernelRegistration *kernel)
 {

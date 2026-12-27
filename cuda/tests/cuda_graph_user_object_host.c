@@ -924,6 +924,26 @@ void cuda_vk_release_prepared(CudaVkPreparedKernel *prepared)
 /* The CPU graph fixture never binds the optional inference kernels. */
 size_t nvk_graph_group_limit(void) { return 64; }
 
+CUresult nvk_graph_prepare_kv(const CudaGraphKernel *left, void **a,
+                               const CudaGraphKernel *right, void **b,
+                               CUstream stream, CudaVkPreparedKernel **prepared,
+                               bool *fused)
+{
+    (void)left; (void)a; (void)right; (void)b; (void)stream; (void)prepared;
+    *fused = false;
+    return CUDA_SUCCESS;
+}
+
+CUresult nvk_graph_prepare_row_q8(const CudaGraphKernel *norm, void **n,
+                                    const CudaGraphKernel *quant, void **q,
+                                    CUstream stream, CudaVkPreparedKernel **prepared,
+                                    bool *fused)
+{
+    (void)norm; (void)n; (void)quant; (void)q; (void)stream; (void)prepared;
+    *fused = false;
+    return CUDA_SUCCESS;
+}
+
 bool nvk_graph_reuses_q8(const CudaGraphKernel *quant, void **q,
                          const CudaGraphKernel *projection, void **m,
                          const CudaGraphKernel *rope, void **r)

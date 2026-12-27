@@ -95,6 +95,14 @@ CUresult nvk_graph_prepare_kernel(const CudaGraphKernel *kernel, void **argument
 CUresult nvk_graph_submit_kernel(CudaVkPreparedKernel *prepared, CUstream stream);
 bool nvk_graph_trace_enabled(void);
 size_t nvk_graph_group_limit(void);
+CUresult nvk_graph_prepare_kv(const CudaGraphKernel *left, void **a,
+                               const CudaGraphKernel *right, void **b,
+                               CUstream stream, CudaVkPreparedKernel **prepared,
+                               bool *fused);
+CUresult nvk_graph_prepare_row_q8(const CudaGraphKernel *norm, void **n,
+                                    const CudaGraphKernel *quant, void **q,
+                                    CUstream stream, CudaVkPreparedKernel **prepared,
+                                    bool *fused);
 bool nvk_graph_reuses_q8(const CudaGraphKernel *quant, void **q,
                          const CudaGraphKernel *projection, void **m,
                          const CudaGraphKernel *rope, void **r);

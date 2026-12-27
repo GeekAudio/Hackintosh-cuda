@@ -3866,6 +3866,51 @@ static CUresult prepare_exec(CUgraphExec exec, CUstream stream, PendingKernel **
             if (exec->prepared[position].command || !exec->node_enabled[next] ||
                 node->type != CU_GRAPH_NODE_TYPE_KERNEL)
                 break;
+            if (cap > 64 && node->command.kernel.parameter_count == 19 &&
+                node->command.kernel.grid[0] == 1024 && entry->group.count + 3 <= cap &&
+                position + 2 < exec->count) {
+                const size_t middle = exec->order[position + 1];
+                const size_t last = exec->order[position + 2];
+                const GraphNode *second = exec->nodes[last];
+                if (!exec->prepared[position + 1].command && !exec->prepared[position + 2].command &&
+                    exec->node_enabled[middle] && exec->node_enabled[last] &&
+                    exec->nodes[middle]->type == CU_GRAPH_NODE_TYPE_KERNEL &&
+                    second->type == CU_GRAPH_NODE_TYPE_KERNEL &&
+                    repeated_q8_input(exec, i, position + 1)) {
+                    bool fused = false;
+                    CUresult rc = nvk_graph_prepare_kv(
+                        &node->command.kernel, node->arguments,
+                        &second->command.kernel, second->arguments,
+                        stream, &entry->group.command, &fused);
+                    if (rc != CUDA_SUCCESS)
+                        return rc;
+                    if (fused) {
+                        entry->group.count += 3;
+                        continue;
+                    }
+                }
+            }
+            if (cap > 64 && (node->command.kernel.parameter_count == 26 ||
+                             node->command.kernel.parameter_count == 4) &&
+                entry->group.count + 2 <= cap && position + 1 < exec->count) {
+                const size_t after = exec->order[position + 1];
+                const GraphNode *second = exec->nodes[after];
+                if (!exec->prepared[position + 1].command && exec->node_enabled[after] &&
+                    second->type == CU_GRAPH_NODE_TYPE_KERNEL) {
+                    bool fused = false;
+                    CUresult rc = nvk_graph_prepare_row_q8(
+                        &node->command.kernel, node->arguments,
+                        &second->command.kernel, second->arguments,
+                        stream, &entry->group.command, &fused);
+                    if (rc != CUDA_SUCCESS)
+                        return rc;
+                    if (fused) {
+                        /* Mutating either logical node invalidates the whole group. */
+                        entry->group.count += 2;
+                        continue;
+                    }
+                }
+            }
             if (cap > 64 && repeated_q8_input(exec, i, position)) {
                 if (getenv("NVK_CUDA_TRACE_GRAPH_UPLOAD"))
                     fprintf(stderr, "nvk-cuda graph reuse: q8_1 input\n");

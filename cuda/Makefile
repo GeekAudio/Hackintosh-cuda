@@ -332,6 +332,7 @@ $(LIB): Makefile $(DRIVER_SOURCES) $(ZSTD_SOURCES) $(ZSTD_HEADERS) driver_state_
 	    '-Wl,-exported_symbol,_nvkCudaReserveInferenceVA' \
 	    '-Wl,-exported_symbol,_nvkCudaInferenceKV' \
 	    '-Wl,-exported_symbol,_nvkCudaInferenceQ4K' \
+	    '-Wl,-exported_symbol,_nvkCudaInferenceProjections' \
 	    '-Wl,-exported_symbol,_nvkCuRuntimeReset' \
 	    '-Wl,-exported_symbol,_nvkCudaTrace*' \
 	    '-Wl,-exported_symbol,_nvkCudaRegisterActivityScopeHooks' \
@@ -354,6 +355,7 @@ $(RUNTIME): Makefile $(RUNTIME_SOURCES) runtime_internal.h fatbin_image.h includ
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -std=c11 $(WARNINGS) -dynamiclib \
 	    -Wl,-install_name,@rpath/libcudart_nvk.dylib \
 	    '-Wl,-exported_symbol,_cuda[A-Z]*' '-Wl,-exported_symbol,___cuda*' \
+	    '-Wl,-exported_symbol,_nvkCudaPreloadRegisteredModule' \
 	    $(RUNTIME_SOURCES) $(LOCAL_LINK) -lcuda_nvk $(LDFLAGS) -o "$@"
 
 $(BLAS): Makefile cublas_api.c cublaslt_classic.h kernels/cublas/gemm_i8_abi.h include/cublas_v2.h include/library_types.h include/cuda_runtime_api.h cuda_subset.h kernels/cublas/reductions_abi.h kernels/cublas/reductions_double_abi.h kernels/cublas/vectors_abi.h kernels/cublas/vectors_double_abi.h kernels/cublas/strsm_batched_abi.h kernels/cublas/geqrf_batched_abi.h kernels/cublas/gels_batched_abi.h kernels/cublaslt/gemm_batched_ptrarray_abi.h kernels/cublas/gemm_batched_wide_abi.h kernels/cublaslt/gemm_type_codes.h $(RUNTIME) $(LIB) $(BLASLT)
@@ -899,6 +901,17 @@ test-graph-symbols: $(OUT)/graph_symbols $(OUT)/graph_symbols_ptds $(OUT)/graph_
 $(OUT)/graph_replay_timing: tests/graph_replay_timing.c cuda_subset.h include/cuda.h $(LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -Iinclude "$<" \
 	    $(LOCAL_LINK) -lcuda_nvk $(LDFLAGS) -o "$@"
+
+$(OUT)/inference_kv_reservation: tests/inference_kv_reservation.c include/cuda.h $(LIB)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(WARNINGS) -pthread -Iinclude "$<" \
+	    $(LOCAL_LINK) -lcuda_nvk $(LDFLAGS) -o "$@"
+
+.PHONY: test-qwen3-decode
+test-qwen3-decode: $(OUT)/inference_kv_reservation
+	@test -f "$(FA_PLUGIN)" || { echo "Set FA_PLUGIN to the b12921 sm_86 libggml-cuda-fa.so" >&2; exit 1; }
+	NVK_CUDA_REQUIRE_DEVICE_LOCAL=1 "$(OUT)/inference_kv_reservation"
+	sh tests/ggml-graph/test-q4k-mmv.sh "$(OUT)" "$(FA_PLUGIN)"
+	sh tests/ggml-graph/test-qwen3-projection.sh "$(OUT)" "$(FA_PLUGIN)"
 
 $(OUT)/graph_upload_ptds: PTDS_FLAGS = -DCUDA_API_PER_THREAD_DEFAULT_STREAM
 $(OUT)/graph_upload $(OUT)/graph_upload_ptds: tests/graph_upload.c cuda_subset.h include/cuda.h include/cuda_runtime_api.h $(OUT)/libcuda.dylib $(OUT)/libcudart.dylib

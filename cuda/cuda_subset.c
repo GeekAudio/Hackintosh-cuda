@@ -56,6 +56,16 @@ struct CudaVmmMapping {
     struct CudaVmmMapping *next;
 };
 
+enum DecodeImage {
+    DECODE_UNCHECKED, DECODE_OTHER, DECODE_MMVQ, DECODE_QUANT, DECODE_ROPE,
+    DECODE_RMS, DECODE_COMBINE, DECODE_ARGMAX, DECODE_Q4, DECODE_PROJECTIONS
+};
+
+enum Projection {
+    PROJ_Q6, PROJ_DOWN, PROJ_OUTPUT, PROJ_GREEDY, PROJ_NORM,
+    PROJ_FA2, PROJ_FA4, PROJ_KV44, PROJ_KV64, PROJECTION_COUNT
+};
+
 struct CUctx_st {
     CUcontext handle;
     CudaVkContext *vk;
@@ -73,10 +83,14 @@ struct CUctx_st {
     uint64_t wait_barrier;
     struct CudaVmmPhysical *vmm_physical;
     struct CudaAllocation *reserved_kv;
+    struct CudaAllocation *reserved_workspace;
+    struct CudaAllocation *reserved_scratch[3];
+    bool scratch_armed;
     pthread_t kv_owner;
     bool kv_armed;
     bool kv_bound;
     CUfunction q4k[3];
+    CUfunction projections[PROJECTION_COUNT];
 };
 
 struct CUstream_st {
@@ -109,7 +123,7 @@ struct CUmod_st {
     size_t image_size;
     bool live;
     struct CUmod_st *next;
-    bool q4k_checked, q4k_b12921, q8_b12921, rope_b12921;
+    enum DecodeImage decode_image;
 };
 
 struct CUfunc_st {
@@ -4539,6 +4553,20 @@ static void release_kv_reservation(CUcontext context)
         free(context->reserved_kv);
         context->reserved_kv = NULL;
     }
+    if (context->reserved_workspace) {
+        cuda_vk_buffer_destroy(context->reserved_workspace->vk);
+        free(context->reserved_workspace);
+        context->reserved_workspace = NULL;
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        struct CudaAllocation *block = context->reserved_scratch[i];
+        if (block) {
+            cuda_vk_buffer_destroy(block->vk);
+            free(block);
+            context->reserved_scratch[i] = NULL;
+        }
+    }
+    context->scratch_armed = false;
     context->kv_armed = false;
     context->kv_bound = false;
 }
@@ -4573,6 +4601,48 @@ CUresult nvkCudaInferenceKV(unsigned operation, size_t bytes)
     if ((!context->reserved_kv && !context->kv_bound) ||
         !pthread_equal(context->kv_owner, pthread_self()))
         return CUDA_ERROR_INVALID_VALUE;
+    /* The single-output client can reserve the exact b12921 workspace
+     * with KV, before the weight upload competes with the desktop. */
+    if (operation == 3 || operation == 4) {
+        if (!context->reserved_kv || context->kv_armed || !bytes ||
+            context->reserved_kv->size == bytes)
+            return CUDA_ERROR_INVALID_VALUE;
+        struct CudaAllocation **slot = &context->reserved_workspace;
+        if (operation == 4) {
+            unsigned i = 0;
+            while (i < 3 && context->reserved_scratch[i])
+                ++i;
+            if (i == 3)
+                return CUDA_ERROR_INVALID_VALUE;
+            slot = &context->reserved_scratch[i];
+        }
+        if (*slot)
+            return CUDA_ERROR_INVALID_VALUE;
+        result = create_device_allocation(context, bytes, slot);
+        if (result != CUDA_SUCCESS)
+            return result;
+        if (!cuda_vk_buffer_is_device_local((*slot)->vk)) {
+            release_kv_reservation(context);
+            return CUDA_ERROR_OUT_OF_MEMORY;
+        }
+        return CUDA_SUCCESS;
+    }
+    if (operation == 5) {
+        if (!context->kv_bound || context->reserved_workspace || context->scratch_armed ||
+            !context->reserved_scratch[0])
+            return CUDA_ERROR_INVALID_VALUE;
+        /* Other clients can consume the headroom during a long upload.
+         * Check it again before launching the first compute graph. */
+        size_t available, total;
+        if (cuda_vk_context_memory_info(context->vk, &available, &total) == 0) {
+            if (getenv("NVK_CUDA_TRACE_PLACEMENT"))
+                fprintf(stderr, "nvk-cuda: %zu MiB local budget left before prefill\n", available >> 20);
+            if (available < 16u * 1024u * 1024u)
+                return CUDA_ERROR_OUT_OF_MEMORY;
+        }
+        context->scratch_armed = true;
+        return CUDA_SUCCESS;
+    }
     if (operation == 1 && context->reserved_kv && !context->kv_armed) {
         context->kv_armed = true;
         return CUDA_SUCCESS;
@@ -4608,8 +4678,36 @@ CUresult cuMemAlloc_v2(CUdeviceptr *device_pointer, size_t bytes)
         context->reserved_kv = NULL;
         context->kv_armed = false;
         context->kv_bound = true;
+    } else if (context->kv_bound && context->reserved_workspace &&
+               bytes == context->reserved_workspace->size &&
+               pthread_equal(context->kv_owner, pthread_self())) {
+        allocation = context->reserved_workspace;
+        context->reserved_workspace = NULL;
+        if (getenv("NVK_CUDA_TRACE_PLACEMENT"))
+            fprintf(stderr, "nvk-cuda: bound reserved workspace of %zu bytes in VRAM\n", bytes);
     } else {
-        result = create_device_allocation(context, bytes, &allocation);
+        allocation = NULL;
+        if (context->scratch_armed && pthread_equal(context->kv_owner, pthread_self())) {
+            /* The b12921 CUDA pool asks for aligned, variable-sized blocks.
+             * Choose the smallest fitting reservation and expose only the
+             * requested size through cuMemGetAddressRange and range checks. */
+            unsigned best = 3;
+            for (unsigned i = 0; i < 3; ++i) {
+                struct CudaAllocation *a = context->reserved_scratch[i];
+                if (a && a->size >= bytes &&
+                    (best == 3 || a->size < context->reserved_scratch[best]->size))
+                    best = i;
+            }
+            if (best < 3) {
+                allocation = context->reserved_scratch[best];
+                context->reserved_scratch[best] = NULL;
+                allocation->size = bytes;
+                if (getenv("NVK_CUDA_TRACE_PLACEMENT"))
+                    fprintf(stderr, "nvk-cuda: bound scratch slot %u, %zu bytes in VRAM\n", best, bytes);
+            }
+        }
+        if (!allocation)
+            result = create_device_allocation(context, bytes, &allocation);
     }
     if (result == CUDA_SUCCESS) {
         register_allocation(allocation);
@@ -7962,6 +8060,134 @@ CUresult nvkCudaTraceDropped(CUcontext handle, uint64_t *dropped)
     return CUDA_SUCCESS;
 }
 
+/* b12921 host signatures can stay the same across numerically different
+ * device builds. Only bind exact images and only in the client's context. */
+static enum DecodeImage decode_image(CUmodule image)
+{
+    if (image->decode_image != DECODE_UNCHECKED)
+        return image->decode_image;
+    static const struct {
+        enum DecodeImage kind;
+        size_t bytes;
+        unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    } known[] = {
+        {DECODE_MMVQ, 5372192, {
+            0xd8, 0xaa, 0x6a, 0x0d, 0x84, 0xa0, 0xf0, 0xce, 0xd8, 0x7a, 0xac, 0x51,
+            0xb3, 0x82, 0x03, 0x5e, 0x2e, 0xb1, 0x2d, 0x09, 0xa2, 0x90, 0x96, 0x6d,
+            0xf2, 0x71, 0xee, 0x58, 0x8f, 0x2b, 0x2a, 0xf1
+        }},
+        {DECODE_QUANT, 200352, {
+            0x4d, 0xfa, 0x8c, 0x71, 0xbe, 0xd4, 0x99, 0x07, 0x98, 0xea, 0x55, 0xb0,
+            0x56, 0x9e, 0x66, 0xd0, 0xbf, 0x18, 0x1a, 0xee, 0xb1, 0x68, 0x0e, 0x2a,
+            0xfd, 0x36, 0xb7, 0x9c, 0xb9, 0xb1, 0x8f, 0xec
+        }},
+        {DECODE_ROPE, 1190400, {
+            0x91, 0x45, 0x33, 0x5b, 0xea, 0x76, 0x4e, 0x68, 0x08, 0x1c, 0x1b, 0xfa,
+            0x13, 0x24, 0x3c, 0x95, 0x64, 0x6c, 0xd6, 0x2b, 0x84, 0x28, 0xcb, 0x0e,
+            0x1c, 0x6d, 0x63, 0xb0, 0x17, 0x15, 0xdd, 0x6d
+        }},
+        {DECODE_RMS, 667680, {
+            0x0e, 0x92, 0x89, 0x3a, 0x65, 0x3e, 0xd3, 0xd7, 0xfc, 0xab, 0x08, 0xf4,
+            0xde, 0xfd, 0xa2, 0xe5, 0x8d, 0xc3, 0xb4, 0xff, 0x63, 0x47, 0xd3, 0x0b,
+            0xe3, 0x70, 0xa5, 0xee, 0x7a, 0x34, 0x08, 0x7a
+        }},
+        {DECODE_COMBINE, 914992, {
+            0xae, 0xac, 0x62, 0xd8, 0xf7, 0x51, 0x32, 0xcc, 0x79, 0x1b, 0x24, 0xb1,
+            0x79, 0x96, 0x53, 0x45, 0x06, 0x85, 0x7c, 0x7f, 0xa3, 0x43, 0xe7, 0x99,
+            0x33, 0x84, 0x1c, 0xfe, 0x35, 0x77, 0x1e, 0x71
+        }},
+        {DECODE_ARGMAX, 8032, {
+            0xe0, 0x0c, 0x7d, 0x9b, 0x60, 0x1a, 0x2c, 0x2f, 0x19, 0x93, 0xc8, 0x7a,
+            0x39, 0x10, 0x0c, 0xba, 0x5d, 0x46, 0xfb, 0x35, 0x26, 0x31, 0x16, 0x64,
+            0x4e, 0xf0, 0x2b, 0xf7, 0x23, 0x46, 0xcb, 0x79
+        }},
+        {DECODE_Q4, 26656, {
+            0x76, 0xb0, 0x1b, 0xa1, 0xe8, 0x75, 0xb8, 0x96, 0x72, 0x40, 0x16, 0xc9,
+            0x3c, 0x01, 0x25, 0xbb, 0x3e, 0x99, 0x4b, 0x5e, 0x4e, 0xcb, 0x1c, 0xc9,
+            0x7d, 0x0c, 0x1a, 0x36, 0x72, 0x71, 0x19, 0xba
+        }},
+        {DECODE_PROJECTIONS, 58144, {
+            0xf8, 0x10, 0x42, 0x36, 0xe3, 0xaf, 0x91, 0x34, 0x6d, 0xf9, 0xcf, 0xeb,
+            0x7e, 0xf9, 0x63, 0x7b, 0x32, 0xde, 0x42, 0x3a, 0xaa, 0x98, 0x53, 0x5e,
+            0x47, 0x3d, 0xf3, 0xc7, 0xba, 0x0c, 0x61, 0x8d
+        }},
+    };
+    image->decode_image = DECODE_OTHER;
+    for (size_t i = 0; i < sizeof(known)/sizeof(known[0]); ++i) {
+        if (image->image_size != known[i].bytes)
+            continue;
+        unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+        if (image->image && CC_SHA256(image->image, (CC_LONG)image->image_size, digest) &&
+            memcmp(digest, known[i].digest, sizeof(digest)) == 0) {
+            image->decode_image = known[i].kind;
+            break;
+        }
+    }
+    return image->decode_image;
+}
+
+struct DecodeEntry {
+    const char *name;
+    uint32_t bytes;
+};
+
+static CUresult bind_decode_image(CUmodule module, enum DecodeImage expected,
+                                  const struct DecodeEntry *entries, size_t count)
+{
+    NVK_CUDA_DRIVER_GUARD();
+    CUcontext ctx = NULL;
+    CUresult rc = current_context(&ctx);
+    if (rc != CUDA_SUCCESS)
+        return rc;
+    CUfunction *target = expected == DECODE_Q4 ? ctx->q4k : ctx->projections;
+    if (!module) {
+        memset(target, 0, count * sizeof(*target));
+        return CUDA_SUCCESS;
+    }
+    if (nvk_cuda_module_sm() != 86)
+        return CUDA_ERROR_NOT_SUPPORTED;
+    CUmodule image = find_live_module(module);
+    if (!image || image->context != ctx || decode_image(image) != expected)
+        return CUDA_ERROR_INVALID_IMAGE;
+
+    CUfunction next[PROJECTION_COUNT];
+    for (size_t i = 0; i < count; ++i) {
+        rc = cuModuleGetFunction(&next[i], module, entries[i].name);
+        if (rc != CUDA_SUCCESS)
+            return rc;
+        CUfunction f = find_live_function(next[i]);
+        if (!f || f->module != image || f->parameter_count != 1 ||
+            f->parameters[0].size != entries[i].bytes)
+            return CUDA_ERROR_INVALID_IMAGE;
+    }
+    memcpy(target, next, count * sizeof(*target));
+    return CUDA_SUCCESS;
+}
+
+CUresult nvkCudaInferenceQ4K(CUmodule module)
+{
+    static const struct DecodeEntry entries[] = {
+        {"q4k_4096", 40}, {"q4k_12288", 40}, {"q4k_gate", 40}
+    };
+    return bind_decode_image(module, DECODE_Q4, entries, sizeof(entries)/sizeof(entries[0]));
+}
+
+CUresult nvkCudaInferenceProjections(CUmodule module)
+{
+    static const struct DecodeEntry entries[PROJECTION_COUNT] = {
+        [PROJ_Q6] = {"q6k_4096", 32},
+        [PROJ_DOWN] = {"q6k_12288", 32},
+        [PROJ_OUTPUT] = {"q8_0_4096", 32},
+        [PROJ_GREEDY] = {"qwen3_greedy", 16},
+        [PROJ_NORM] = {"qwen3_norm_q8", 40},
+        [PROJ_FA2] = {"qwen3_fa2_q8", 32},
+        [PROJ_FA4] = {"qwen3_fa4_q8", 32},
+        [PROJ_KV44] = {"qwen3_kv44", 40},
+        [PROJ_KV64] = {"qwen3_kv64", 40}
+    };
+    return bind_decode_image(module, DECODE_PROJECTIONS, entries, PROJECTION_COUNT);
+}
+
 static CUresult cu_launch_kernel_impl(
     CUfunction function,
     unsigned int grid_x, unsigned int grid_y, unsigned int grid_z,
@@ -8132,6 +8358,24 @@ static CUresult cu_launch_kernel_impl(
     }
     if (phase == GRAPH_REPLAY_VALIDATE)
         return CUDA_SUCCESS;
+    if (context->projections[PROJ_GREEDY] && live_function->parameter_count == 3 &&
+        grid_x == 1 && grid_y == 1 && grid_z == 1 && block_x == 1024 &&
+        block_y == 1 && block_z == 1 && !shared_memory_bytes &&
+        !strcmp(live_function->name, "_ZL10argmax_f32PKfPix") &&
+        live_function->parameters[0].size == 8 && live_function->parameters[1].size == 8 &&
+        live_function->parameters[2].size == 8 &&
+        !memcmp(kernel_parameters[2], &(int64_t){151936}, 8)) {
+        /* The pinned argmax can choose a later lane for equal maxima.
+         * Require the first-index implementation for this sampler. */
+        if (decode_image(live_function->module) != DECODE_ARGMAX)
+            return CUDA_ERROR_INVALID_IMAGE;
+        uint64_t pair[2];
+        memcpy(pair, kernel_parameters[0], 8);
+        memcpy(pair + 1, kernel_parameters[1], 8);
+        void *packed[] = {pair};
+        return cu_launch_kernel_impl(context->projections[PROJ_GREEDY], 1, 1, 1, 1024, 1, 1,
+                                     0, stream, packed, NULL, prepare);
+    }
     if (cuda_vk_launch_async(live_function->vk,
                              grid_x, grid_y, grid_z,
                              block_x, block_y, block_z,
@@ -8155,71 +8399,53 @@ static CUresult cu_launch_kernel_impl(
     return CUDA_SUCCESS;
 }
 
-/* Private, opt-in binding for the GGUF client. Keep the original graph
- * nodes, validation, dependencies and argument snapshots intact. */
-CUresult nvkCudaInferenceQ4K(CUmodule module)
+static CUfunction projection_candidate(CUfunction f, const CudaGraphKernel *k,
+                                       void **args, uint64_t params[5])
 {
-    NVK_CUDA_DRIVER_GUARD();
-    CUcontext ctx = NULL;
-    CUresult rc = current_context(&ctx);
-    if (rc != CUDA_SUCCESS)
-        return rc;
-    if (!module) {
-        memset(ctx->q4k, 0, sizeof(ctx->q4k));
-        return CUDA_SUCCESS;
-    }
-    if (nvk_cuda_module_sm() != 86)
-        return CUDA_ERROR_NOT_SUPPORTED;
-    CUmodule image = find_live_module(module);
-    static const uint8_t expected[32] = {
-        0x76,0xb0,0x1b,0xa1,0xe8,0x75,0xb8,0x96,0x72,0x40,0x16,0xc9,0x3c,0x01,0x25,0xbb,
-        0x3e,0x99,0x4b,0x5e,0x4e,0xcb,0x1c,0xc9,0x7d,0x0c,0x1a,0x36,0x72,0x71,0x19,0xba
-    };
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    if (!image || image->context != ctx || !image->image || image->image_size != 26656 ||
-        !CC_SHA256(image->image, (CC_LONG)image->image_size, digest) ||
-        memcmp(digest, expected, sizeof(digest)))
-        return CUDA_ERROR_INVALID_IMAGE;
-    const char *names[] = {"q4k_4096", "q4k_12288", "q4k_gate"};
-    CUfunction next[3];
-    for (unsigned i = 0; i < 3; ++i) {
-        rc = cuModuleGetFunction(&next[i], module, names[i]);
-        if (rc != CUDA_SUCCESS)
-            return rc;
-        CUfunction f = find_live_function(next[i]);
-        if (!f || f->module->context != ctx || f->parameter_count != 1 ||
-            f->parameters[0].size != 40)
-            return CUDA_ERROR_INVALID_IMAGE;
-    }
-    memcpy(ctx->q4k, next, sizeof(next));
-    return CUDA_SUCCESS;
-}
+    if (!f || !args || !f->module->context->projections[PROJ_Q6] ||
+        k->parameter_count != 19 || f->parameter_count != 19 || f->parameters[3].size != 80 ||
+        k->grid[1] != 1 || k->grid[2] != 1 || k->block[0] != 32 || k->block[1] != 4 ||
+        k->block[2] != 1 || k->shared)
+        return NULL;
+    if (decode_image(f->module) != DECODE_MMVQ)
+        return NULL;
 
-static void identify_decode_module(CUmodule module)
-{
-    /* Exact MMVQ image in the sm_86 b12921 FA plugin, not a name heuristic. */
-    if (!module->q4k_checked) {
-        static const uint8_t expected[32] = {
-            0xd8,0xaa,0x6a,0x0d,0x84,0xa0,0xf0,0xce,0xd8,0x7a,0xac,0x51,0xb3,0x82,0x03,0x5e,
-            0x2e,0xb1,0x2d,0x09,0xa2,0x90,0x96,0x6d,0xf2,0x71,0xee,0x58,0x8f,0x2b,0x2a,0xf1
-        };
-        static const uint8_t quant[32] = {
-            0x4d,0xfa,0x8c,0x71,0xbe,0xd4,0x99,0x07,0x98,0xea,0x55,0xb0,0x56,0x9e,0x66,0xd0,
-            0xbf,0x18,0x1a,0xee,0xb1,0x68,0x0e,0x2a,0xfd,0x36,0xb7,0x9c,0xb9,0xb1,0x8f,0xec
-        };
-        static const uint8_t rope[32] = {
-            0x91,0x45,0x33,0x5b,0xea,0x76,0x4e,0x68,0x08,0x1c,0x1b,0xfa,0x13,0x24,0x3c,0x95,
-            0x64,0x6c,0xd6,0x2b,0x84,0x28,0xcb,0x0e,0x1c,0x6d,0x63,0xb0,0x17,0x15,0xdd,0x6d
-        };
-        unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-        if (module->image && module->image_size <= UINT32_MAX &&
-            CC_SHA256(module->image, (CC_LONG)module->image_size, digest)) {
-            module->q4k_b12921 = !memcmp(digest, expected, sizeof(digest));
-            module->q8_b12921 = !memcmp(digest, quant, sizeof(digest));
-            module->rope_b12921 = !memcmp(digest, rope, sizeof(digest));
-        }
-        module->q4k_checked = true;
+    uint64_t ids;
+    uint32_t width, stride, rows;
+    memcpy(&ids, args[2], sizeof(ids));
+    memcpy(&width, args[5], sizeof(width));
+    memcpy(&stride, args[7], sizeof(stride));
+    memcpy(&rows, args[9], sizeof(rows));
+    if (ids || rows != k->grid[0])
+        return NULL;
+
+    enum Projection index;
+    uint64_t bias = 0;
+    if (width == 4096 && stride == 16 && rows == 1024 &&
+        !strcmp(f->name, "_ZL13mul_mat_vec_qIL9ggml_type14ELi1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj")) {
+        index = PROJ_Q6;
+    } else if (width == 12288 && stride == 48 && rows == 4096 &&
+               !strcmp(f->name, "_ZL13mul_mat_vec_qIL9ggml_type14ELi1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj")) {
+        // Accept only an additive residual. No gate, scale or expert operation.
+        uint64_t flags[10];
+        memcpy(flags, args[3], sizeof(flags));
+        for (unsigned i = 1; i < 10; ++i)
+            if (i != 5 && flags[i])
+                return NULL;
+        bias = flags[0];
+        index = PROJ_DOWN;
+    } else if (width == 4096 && stride == 128 && rows == 151936 &&
+               !strcmp(f->name, "_ZL13mul_mat_vec_qIL9ggml_type8ELi1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj")) {
+        index = PROJ_OUTPUT;
+    } else {
+        return NULL;
     }
+
+    memcpy(params, args[0], 8);
+    memcpy(params + 1, args[1], 8);
+    memcpy(params + 2, args[4], 8);
+    params[3] = bias;
+    return f->module->context->projections[index];
 }
 
 static CUfunction q4k_candidate(CUfunction f, const CudaGraphKernel *k,
@@ -8230,8 +8456,7 @@ static CUfunction q4k_candidate(CUfunction f, const CudaGraphKernel *k,
         k->block[0] != 32 || k->block[1] != 4 || k->block[2] != 1 || k->shared ||
         f->parameters[3].size != 80)
         return NULL;
-    identify_decode_module(f->module);
-    if (!f->module->q4k_b12921)
+    if (decode_image(f->module) != DECODE_MMVQ)
         return NULL;
     const char *plain = "_ZL13mul_mat_vec_qIL9ggml_type12ELi1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj";
     const char *fused = "_ZL13mul_mat_vec_qIL9ggml_type12ELi1ELb1ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj";
@@ -8281,6 +8506,152 @@ static bool separate_slices(uint64_t a, size_t na, uint64_t b, size_t nb)
     return a < b ? b - a >= na : a - b >= nb;
 }
 
+/* Called only after checking that the intervening Q8_1 quantization
+ * repeats the already prepared input exactly. Each output must be disjoint
+ * from all reads of both projections before we can issue them together. */
+CUresult nvk_graph_prepare_kv(const CudaGraphKernel *left, void **a,
+                               const CudaGraphKernel *right, void **b,
+                               CUstream stream, CudaVkPreparedKernel **prepared,
+                               bool *fused)
+{
+    *fused = false;
+    CUfunction f = find_live_function(left->function);
+    CUfunction g = find_live_function(right->function);
+    if (!f || !g || f->module != g->module || !f->module->context->projections[PROJ_Q6] ||
+        decode_image(f->module) != DECODE_MMVQ || left->parameter_count != 19 || right->parameter_count != 19 ||
+        left->grid[0] != 1024 || left->shared || right->shared ||
+        memcmp(left->grid, right->grid, sizeof(left->grid)) ||
+        memcmp(left->block, right->block, sizeof(left->block)) ||
+        strcmp(g->name, "_ZL13mul_mat_vec_qIL9ggml_type12ELi1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj"))
+        return CUDA_SUCCESS;
+    const bool q6 = strcmp(f->name, g->name) != 0;
+    const uint32_t width = 4096, rows = 1024, stride = 16;
+    const uint64_t zero = 0;
+    if ((q6 && strcmp(f->name, "_ZL13mul_mat_vec_qIL9ggml_type14ELi1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj")) ||
+        memcmp(a[1], b[1], 8) || memcmp(a[2], &zero, 8) || memcmp(b[2], &zero, 8) ||
+        memcmp(a[5], &width, 4) || memcmp(b[5], &width, 4) ||
+        memcmp(a[7], &stride, 4) || memcmp(b[7], &stride, 4) ||
+        memcmp(a[9], &rows, 4) || memcmp(b[9], &rows, 4))
+        return CUDA_SUCCESS;
+
+    CUcontext ctx = f->module->context;
+    uint64_t args[5];
+    memcpy(args, a[0], 8);
+    memcpy(args + 1, b[0], 8);
+    memcpy(args + 2, a[1], 8);
+    memcpy(args + 3, a[4], 8);
+    memcpy(args + 4, b[4], 8);
+    const size_t bytes[] = {rows * stride * (q6 ? 210 : 144), rows * stride * 144,
+                            128 * 36, rows * 4, rows * 4};
+    for (int i = 0; i < 5; ++i) {
+        if ((args[i] & 3) || !decode_slice(ctx, args[i], bytes[i]))
+            return CUDA_SUCCESS;
+        for (int j = 0; i >= 3 && j < i; ++j)
+            if (!separate_slices(args[i], bytes[i], args[j], bytes[j]))
+                return CUDA_SUCCESS;
+    }
+    CUresult rc = nvk_graph_recheck_kernel(left);
+    if (rc == CUDA_SUCCESS)
+        rc = nvk_graph_recheck_kernel(right);
+    if (rc != CUDA_SUCCESS)
+        return rc;
+    void *packed[] = {args};
+    rc = cu_launch_kernel_impl(ctx->projections[q6 ? PROJ_KV64 : PROJ_KV44], 2048, 1, 1, 128, 1, 1, 0,
+                               stream, packed, NULL, prepared);
+    *fused = rc == CUDA_SUCCESS;
+    return rc;
+}
+
+/* Only a single output row, exact modules, validated shapes and known
+ * storage are eligible. A miss leaves the ordinary graph recording intact. */
+CUresult nvk_graph_prepare_row_q8(const CudaGraphKernel *producer, void **p,
+                                   const CudaGraphKernel *quant, void **q,
+                                   CUstream stream, CudaVkPreparedKernel **prepared,
+                                   bool *fused)
+{
+    *fused = false;
+    if (quant->parameter_count != 9 || quant->grid[0] != 16 || quant->grid[1] != 1 ||
+        quant->grid[2] != 1 || quant->block[0] != 256 || quant->block[1] != 1 ||
+        quant->block[2] != 1 || quant->shared)
+        return CUDA_SUCCESS;
+
+    CUfunction f = find_live_function(producer->function);
+    CUfunction g = find_live_function(quant->function);
+    if (!f || !g || !f->module->context->projections[PROJ_NORM] ||
+        f->module->context != g->module->context ||
+        strcmp(g->name, "_ZL13quantize_q8_1IfEvPKT_Pvxxxxxj5uint3"))
+        return CUDA_SUCCESS;
+    if (decode_image(g->module) != DECODE_QUANT)
+        return CUDA_SUCCESS;
+
+    const uint32_t one[3] = {1, 0, 1};
+    const uint64_t width = 4096;
+    if (memcmp(q[2], &width, 8) || memcmp(q[6], &width, 8) ||
+        memcmp(q[7], one, 4) || memcmp(q[8], one, 12))
+        return CUDA_SUCCESS;
+
+    uint64_t args[5] = {0};
+    size_t bytes[] = {16384, 16384, 16384, 4608};
+    enum Projection index;
+    memcpy(&args[3], q[1], 8);
+    if (producer->parameter_count == 26 && decode_image(f->module) == DECODE_RMS) {
+        const uint32_t fast_div[3] = {1, 12, 4096};
+        if (producer->grid[0] != 1 || producer->grid[1] != 1 || producer->grid[2] != 1 ||
+            producer->block[0] != 1024 || producer->block[1] != 1 || producer->block[2] != 1 ||
+            producer->shared != 128 ||
+            strcmp(f->name, "_ZL12rms_norm_f32IfLi1024ELi1ELb1ELb1ELb0ELb0EfEvPKT_PS0_iiixxxfPKfxxx5uint3S6_S6_S6_PKT6_xxxS6_S6_S6_S6_f") ||
+            memcmp(p[2], &width, 4) || memcmp(p[3], one, 4) || memcmp(p[4], one, 4) ||
+            memcmp(p[13], fast_div, 12) || memcmp(p[14], one, 12) ||
+            memcmp(p[15], one, 12) || memcmp(p[16], one, 12) || memcmp(q[0], p[1], 8))
+            return CUDA_SUCCESS;
+        index = PROJ_NORM;
+        memcpy(&args[0], p[0], 8);
+        memcpy(&args[1], p[9], 8);
+        memcpy(&args[2], p[1], 8);
+        memcpy(&args[4], p[8], 4);
+    } else if (producer->parameter_count == 4 && decode_image(f->module) == DECODE_COMBINE) {
+        if (strcmp(f->name, "_ZL26flash_attn_combine_resultsILi128EEvPKfPK6float2Pfi") ||
+            producer->grid[0] != 1 || producer->grid[1] != 32 || producer->grid[2] != 1 ||
+            producer->block[0] != 128 || producer->block[1] != 1 || producer->block[2] != 1 ||
+            memcmp(q[0], p[2], 8))
+            return CUDA_SUCCESS;
+        uint32_t parts;
+        memcpy(&parts, p[3], 4);
+        if ((parts != 2 && parts != 4) || producer->shared != parts * 8)
+            return CUDA_SUCCESS;
+        index = parts == 2 ? PROJ_FA2 : PROJ_FA4;
+        bytes[0] *= parts;
+        bytes[1] = 32 * parts * 8;
+        for (unsigned i = 0; i < 3; ++i)
+            memcpy(&args[i], p[i], 8);
+    } else {
+        return CUDA_SUCCESS;
+    }
+    CUcontext ctx = f->module->context;
+    for (unsigned i = 0; i < 4; ++i) {
+        if ((args[i] & 15) || !decode_slice(ctx, args[i], bytes[i]))
+            return CUDA_SUCCESS;
+        for (unsigned j = 0; j < i; ++j) {
+            /* The attention kernel reads every partial before its block
+             * barrier, so this exact scratch reuse is safe. */
+            if (index != PROJ_NORM && i == 3 && j == 0 && args[i] == args[j])
+                continue;
+            if (!separate_slices(args[i], bytes[i], args[j], bytes[j]))
+                return CUDA_SUCCESS;
+        }
+    }
+    CUresult rc = nvk_graph_recheck_kernel(producer);
+    if (rc == CUDA_SUCCESS)
+        rc = nvk_graph_recheck_kernel(quant);
+    if (rc != CUDA_SUCCESS)
+        return rc;
+    void *packed[] = {args};
+    rc = cu_launch_kernel_impl(ctx->projections[index], 1, 1, 1, 1024, 1, 1, 0,
+                               stream, packed, NULL, prepared);
+    *fused = rc == CUDA_SUCCESS;
+    return rc;
+}
+
 /* F32 -> Q8_1 is deterministic. Reuse a row only across the pinned single
  * projection (optionally followed by the contiguous F32 Q rotation).
  * Check all intervening writes against both source and destination. */
@@ -8303,9 +8674,7 @@ bool nvk_graph_reuses_q8(const CudaGraphKernel *quant, void **q,
         (strcmp(mm->name, "_ZL13mul_mat_vec_qIL9ggml_type12ELi1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj") &&
          strcmp(mm->name, "_ZL13mul_mat_vec_qIL9ggml_type14ELi1ELb0ELb0ELb0EEvPKvS2_PKi31ggml_cuda_mm_fusion_args_devicePfj5uint3jjjS7_jjjS7_jjjj")))
         return false;
-    identify_decode_module(f->module);
-    identify_decode_module(mm->module);
-    if (!f->module->q8_b12921 || !mm->module->q4k_b12921)
+    if (decode_image(f->module) != DECODE_QUANT || decode_image(mm->module) != DECODE_MMVQ)
         return false;
     CUcontext ctx = f->module->context;
     uint64_t src, dst, out, ids, width, padded, input;
@@ -8335,8 +8704,7 @@ bool nvk_graph_reuses_q8(const CudaGraphKernel *quant, void **q,
         rope->block[0] != 256 || rope->block[1] != 1 || rope->block[2] != 1 ||
         strcmp(rot->name, "_ZL21rms_norm_mul_rope_f32ILi256ELb0EfLb0EEvPKfPT1_iiixxxxxxfS1_xxx5uint3S4_S4_S4_iPKifff14rope_corr_dimsfS1_14mrope_sectionsPKxibbb"))
         return false;
-    identify_decode_module(rot->module);
-    if (!rot->module->rope_b12921)
+    if (decode_image(rot->module) != DECODE_ROPE)
         return false;
     uint64_t stride[3], index;
     uint32_t cols;
@@ -8359,8 +8727,13 @@ CUresult nvk_graph_prepare_kernel(const CudaGraphKernel *k, void **arguments,
     if (cuda_vk_kernel_trace_enabled(g_vk_context))
         return CUDA_SUCCESS;
     uint64_t params[5];
-    CUfunction replacement = k->parameter_count == 19
-        ? q4k_candidate(find_live_function(k->function), k, arguments, params) : NULL;
+    CUfunction replacement = NULL;
+    if (k->parameter_count == 19) {
+        CUfunction f = find_live_function(k->function);
+        replacement = q4k_candidate(f, k, arguments, params);
+        if (!replacement)
+            replacement = projection_candidate(f, k, arguments, params);
+    }
     if (replacement) {
         CUresult rc = nvk_graph_recheck_kernel(k);
         if (rc != CUDA_SUCCESS)
@@ -8463,6 +8836,8 @@ static void unload_module(CUmodule module)
             continue;
         }
         *function_link = function->next;
+        if (module->context && module->context->projections[PROJ_Q6] == function->handle)
+            memset(module->context->projections, 0, sizeof(module->context->projections));
         if (module->context && module->context->q4k[0] == function->handle)
             memset(module->context->q4k, 0, sizeof(module->context->q4k));
         cuda_vk_function_destroy(function->vk);

@@ -59,9 +59,10 @@ and `llama-infer-fast`, set `NVK_CUDA_GRAPH_PREPARE_ON_LAUNCH=0` and
 ### Q4_K_L decode on sm_86
 
 For a development build, pair the updated driver, GGUF client and launcher with
-`cuda/kernels/inference/q4k_mmv.sm_86.cubin`. Copy the image into
-`targets/sm_86/cuda/kernels/inference/` under the package root. The launcher
-selects it for optimized Q4_K_L runs in strict VRAM mode. The driver checks
+both `q4k_mmv.sm_86.cubin` and `qwen3_projection.sm_86.cubin` from
+`cuda/kernels/inference/`. Copy them into `targets/sm_86/cuda/kernels/inference/`
+under the package root. The launcher uses them for optimized Q4_K_L runs
+in strict VRAM mode. The driver checks
 the image digest, original b12921 module identities and launch layouts.
 Unmatched matrix shapes use the original kernel. Other profiles and baseline
 runs use the standard path.
@@ -81,11 +82,27 @@ still records bounded command groups and submits the host visibility
 barrier on every batch. A completed batch fence becomes reusable only
 after all pending waiters release it.
 
-The client scans the original logits directly for greedy
-selection, preserving the first token ID on ties. Each request clears KV and
-processes the full prompt with batch size 128 and microbatch size 64.
-Report the first request separately and include the graph capture request
-when computing warm statistics.
+For a 151,936-token vocabulary the projection image enables Q6_K down
+projection, Q8_0 output projection and greedy selection on the GPU.
+The client requests only the last position and reads back its token ID.
+Ties keep the lowest ID. Without the projection image the Q4_K client
+scans logits on the host. Both paths clear KV and reprocess the entire
+prompt at batch size 128 and microbatch size 64.
+
+The b12921 single-output profile reserves the 13.25 MiB compute workspace
+and three prefill scratch buffers alongside KV before loading the weights.
+It rechecks the local memory budget before submitting the first graph. A
+profile without enough VRAM can fail to start even on a 10 GiB card. The
+client prepares the common CUDA modules while reading the model, without
+running a prompt. Set `NVK_QWEN_PRELOAD=0` to use lazy registration instead.
+
+The graph cache separates the prefill blocks and the padded KV lengths
+used in decoding. It stores commands only. Compatible adjacent operations
+share a dispatch for K/V projection, RMS normalization with quantization,
+or attention partition merging with quantization. Both original outputs
+remain available where required. Changing any participating node invalidates
+the corresponding group. Report the first request separately, count every
+subsequent request and check the minimum alongside the median.
 
 The specialized path shares activation loads between the gate and up projections.
 It reuses a Q8_1 row only when the inputs match and intervening writes cannot
@@ -99,6 +116,11 @@ and run `cuda/tests/ggml-graph/test-q4k-mmv.sh "$CUDA_LIBRARY_DIR" "$FA_PLUGIN"`
 from the repository root. Supply the new driver library directory and the
 matching sm_86 `libggml-cuda-fa.so`. The test checks FP32 bits and dispatch
 counts across five supported shapes and one fallback shape.
+
+Use `cuda/tests/ggml-graph/test-qwen3-projection.sh "$CUDA_LIBRARY_DIR" "$FA_PLUGIN"`
+for the additional GPU projections, selection and fusion checks. This also
+compares the original and fused Q8_1 buffers byte for byte, including the
+attention scratch reuse case. The optional file is specific to sm_86.
 
 ## CUDA startup in v0.2.12
 
@@ -304,9 +326,10 @@ Q4_K_L 的日志应显示 399 个张量放入 CUDA0、5,229.68 MiB 的 CUDA0 模
 #### sm_86 上的 Q4_K_L 解码
 
 开发版需要配套的新驱动、GGUF 客户端和启动器。把仓库中的
-`cuda/kernels/inference/q4k_mmv.sm_86.cubin` 复制到软件包根目录下的
+`cuda/kernels/inference/` 目录下的 `q4k_mmv.sm_86.cubin` 和
+`qwen3_projection.sm_86.cubin` 复制到软件包根目录下的
 `targets/sm_86/cuda/kernels/inference/`。严格显存模式下，启动器会在
-Q4_K_L 优化推理时选择该文件。驱动会校验文件摘要、原始 b12921 模块和启动参数布局。
+Q4_K_L 优化推理时选择这些文件。驱动会校验文件摘要、原始 b12921 模块和启动参数布局。
 不匹配的矩阵形状沿用原内核。其他显卡配置和基线测试沿用标准路径。
 
 ```sh
@@ -321,9 +344,20 @@ Q4_K_L 优化推理时选择该文件。驱动会校验文件摘要、原始 b12
 受限的命令组录制，每批提交都保留主机可见性屏障。批次完成且所有等待线程释放
 引用后，驱动才会复用该批次的同步栅栏。
 
-客户端直接从原始 logits 贪心选取 token，遇到并列最大值时保留第一个 ID。
-每次请求都清空 KV 并重新处理完整提示词，批大小为 128，微批大小为 64。
-首次请求单独统计，后续热请求的统计包含录制预填充计算图的那次请求。
+当词表大小为 151,936 时，投影内核文件会启用 GPU 上的 Q6_K 下投影、Q8_0 输出投影
+和贪心采样。客户端只请求最后一个位置的输出，回传选中的 token ID。遇到并列最大值时
+保留最小 ID。未安装投影内核文件时，Q4_K 客户端在主机上扫描 logits。两种方式每次都
+清空 KV 并重新处理完整提示词，批大小为 128，微批大小为 64。
+
+b12921 单输出配置在加载权重前一并预留 KV、13.25 MiB 计算工作区和三块预填充临时缓冲区，
+并在提交首张计算图前复查显存预算。即使显卡有 10 GiB 显存，剩余空间不足时仍可能无法
+启动。客户端在读取模型时并行准备常用 CUDA 模块，不会提前执行提示词。
+设置 `NVK_QWEN_PRELOAD=0` 可以切换回按需加载。
+
+计算图按预填充块和解码时对齐后的 KV 长度分别缓存，只保留命令。满足条件时，
+K/V 投影、RMS 归一化与量化、注意力分块合并与量化各自合并为一次调度。仍会写出
+后续操作需要的原始结果。修改任意参与合并的节点都会使对应的命令组失效。首次请求
+单独统计，热请求保留之后的全部样本，同时检查中位数和最低速度。
 
 专用内核让门控投影和升维投影共享激活值读取。仅当输入一致、期间的写入不会覆盖
 源数据和目标数据时，才复用 Q8_1 量化行。每组最多容纳 128 个逻辑节点，遇到拷贝、
@@ -334,6 +368,10 @@ Q4_K_L 优化推理时选择该文件。驱动会校验文件摘要、原始 b12
 `cuda/tests/ggml-graph/test-q4k-mmv.sh "$CUDA_LIBRARY_DIR" "$FA_PLUGIN"`。
 两个参数分别是新驱动库目录和匹配的 sm_86 `libggml-cuda-fa.so` 文件。
 测试会逐位比对 FP32 结果并检查内核调用次数，覆盖五种支持的形状和一种回退形状。
+
+运行 `cuda/tests/ggml-graph/test-qwen3-projection.sh "$CUDA_LIBRARY_DIR" "$FA_PLUGIN"`
+可进一步验证 GPU 投影、采样和融合路径。测试会逐字节比对原始和融合后的 Q8_1
+缓冲区，包含注意力计算复用临时缓冲区的情况。新增的可选内核文件仅适用于 sm_86。
 
 ### v0.2.12 的 CUDA 启动
 

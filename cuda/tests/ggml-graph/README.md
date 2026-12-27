@@ -126,7 +126,8 @@ The same target builds a host-only max-allocation adapter for the pinned `ggml-c
 With `GGML_CUDA_GRAPHS=ON`, the host adapter also provides the optional
 `NVK_QWEN_GRAPH_SLOTS=1` policy for the Qwen3-8B client. It gives 64-token
 prompt blocks and shorter prompt blocks separate graph keys. Single-token
-decoding keeps the standard key. The backend still checks node properties
+decoding uses up to eight separate keys for the 256-token KV increments
+in a 2,048-token context with 128-wide attention and eight KV heads. The backend still checks node properties
 and rebuilds changed graphs. GPU kernels and model state are independent
 of this host cache.
 

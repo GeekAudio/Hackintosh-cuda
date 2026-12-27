@@ -60,6 +60,21 @@ QWEN_GRAPH_SLOTS = """    // Keep full prompt chunks, prompt tails and single-to
     static const bool split = ggml_cuda_env_flag("NVK_QWEN_GRAPH_SLOTS");
     if (split && cgraph->n_nodes > 0) {
         const auto * first = cgraph->nodes[0];
+        // b12921 rounds the live KV length up to 256. Keep one decode
+        // graph per padded extent, bounded by this client's 2,048 cells.
+        // All usual property checks and eviction rules remain active.
+        if (first->op == GGML_OP_GET_ROWS && first->ne[0] == 4096 && first->ne[1] == 1) {
+            for (int i = 1; i < cgraph->n_nodes; ++i) {
+                const auto * node = cgraph->nodes[i];
+                if (node->op != GGML_OP_FLASH_ATTN_EXT) continue;
+                const auto * key = node->src[1];
+                if (!key || key->ne[0] != 128 || key->ne[2] != 8 || key->ne[3] != 1) break;
+                const auto length = key->ne[1];
+                if (length <= 0 || length > 2048 || length % 256) break;
+                static char decode[8];
+                return &decode[length / 256 - 1];
+            }
+        }
         if (first->op == GGML_OP_GET_ROWS && first->ne[0] == 4096 && first->ne[1] > 1) {
             static char prefill[2];
             return &prefill[first->ne[1] == 64];
@@ -145,7 +160,7 @@ def main() -> int:
         f"Upstream SHA-256: {source_sha}\n"
         f"Adapter generator SHA-256: {generator_sha}\n"
         f"Adapter output SHA-256: {adapter_sha}\n"
-        "Changed host behavior: get_max_size callback and opt-in Qwen3 graph slots\n"
+        "Changed host behavior: get_max_size callback and opt-in Qwen3 prefill and KV-length graph slots\n"
         "Capacity source: nvkCudaDeviceGetMaxAllocationSize(CUdevice)\n"
         "GPU source kernels: verified separately by byte-identical PTX and cubin builds\n"
     )
