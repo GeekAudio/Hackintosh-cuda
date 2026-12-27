@@ -322,6 +322,50 @@ test_wait_mode_snapshot_and_completed_fast_path(void)
     return 1;
 }
 
+static int
+test_batched_fence_retirement(void)
+{
+    reset_control(0, VK_SUCCESS);
+    CudaVkContext *context = fake_context();
+    CudaVkWaitTicket *ticket = NULL;
+    if (!context)
+        return 0;
+    for (uintptr_t id = 0x501; id <= 0x502; ++id) {
+        struct CudaVkFenceRef *shared = calloc(1, sizeof(*shared));
+        if (!shared)
+            return 0;
+        shared->fence = (VkFence)id;
+        shared->references = 64;
+        for (unsigned i = 0; i < shared->references; ++i) {
+            if (!add_submission(context, id))
+                return 0;
+            context->submission_tail->fence_ref = shared;
+        }
+    }
+    /* An older event pins the first batch. Stop partway through that
+     * batch, then retire the remainder without releasing the pinned fence. */
+    if (add_submission(context, 0x503) != 129 ||
+        add_submission(context, 0x504) != 130 ||
+        cuda_vk_wait_ticket_prepare(context, 32, CUDA_VK_WAIT_BLOCKING,
+                                    &ticket, NULL, 0) != 0 || !ticket ||
+        wait_for_serial(context, 48, 0, NULL, 0) != 0 ||
+        context->completed_serial != 48 || g_control.status_calls != 1 ||
+        g_control.destroyed_fence_count != 0 ||
+        wait_for_serial(context, 130, 1, NULL, 0) != 0 ||
+        context->completed_serial != 130 || g_control.wait_calls != 4 ||
+        context->pending_submission_count || context->submission_head ||
+        context->submission_tail || g_control.destroyed_fence_count != 3 ||
+        fence_destroyed(0x501) || !fence_destroyed(0x502) ||
+        !fence_destroyed(0x503) || !fence_destroyed(0x504))
+        return 0;
+    if (cuda_vk_wait_ticket_wait(ticket, NULL, 0) != 0 ||
+        cuda_vk_wait_ticket_finish(&ticket, NULL, 0) != 0 || ticket ||
+        g_control.destroyed_fence_count != 4 || !fence_destroyed(0x501))
+        return 0;
+    free(context);
+    return 1;
+}
+
 struct CallbackFailure {
     struct CudaVkHostQueue *queue;
     int waits, callbacks, skipped_host_calls, bad_status;
@@ -382,6 +426,11 @@ test_callback_failure(void)
 int
 main(void)
 {
+    if (!test_batched_fence_retirement()) {
+        fputs("backend fence wait host test: batched retirement failed\n", stderr);
+        return 1;
+    }
+    puts("PASS shared fences, partial retirement, private fences and a pinned event");
     if (!test_callback_failure()) {
         fputs("backend host worker failure handling failed\n", stderr);
         return 1;

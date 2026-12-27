@@ -943,8 +943,8 @@ prepare_submission_slot(CudaVkContext *context,
                          "CUDA submission serial space is exhausted");
     /* Poll completed work without stalling normal submissions, while keeping
      * command buffers, fences, and staging allocations bounded. */
-    /* Retiring finished work costs a fence query per submission; once every
-     * 16 submits keeps the bounded lists bounded without paying it each launch. */
+    /* Completed batches need a fence query each. Polling once every
+     * 16 submissions bounds the backlog without polling on every launch. */
     if ((++context->poll_tick & 15u) == 0 ||
         context->pending_submission_count >= CUDA_VK_MAX_PENDING_SUBMISSIONS / 2) {
         context->retire_poll_only = 1;
@@ -1952,7 +1952,20 @@ wait_for_serial(CudaVkContext *context,
                                  : "GPU submission completion query",
                             result);
         }
-        retire_submission(context);
+        /* One successful fence check covers its whole batch. Compare the
+         * shared owner before retiring the current entry, which can release
+         * the last reference. Never cross a private fence or the caller's
+         * serial, even if later entries share the same fence. */
+        for (;;) {
+            struct CudaVkSubmission *next = submission->next;
+            bool same_batch = next && next->serial <= serial &&
+                              submission->fence_ref &&
+                              next->fence_ref == submission->fence_ref;
+            retire_submission(context);
+            if (!same_batch)
+                break;
+            submission = next;
+        }
     }
     context->retiring_submissions = 0;
 
@@ -2592,13 +2605,13 @@ cuda_vk_wait_ticket_prepare(CudaVkContext *context,
         return set_error(error, error_capacity,
                          "Vulkan context wait-pin count is exhausted");
 
-    struct CudaVkSubmission *submission = NULL;
-    for (struct CudaVkSubmission *candidate = context->submission_head;
-         candidate; candidate = candidate->next) {
-        if (candidate->serial == submission_serial) {
-            submission = candidate;
-            break;
-        }
+    /* Synchronizing the most recently submitted stream normally targets
+     * the queue tail. Older events still need their precise snapshot. */
+    struct CudaVkSubmission *submission = context->submission_tail;
+    if (!submission || submission->serial != submission_serial) {
+        submission = context->submission_head;
+        while (submission && submission->serial != submission_serial)
+            submission = submission->next;
     }
     if (!submission)
         return set_error(error, error_capacity,
