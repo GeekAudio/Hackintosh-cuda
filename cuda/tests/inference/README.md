@@ -83,3 +83,51 @@ IDs, logits, scores and 56 KV tensors, including early EOS and prompt changes.
 |---|---|
 | SDK archive / SDK 压缩包 | `7e693fac725b7e09408572212523249940df7c3b0640dd2332faf6c29df7355e` |
 | model.safetensors | `f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b` |
+
+## Submission and synchronization / 提交与同步
+
+Compile the probe against the selected SDK. Use the SDK environment above.
+Keep other GPU jobs idle. Run with external tracing disabled. The probe
+enables its own trace in alternating passes.
+
+使用上面的 SDK 环境编译探针。测试期间暂停其他 GPU 负载，关闭外部追踪。
+探针会在交替的测试中自行开启追踪。
+
+```sh
+clang -std=c11 -O2 -Wall -Wextra -Werror -I"$SDK_ROOT/include" -I"$SDK_ROOT/cuda" \
+  cuda/tests/inference/submit_wait.c -L"$SDK_ROOT/bin" -lcuda -Wl,-rpath,"$SDK_ROOT/bin" \
+  -o "$RESULTS/submit_wait"
+CUBIN="$SDK_ROOT/cuda/kernels/vector_add.sm_86.cubin"
+"$RESULTS/submit_wait" "$CUBIN" > "$RESULTS/cost.csv"
+"$SDK_ROOT/bin/graph_replay_timing" "$CUBIN" > "$RESULTS/graphs.csv"
+python3.12 cuda/tests/inference/check_submit.py "$RESULTS/cost.csv" "$RESULTS/graphs.csv"
+```
+
+Each sample runs 256 dependent additions, checks 257 words and both guards,
+then reports microseconds per kernel. The host measurements include queue
+backpressure. The calibrated pass requires one complete timestamp pair per
+kernel. Incomplete passes are reported and retried up to four times. The GPU
+column belongs only to that instrumented workload. Host and device intervals
+overlap. Subtracting traced GPU time from untraced wall time is invalid.
+
+每个样本执行 256 次有数据依赖的加法，检查 257 个结果和两端保护字，按每个内核的微秒数报告。
+主机耗时含提交队列阻塞。独立追踪要求每个内核都有完整的时间戳，缺失时报告并最多重试四次。
+GPU 列只描述开启追踪时的执行情况。主机和设备时间有重叠，不能从普通运行耗时中扣除追踪的 GPU 时间。
+
+RTX 3080, SDK `3031378d1047`, ten pairs per interval, independent medians.
+Four incomplete trace passes were retried. All 40 retained trace samples
+contained 256 records each. At 64 kernels per graph the ordinary and uploaded
+paths took 5.803 and 5.729 µs per kernel respectively. These vector-add results
+measure small-kernel overhead and do not predict model throughput.
+
+RTX 3080 使用 SDK `3031378d1047`，每个同步间隔测十对，各列独立取中位数。
+四次追踪记录不完整，重测后保留的 40 组追踪均有完整的 256 条记录。每张图含 64 个内核时，
+普通和预上传路径每个内核分别耗时 5.803 和 5.729 微秒。向量加法仅用来衡量小内核开销，
+模型吞吐量仍需单独实测。
+
+| Launches per sync / 同步间隔 | Submit / 提交 | Wait / 等待 | Host total / 主机总耗时 | Traced host / 追踪主机 | Traced GPU / 追踪设备 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 3.203 | 39.668 | 42.316 | 296.104 | 10.810 |
+| 16 | 3.006 | 10.951 | 14.033 | 187.898 | 8.604 |
+| 64 | 2.363 | 7.152 | 9.326 | 184.912 | 8.542 |
+| 256 | 2.441 | 3.672 | 6.729 | 164.908 | 9.066 |
