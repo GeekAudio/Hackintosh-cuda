@@ -1,0 +1,429 @@
+{
+  "sdk": [
+    "package=NVK CUDA compatibility SDK",
+    "source_commit=3031378d104772d8e7d777239f47b3ebd529379c",
+    "sdk_inputs=clean",
+    "architecture=x86_64",
+    "target_gpu=RTX 3080 sm_86",
+    "cusparse_abi=12.5.10.65",
+    "cusolver_abi=11.7.5.82",
+    "renderer=Hackintosh-cuda-NVK-large-cubin",
+    "renderer_source_revision=454e5523744ac9f42ba4b4e62d1f5b57e8349a3c",
+    "renderer_sha256=54fb8911dd66510b84292792aabccd78a877f8bb1fda5b0604a4caea0f9ccf0c",
+    "renderer_default=SDK-bundled"
+  ],
+  "cases": {
+    "zh": {
+      "samples": [
+        {
+          "cold": {
+            "ttft_ms": 416.24854800011235,
+            "total_ms": 769.617618000666,
+            "request_tps": 29.884970746576773,
+            "after_first_tps": 62.2578540899619,
+            "capture_ms": 80.24864500021067,
+            "replays": 22
+          },
+          "warm": {
+            "ttft_ms": 56.12847599968518,
+            "total_ms": 270.0125769997612,
+            "request_tps": 85.18121731796344,
+            "after_first_tps": 102.85944535911146,
+            "capture_ms": 0,
+            "replays": 22
+          }
+        },
+        {
+          "cold": {
+            "ttft_ms": 568.9134800004467,
+            "total_ms": 971.7113560000143,
+            "request_tps": 23.66958033163056,
+            "after_first_tps": 54.61796427154848,
+            "capture_ms": 163.8575809993199,
+            "replays": 22
+          },
+          "warm": {
+            "ttft_ms": 55.687762000161456,
+            "total_ms": 283.65847099939856,
+            "request_tps": 81.08342373476577,
+            "after_first_tps": 96.50362582358606,
+            "capture_ms": 0,
+            "replays": 22
+          }
+        },
+        {
+          "cold": {
+            "ttft_ms": 422.664619999523,
+            "total_ms": 686.6235289999167,
+            "request_tps": 33.49724999010744,
+            "after_first_tps": 83.34630599631393,
+            "capture_ms": 84.63693500016234,
+            "replays": 22
+          },
+          "warm": {
+            "ttft_ms": 40.81749800025136,
+            "total_ms": 209.25687699946138,
+            "request_tps": 109.91275569910756,
+            "after_first_tps": 130.61078787344127,
+            "capture_ms": 0,
+            "replays": 22
+          }
+        },
+        {
+          "cold": {
+            "ttft_ms": 370.50095700033125,
+            "total_ms": 736.4507040001627,
+            "request_tps": 31.23087516254845,
+            "after_first_tps": 60.11754395340554,
+            "capture_ms": 84.20883399958257,
+            "replays": 22
+          },
+          "warm": {
+            "ttft_ms": 139.85702999980276,
+            "total_ms": 451.5577160000248,
+            "request_tps": 50.934795675152934,
+            "after_first_tps": 70.58053122149474,
+            "capture_ms": 0,
+            "replays": 22
+          }
+        },
+        {
+          "cold": {
+            "ttft_ms": 275.1286260008783,
+            "total_ms": 538.772958001573,
+            "request_tps": 42.689596161826756,
+            "after_first_tps": 83.44575372832983,
+            "capture_ms": 43.82865499974287,
+            "replays": 22
+          },
+          "warm": {
+            "ttft_ms": 41.52333499951055,
+            "total_ms": 239.5200549999572,
+            "request_tps": 96.0253620516416,
+            "after_first_tps": 111.11295176985948,
+            "capture_ms": 0,
+            "replays": 22
+          }
+        }
+      ],
+      "device": "NVIDIA GeForce RTX 3080 (NVK GA102-A)",
+      "torch": "2.8.0a0+gitba56102",
+      "transformers": "4.53.3",
+      "prompt_ids": [
+        151644,
+        872,
+        198,
+        14880,
+        11622,
+        104811,
+        61443,
+        104670,
+        100873,
+        100363,
+        3837,
+        66394,
+        100678,
+        101916,
+        104544,
+        20412,
+        105681,
+        9370,
+        1773,
+        151645,
+        198,
+        151644,
+        77091,
+        198,
+        151667,
+        271,
+        151668,
+        271
+      ],
+      "ids": [
+        101916,
+        105133,
+        104544,
+        20412,
+        105681,
+        9370,
+        3837,
+        104404,
+        105797,
+        101047,
+        109958,
+        99180,
+        33108,
+        115893,
+        102388,
+        32664,
+        101479,
+        99225,
+        9370,
+        104460,
+        100154,
+        1773,
+        151645
+      ],
+      "trace": {
+        "cold": {
+          "direct": 644,
+          "graph_submits": 176,
+          "graph_kernels": 10736,
+          "kernel_count": 11380
+        },
+        "warm": {
+          "direct": 638,
+          "graph_submits": 176,
+          "graph_kernels": 10736,
+          "kernel_count": 11374
+        }
+      },
+      "cold": {
+        "ttft_ms": 416.24854800011235,
+        "total_ms": 736.4507040001627,
+        "request_tps": 31.23087516254845,
+        "after_first_tps": 62.2578540899619,
+        "capture_ms": 84.20883399958257,
+        "replays": 22
+      },
+      "warm": {
+        "ttft_ms": 55.687762000161456,
+        "total_ms": 270.0125769997612,
+        "request_tps": 85.18121731796344,
+        "after_first_tps": 102.85944535911146,
+        "capture_ms": 0,
+        "replays": 22
+      }
+    },
+    "en": {
+      "samples": [
+        {
+          "cold": {
+            "ttft_ms": 391.42609299960895,
+            "total_ms": 1204.8136989997147,
+            "request_tps": 53.12024593772083,
+            "after_first_tps": 77.45384799973435,
+            "capture_ms": 92.19451100034348,
+            "replays": 63
+          },
+          "warm": {
+            "ttft_ms": 73.84662700133049,
+            "total_ms": 900.4738650000945,
+            "request_tps": 71.07368962895251,
+            "after_first_tps": 76.21331248716268,
+            "capture_ms": 0,
+            "replays": 63
+          }
+        },
+        {
+          "cold": {
+            "ttft_ms": 352.83225499915716,
+            "total_ms": 1018.0557139992743,
+            "request_tps": 62.86492882455903,
+            "after_first_tps": 94.70501851316838,
+            "capture_ms": 62.06904300051974,
+            "replays": 63
+          },
+          "warm": {
+            "ttft_ms": 56.51410600148665,
+            "total_ms": 773.9012070014724,
+            "request_tps": 82.69789402186349,
+            "after_first_tps": 87.8186963665538,
+            "capture_ms": 0,
+            "replays": 63
+          }
+        },
+        {
+          "cold": {
+            "ttft_ms": 359.3713509999361,
+            "total_ms": 1671.8524569987494,
+            "request_tps": 38.280889998445524,
+            "after_first_tps": 48.000690990561935,
+            "capture_ms": 233.7236200000916,
+            "replays": 63
+          },
+          "warm": {
+            "ttft_ms": 110.20491999988735,
+            "total_ms": 935.6578909992095,
+            "request_tps": 68.4010690399383,
+            "after_first_tps": 76.32173147760315,
+            "capture_ms": 0,
+            "replays": 63
+          }
+        },
+        {
+          "cold": {
+            "ttft_ms": 282.2832809997635,
+            "total_ms": 899.3557670000882,
+            "request_tps": 71.16204993434341,
+            "after_first_tps": 102.09497494912915,
+            "capture_ms": 74.43621799939137,
+            "replays": 63
+          },
+          "warm": {
+            "ttft_ms": 44.22919599892339,
+            "total_ms": 528.5546159993828,
+            "request_tps": 121.08493249839432,
+            "after_first_tps": 130.07783072781982,
+            "capture_ms": 0,
+            "replays": 63
+          }
+        },
+        {
+          "cold": {
+            "ttft_ms": 157.59433200037165,
+            "total_ms": 873.2442839991563,
+            "request_tps": 73.28991574602948,
+            "after_first_tps": 88.03186505363867,
+            "capture_ms": 50.215418999869144,
+            "replays": 63
+          },
+          "warm": {
+            "ttft_ms": 45.52777299977606,
+            "total_ms": 676.3120400009939,
+            "request_tps": 94.6308748250378,
+            "after_first_tps": 99.87566795143033,
+            "capture_ms": 0,
+            "replays": 63
+          }
+        }
+      ],
+      "device": "NVIDIA GeForce RTX 3080 (NVK GA102-A)",
+      "torch": "2.8.0a0+gitba56102",
+      "transformers": "4.53.3",
+      "prompt_ids": [
+        151644,
+        872,
+        198,
+        852,
+        279,
+        25780,
+        504,
+        220,
+        16,
+        1526,
+        220,
+        20,
+        15,
+        304,
+        35388,
+        1973,
+        11,
+        18663,
+        553,
+        76602,
+        13,
+        9258,
+        1172,
+        279,
+        1140,
+        13,
+        151645,
+        198,
+        151644,
+        77091,
+        198,
+        151667,
+        271,
+        151668,
+        271
+      ],
+      "ids": [
+        16,
+        11,
+        220,
+        17,
+        11,
+        220,
+        18,
+        11,
+        220,
+        19,
+        11,
+        220,
+        20,
+        11,
+        220,
+        21,
+        11,
+        220,
+        22,
+        11,
+        220,
+        23,
+        11,
+        220,
+        24,
+        11,
+        220,
+        16,
+        15,
+        11,
+        220,
+        16,
+        16,
+        11,
+        220,
+        16,
+        17,
+        11,
+        220,
+        16,
+        18,
+        11,
+        220,
+        16,
+        19,
+        11,
+        220,
+        16,
+        20,
+        11,
+        220,
+        16,
+        21,
+        11,
+        220,
+        16,
+        22,
+        11,
+        220,
+        16,
+        23,
+        11,
+        220,
+        16
+      ],
+      "trace": {
+        "cold": {
+          "direct": 808,
+          "graph_submits": 504,
+          "graph_kernels": 30744,
+          "kernel_count": 31552
+        },
+        "warm": {
+          "direct": 802,
+          "graph_submits": 504,
+          "graph_kernels": 30744,
+          "kernel_count": 31546
+        }
+      },
+      "cold": {
+        "ttft_ms": 352.83225499915716,
+        "total_ms": 1018.0557139992743,
+        "request_tps": 62.86492882455903,
+        "after_first_tps": 88.03186505363867,
+        "capture_ms": 74.43621799939137,
+        "replays": 63
+      },
+      "warm": {
+        "ttft_ms": 56.51410600148665,
+        "total_ms": 773.9012070014724,
+        "request_tps": 82.69789402186349,
+        "after_first_tps": 87.8186963665538,
+        "capture_ms": 0,
+        "replays": 63
+      }
+    }
+  }
+}
