@@ -131,3 +131,31 @@ RTX 3080 使用 SDK `3031378d1047`，每个同步间隔测十对，各列独立�
 | 16 | 3.006 | 10.951 | 14.033 | 187.898 | 8.604 |
 | 64 | 2.363 | 7.152 | 9.326 | 184.912 | 8.542 |
 | 256 | 2.441 | 3.672 | 6.729 | 164.908 | 9.066 |
+
+## Independent streams / 独立流并发
+
+Use the SDK environment above and supply the verified nvJitLink library.
+The PTX probe runs two bounded single-thread kernels. Each must observe the
+other's active flag on the GPU while their device timer intervals overlap.
+The probe requires at least 95% overlap in 50 trials for each explicit stream
+type. It rejects any order violation for same-stream work, re-recorded events,
+timed events, context waits and default streams. A separate 128-iteration
+vector test checks the join, device copy and guard words. Repeat on an idle
+GPU. Resource-heavy kernels can still serialize. Per-kernel tracing changes
+the execution order and must stay off during this test.
+
+使用上方的 SDK 环境和已验证的 nvJitLink 库。PTX 探针运行两个有时限的单线程内核，
+要求它们在 GPU 上相互读到活动标志，且设备计时区间重叠。阻塞和非阻塞显式流各测 50 次，
+每类至少 95% 必须重叠。同流、重复记录的事件、计时事件、上下文等待和默认流均不得违反顺序。
+另用 128 次向量运算检查汇合结果、设备复制和保护区。请在 GPU 空闲时重复测试。
+资源占用高的内核仍可能串行执行。逐内核追踪会改变执行顺序，测试期间请保持关闭。
+
+```sh
+mkdir -p "$RESULTS"
+"$SDK_ROOT/bin/ptxjit" "$NVK_CUDA_NVJITLINK" cuda/tests/inference/stream_pair.ptx "$RESULTS/pair.cubin"
+clang -std=c11 -O2 -Wall -Wextra -Werror -I"$SDK_ROOT/include" cuda/tests/inference/stream_pair.c \
+  -L"$SDK_ROOT/bin" -lcuda -Wl,-rpath,"$SDK_ROOT/bin" -o "$RESULTS/pair"
+CUBIN="$SDK_ROOT/cuda/kernels/vector_add.sm_86.cubin"
+"$RESULTS/pair" "$RESULTS/pair.cubin" "$CUBIN"
+NVK_CUDA_STREAM_OVERLAP=0 "$RESULTS/pair" "$RESULTS/pair.cubin" "$CUBIN" --serial
+```

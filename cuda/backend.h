@@ -120,6 +120,14 @@ int cuda_vk_synchronize_with_mode(CudaVkContext *context,
                                  char *error,
                                  size_t error_capacity);
 
+/* Only direct launches on explicit streams can offer a parallel launch.
+ * IDs are opaque values, never references to mutable stream state. */
+struct CudaVkLaunchOrder {
+    uintptr_t context;
+    uintptr_t stream;
+    uint64_t dependency;
+};
+
 /* Kernel submissions share one Vulkan compute queue. serial is a monotonically
  * increasing, context-wide queue position. Waiting or querying a later serial
  * covers all earlier submissions. Calls from a single host thread are
@@ -134,6 +142,7 @@ int cuda_vk_launch_async(CudaVkFunction *function,
                          uint32_t shared_memory_bytes,
                          size_t parameter_count,
                          const void *const *params,
+                         const struct CudaVkLaunchOrder *order,
                          const struct CudaVkKernelTraceInfo *trace_info,
                          CudaVkPreparedKernel **prepare,
                          uint64_t *submission_serial,

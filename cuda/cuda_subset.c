@@ -8063,13 +8063,27 @@ static CUresult cu_launch_kernel_impl(
     }
     if (phase == GRAPH_REPLAY_VALIDATE)
         return CUDA_SUCCESS;
+    struct CudaVkLaunchOrder order = {0};
+    if (phase == GRAPH_REPLAY_NONE && !prepare && stream &&
+        stream != CU_STREAM_LEGACY && stream != CU_STREAM_PER_THREAD) {
+        CUstream state = find_live_stream(stream);
+        if (state) {
+            order.context = (uintptr_t)context->handle;
+            order.stream = (uintptr_t)stream;
+            order.dependency = state->last_submission > context->wait_barrier
+                                   ? state->last_submission : context->wait_barrier;
+            if (!(state->flags & CU_STREAM_NON_BLOCKING) &&
+                order.dependency < context->legacy_barrier)
+                order.dependency = context->legacy_barrier;
+        }
+    }
     if (cuda_vk_launch_async(live_function->vk,
                              grid_x, grid_y, grid_z,
                              block_x, block_y, block_z,
                              shared_memory_bytes,
                              live_function->parameter_count,
                              (const void *const *)kernel_parameters,
-                             trace_info_pointer, prepare,
+                             order.stream ? &order : NULL, trace_info_pointer, prepare,
                              &serial, error, sizeof(error)) != 0) {
         fprintf(stderr, "cuda_subset: kernel launch failed: %s\n",
                 error[0] ? error : "unknown NVK backend error");

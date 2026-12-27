@@ -97,6 +97,8 @@ struct CudaVkContext {
     /* Consecutive kernel launches record into one open command buffer; it is
      * owned (freed at retire) by the last submission recorded into it. */
     VkCommandBuffer open_command_buffer;
+    /* At most one unpaired dispatch can precede the next GPU barrier. */
+    struct CudaVkLaunchOrder deferred_kernel;
     struct CudaVkSubmission *open_command_buffer_last;
     uint32_t poll_tick;
     int retire_poll_only;
@@ -757,6 +759,39 @@ submit_batch_limit(void)
     return limit;
 }
 
+static void
+kernel_dependency(CudaVkContext *context, VkCommandBuffer command)
+{
+    VkMemoryBarrier barrier = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                         VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+    };
+    context->vk.CmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                                       VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                   0, 1, &barrier, 0, NULL, 0, NULL);
+}
+
+/* The barrier covers every preceding dispatch in the command buffer.
+ * Share it only between adjacent independent launches. Same-stream order,
+ * event snapshots and context-wide waits are all expressed in queue serials. */
+static bool
+finish_pending_kernel(CudaVkContext *context, const struct CudaVkLaunchOrder *next)
+{
+    const struct CudaVkLaunchOrder previous = context->deferred_kernel;
+    if (!previous.stream)
+        return false;
+    context->deferred_kernel = (struct CudaVkLaunchOrder){0};
+    if (next && previous.context == next->context && previous.stream != next->stream &&
+        context->open_command_buffer_last &&
+        next->dependency < context->open_command_buffer_last->serial)
+        return true;
+    kernel_dependency(context, context->open_command_buffer);
+    return false;
+}
+
 static int
 close_open_command_buffer(CudaVkContext *context, char *error, size_t error_capacity)
 {
@@ -764,6 +799,7 @@ close_open_command_buffer(CudaVkContext *context, char *error, size_t error_capa
     struct CudaVkSubmission *owner = context->open_command_buffer_last;
     if (command_buffer == VK_NULL_HANDLE)
         return 0;
+    finish_pending_kernel(context, NULL);
     context->open_command_buffer = VK_NULL_HANDLE;
     context->open_command_buffer_last = NULL;
     VkResult result = context->vk.EndCommandBuffer(command_buffer);
@@ -4212,6 +4248,7 @@ cuda_vk_launch_async(CudaVkFunction *function,
                      uint32_t shared_memory_bytes,
                      size_t parameter_count,
                      const void *const *params,
+                     const struct CudaVkLaunchOrder *order,
                      const struct CudaVkKernelTraceInfo *trace_info,
                      CudaVkPreparedKernel **prepare,
                      uint64_t *submission_serial,
@@ -4295,17 +4332,18 @@ cuda_vk_launch_async(CudaVkFunction *function,
                          VK_ACCESS_TRANSFER_WRITE_BIT,
         .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
     };
-    /* Every recorded command already ends with a barrier that orders later
-     * compute and transfer work (a kernel's own post barrier below, copies and
-     * fills through transfer_barrier), and host writes made before
-     * vkQueueSubmit are ordered by the submission. A second wait-for-idle in
-     * front of every kernel only widened the gap between them.
-     * NVK_CUDA_KERNEL_PRE_BARRIER=1 restores it. */
-    static int pre_barrier = -1;
+    /* Prepared graph commands have their own command buffer. Never pair
+     * them with direct launches or defer barriers during instrumentation. */
+    static int pre_barrier = -1, overlap = -1;
     if (pre_barrier < 0) {
         const char *text = getenv("NVK_CUDA_KERNEL_PRE_BARRIER");
         pre_barrier = text && text[0] && strcmp(text, "0") != 0;
+        text = getenv("NVK_CUDA_STREAM_OVERLAP");
+        overlap = !text || strcmp(text, "0") != 0;
     }
+    if (prepare || !overlap || pre_barrier || host_barriers || context->kernel_trace_enabled)
+        order = NULL;
+    const bool paired = !prepare && finish_pending_kernel(context, order);
     if (pre_barrier || host_barriers)
         context->vk.CmdPipelineBarrier(command_buffer,
                                        (host_barriers ? VK_PIPELINE_STAGE_HOST_BIT : 0) |
@@ -4349,20 +4387,20 @@ cuda_vk_launch_async(CudaVkFunction *function,
         const char *text = getenv("NVK_CUDA_DEBUG_NO_KERNEL_BARRIER");
         no_kernel_barrier = text && text[0] && strcmp(text, "0") != 0;
     }
-    if (!no_kernel_barrier || host_barriers) {
-        VkMemoryBarrier device_to_host = {
+    if (host_barriers) {
+        VkMemoryBarrier to_host = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
-            .dstAccessMask = host_barriers ? VK_ACCESS_HOST_READ_BIT
-                                           : VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
-                                                 VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
         };
-        context->vk.CmdPipelineBarrier(command_buffer,
-                                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                       host_barriers ? VK_PIPELINE_STAGE_HOST_BIT
-                                                     : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-                                                           VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                       0, 1, &device_to_host, 0, NULL, 0, NULL);
+        context->vk.CmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                       VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &to_host,
+                                       0, NULL, 0, NULL);
+    } else if (!no_kernel_barrier) {
+        if (order && !paired)
+            context->deferred_kernel = *order;
+        else
+            kernel_dependency(context, command_buffer);
     }
     if (kernel_trace) {
         kernel_trace->before_submit_valid =
@@ -4404,7 +4442,7 @@ cuda_vk_launch(CudaVkFunction *function,
     if (cuda_vk_launch_async(function, grid_x, grid_y, grid_z,
                              block_x, block_y, block_z,
                              shared_memory_bytes, parameter_count, params,
-                             NULL, NULL,
+                             NULL, NULL, NULL,
                              &submission_serial, error, error_capacity) != 0)
         return -1;
     return cuda_vk_wait_serial(function->module->context, submission_serial,
